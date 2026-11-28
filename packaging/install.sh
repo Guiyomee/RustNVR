@@ -26,6 +26,7 @@ ROOT=/
 PORT=8080
 FROM_REQUEST=0
 RUN_REQUEST=""
+GPU=""
 
 usage() {
     sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
@@ -38,6 +39,9 @@ Options:
   --source URL       server of the repository: https://github.com (default), or
                      a Gitea / Forgejo server (https://gitea.example.org)
   --port N           port of the interface at the first installation (8080)
+  --gpu VARIANT      ONNX Runtime for the built-in recognition on a graphics
+                     card, kept by the updates: openvino (Intel), cpu
+                     (back to the processor, the default); x86-64 only
   --no-start         do not start (or restart) the service
   --root DIR         install under DIR instead of / (tests; no account, no service)
   --from-request     install the version asked from the interface (run as root
@@ -56,6 +60,7 @@ while [ $# -gt 0 ]; do
         --repo) REPO=${2:?}; shift 2 ;;
         --source) SOURCE=${2:?}; shift 2 ;;
         --port) PORT=${2:?}; shift 2 ;;
+        --gpu) GPU=${2:?}; shift 2 ;;
         --no-start) START=0; shift ;;
         --root) ROOT=${2:?}; START=0; shift 2 ;;
         --from-request) FROM_REQUEST=1; shift ;;
@@ -135,6 +140,16 @@ if { [ -z "$SOURCE" ] || [ -z "$REPO" ]; } && [ -f "$ETC/update.conf" ]; then
     SOURCE=${SOURCE:-$(sed -n 's/^RUSTNVR_SOURCE=//p' "$ETC/update.conf")}
     REPO=${REPO:-$(sed -n 's/^RUSTNVR_REPO=//p' "$ETC/update.conf")}
 fi
+# The build of ONNX Runtime: given, else as at the installation, else cpu.
+if [ -z "$GPU" ] && [ -f "$ETC/update.conf" ]; then
+    GPU=$(sed -n 's/^RUSTNVR_GPU=//p' "$ETC/update.conf")
+fi
+GPU=${GPU:-cpu}
+case "$GPU" in
+    cpu) ;;
+    openvino) [ "$ARCH" = x86_64 ] || die "--gpu $GPU : Linux x86-64 seulement" ;;
+    *) die "--gpu : cpu ou openvino" ;;
+esac
 SOURCE=${SOURCE:-https://github.com}
 SOURCE=${SOURCE%/}
 REPO=${REPO:-Guiyomee/RustNVR}
@@ -202,8 +217,9 @@ install -d -m 0755 "$BIN" "$SHARE"
 install -d -m 0750 "$ETC" "$VAR" "$VAR/recordings" "$VAR/data"
 if [ "$ROOT" = / ]; then
     chown rustnvr:rustnvr "$ETC" "$VAR" "$VAR/recordings" "$VAR/data"
-    # The graphics card (H.264 conversions on VAAPI), when the machine has one.
-    for group in render video; do
+    # The graphics card (H.264 conversions on VAAPI), when the machine has
+    # one; a Google Coral (plugdev: USB, by the udev rule below; apex: PCIe).
+    for group in render video plugdev apex; do
         getent group "$group" >/dev/null && usermod -a -G "$group" rustnvr
     done
 fi
@@ -223,15 +239,100 @@ rm -rf "$SHARE/web.old"
 mv "$SHARE/web.new" "$SHARE/web"
 rm -rf "$SHARE/web.old"
 install -m 0644 "$SRC/config.example.toml" "$SHARE/config.example.toml"
-# ONNX Runtime (object recognition 2 to 4 times faster than tract), when the
-# archive has it; RustNVR finds it in /usr/local/lib/rustnvr.
-if [ -f "$SRC/lib/libonnxruntime.so" ]; then
+# ONNX Runtime (object recognition 2 to 4 times faster than tract); RustNVR
+# finds it in /usr/local/lib/rustnvr. The processor build comes with the
+# archive; the graphics card builds (--gpu) are downloaded here by
+# fetch-onnxruntime.sh, again only when its version changes.
+LIB=$ROOT/usr/local/lib/rustnvr
+# Removes the files of a graphics card build (not those of the Coral).
+remove_gpu_build() {
+    rm -rf "$LIB"/libonnxruntime_providers_*.so "$LIB"/libopenvino* "$LIB"/libtbb* \
+        "$LIB/onnxruntime-build"
+}
+if [ "$GPU" = cpu ]; then
+    if [ -f "$SRC/lib/libonnxruntime.so" ]; then
+        install -d -m 0755 "$LIB"
+        remove_gpu_build
+        install -m 0644 "$SRC/lib/libonnxruntime.so" "$LIB/libonnxruntime.so.new"
+        mv -f "$LIB/libonnxruntime.so.new" "$LIB/libonnxruntime.so"
+        for f in LICENSE-onnxruntime ThirdPartyNotices-onnxruntime.txt; do
+            [ -f "$SRC/$f" ] && install -m 0644 "$SRC/$f" "$SHARE/$f"
+        done
+    fi
+else
+    [ -f "$SRC/fetch-onnxruntime.sh" ] || die "--gpu : cette archive ne sait pas encore installer ONNX Runtime pour carte graphique"
+    WANT=$(bash "$SRC/fetch-onnxruntime.sh" --version "$GPU")
+    HAVE=$(cat "$LIB/onnxruntime-build" 2>/dev/null || true)
+    if [ "$WANT" != "$HAVE" ]; then
+        command -v curl >/dev/null || die "curl est nécessaire (apt install curl)"
+        if ! command -v python3 >/dev/null && ! command -v unzip >/dev/null; then
+            command -v apt-get >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends unzip >/dev/null
+        fi
+        say "ONNX Runtime pour carte graphique ($WANT) : téléchargement"
+        bash "$SRC/fetch-onnxruntime.sh" "$ARCH" "$WORK/ort" "$GPU" >/dev/null \
+            || die "ONNX Runtime $GPU : téléchargement impossible"
+        install -d -m 0755 "$LIB"
+        remove_gpu_build
+        rm -f "$LIB/libonnxruntime.so"
+        cp -r "$WORK/ort/." "$LIB/"
+        for f in LICENSE-onnxruntime ThirdPartyNotices-onnxruntime.txt; do
+            mv -f "$LIB/$f" "$SHARE/$f"
+        done
+    fi
+    if [ "$ROOT" = / ]; then
+        case "$GPU" in
+            openvino)
+                # The compute driver of the Intel graphics chip (OpenCL): the
+                # system's (Ubuntu), else Intel's packages (Debian 13 has
+                # none), with fetch-intel-compute.sh.
+                if command -v apt-get >/dev/null && ! dpkg -s intel-opencl-icd >/dev/null 2>&1; then
+                    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ocl-icd-libopencl1 intel-opencl-icd >/dev/null 2>&1; then
+                        say "Pilote de calcul Intel (paquets d'Intel)"
+                        if [ -f "$SRC/fetch-intel-compute.sh" ] && bash "$SRC/fetch-intel-compute.sh" "$WORK/intel" >/dev/null; then
+                            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ocl-icd-libopencl1 "$WORK"/intel/*.deb >/dev/null \
+                                || warn "pilote de calcul Intel non installé : l'IA restera sur le processeur"
+                        else
+                            warn "pilote de calcul Intel introuvable : l'IA restera sur le processeur"
+                        fi
+                    fi
+                fi
+                [ -e /dev/dri ] || warn "pas de /dev/dri : la puce graphique Intel n'est pas visible ici (conteneur : la transmettre)"
+                ;;
+        esac
+    fi
+fi
+# Google Coral (object recognition on an Edge TPU), when the archive has it:
+# TensorFlow Lite and libedgetpu next to ONNX Runtime; libedgetpu needs
+# libusb-1.0.
+for lib in libtensorflowlite_c.so libedgetpu.so.1; do
+    [ -f "$SRC/lib/$lib" ] || continue
     install -d -m 0755 "$ROOT/usr/local/lib/rustnvr"
-    install -m 0644 "$SRC/lib/libonnxruntime.so" "$ROOT/usr/local/lib/rustnvr/libonnxruntime.so.new"
-    mv -f "$ROOT/usr/local/lib/rustnvr/libonnxruntime.so.new" "$ROOT/usr/local/lib/rustnvr/libonnxruntime.so"
-    for f in LICENSE-onnxruntime ThirdPartyNotices-onnxruntime.txt; do
-        [ -f "$SRC/$f" ] && install -m 0644 "$SRC/$f" "$SHARE/$f"
-    done
+    install -m 0644 "$SRC/lib/$lib" "$ROOT/usr/local/lib/rustnvr/$lib.new"
+    mv -f "$ROOT/usr/local/lib/rustnvr/$lib.new" "$ROOT/usr/local/lib/rustnvr/$lib"
+done
+for f in LICENSE-tensorflow ThirdPartyNotices-tensorflow-lite.txt LICENSE-libedgetpu; do
+    [ -f "$SRC/$f" ] && install -m 0644 "$SRC/$f" "$SHARE/$f"
+done
+if [ "$ROOT" = / ] && [ -f "$SRC/lib/libedgetpu.so.1" ] && ! ldconfig -p 2>/dev/null | grep -q 'libusb-1\.0\.so\.0'; then
+    if command -v apt-get >/dev/null; then
+        say "Installation de libusb (Google Coral USB)"
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libusb-1.0-0 >/dev/null \
+            || warn "libusb-1.0-0 non installé : le Coral USB ne pourra pas servir (apt install libusb-1.0-0)"
+    else
+        warn "libusb-1.0 absent : nécessaire au Coral USB"
+    fi
+fi
+# The udev rule of the Coral USB (group plugdev), on a machine with udev; in
+# a container (LXC, Docker), the rule goes on the host instead.
+if [ "$ROOT" = / ] && [ -f "$SRC/60-rustnvr-coral.rules" ] && [ -d /etc/udev/rules.d ] \
+    && ! { command -v systemd-detect-virt >/dev/null && systemd-detect-virt --container --quiet; }; then
+    getent group plugdev >/dev/null || groupadd --system plugdev
+    id rustnvr >/dev/null 2>&1 && usermod -a -G plugdev rustnvr
+    install -m 0644 "$SRC/60-rustnvr-coral.rules" /etc/udev/rules.d/60-rustnvr-coral.rules
+    if command -v udevadm >/dev/null; then
+        udevadm control --reload-rules 2>/dev/null || true
+        udevadm trigger --subsystem-match=usb 2>/dev/null || true
+    fi
 fi
 # This script, for the next updates.
 install -m 0755 "$SRC/install.sh" "$BIN/rustnvr-update"
@@ -246,7 +347,7 @@ if [ "$ROOT" = / ]; then
     done
 fi
 # Where it came from, for the next `rustnvr-update`.
-printf 'RUSTNVR_SOURCE=%s\nRUSTNVR_REPO=%s\n' "$SOURCE" "$REPO" > "$ETC/update.conf"
+printf 'RUSTNVR_SOURCE=%s\nRUSTNVR_REPO=%s\nRUSTNVR_GPU=%s\n' "$SOURCE" "$REPO" "$GPU" > "$ETC/update.conf"
 install -d -m 0755 "$(dirname "$UNIT")"
 install -m 0644 "$SRC/rustnvr.service" "$UNIT"
 # Updates asked from the interface (archives from 2026.11.10 on carry them).

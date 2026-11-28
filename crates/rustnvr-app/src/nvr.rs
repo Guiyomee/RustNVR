@@ -5,6 +5,7 @@
 mod autobackup;
 mod backups;
 mod clips;
+mod coral;
 mod detection;
 mod index;
 mod journeys;

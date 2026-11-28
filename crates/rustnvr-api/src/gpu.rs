@@ -2,9 +2,9 @@
 //! `/proc/driver/nvidia`), whether this process (the container under Docker)
 //! may use them, and how busy they are.
 //!
-//! RustNVR computes nothing on them itself: they are shown so that one knows
-//! whether a GPU reaches the container, and how busy the card is (all its
-//! users, CodeProject.AI included). Busy figures: AMD `gpu_busy_percent`;
+//! They are shown so that one knows whether a GPU reaches the container,
+//! and how busy the card is (all its users: RustNVR's own recognition with
+//! the OpenVINO build of ONNX Runtime, FFmpeg, CodeProject.AI). Busy figures: AMD `gpu_busy_percent`;
 //! Intel, the share of time out of its idle state (RC6); NVIDIA, unknown
 //! (would need NVML).
 

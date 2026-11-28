@@ -10,99 +10,13 @@
 //! `[x, y, log w, log h, objectness, 80 class scores]` on the 8/16/32 pixel
 //! grids, scores already through a sigmoid.
 
+use crate::labels::COCO;
+pub(crate) use crate::picture::decode_rgb;
 use crate::{AiError, BoxFuture, ObjectDetector};
 use rustnvr_core::DetectedObject;
+use rustnvr_core::config::Accelerator;
 use std::path::Path;
-use std::sync::Arc;
 use tract_onnx::prelude::*;
-use zune_jpeg::JpegDecoder;
-use zune_jpeg::zune_core::bytestream::ZCursor;
-use zune_jpeg::zune_core::colorspace::ColorSpace;
-use zune_jpeg::zune_core::options::DecoderOptions;
-
-/// Labels of the 80 COCO classes, in model order.
-const COCO: [&str; 80] = [
-    "person",
-    "bicycle",
-    "car",
-    "motorcycle",
-    "airplane",
-    "bus",
-    "train",
-    "truck",
-    "boat",
-    "traffic light",
-    "fire hydrant",
-    "stop sign",
-    "parking meter",
-    "bench",
-    "bird",
-    "cat",
-    "dog",
-    "horse",
-    "sheep",
-    "cow",
-    "elephant",
-    "bear",
-    "zebra",
-    "giraffe",
-    "backpack",
-    "umbrella",
-    "handbag",
-    "tie",
-    "suitcase",
-    "frisbee",
-    "skis",
-    "snowboard",
-    "sports ball",
-    "kite",
-    "baseball bat",
-    "baseball glove",
-    "skateboard",
-    "surfboard",
-    "tennis racket",
-    "bottle",
-    "wine glass",
-    "cup",
-    "fork",
-    "knife",
-    "spoon",
-    "bowl",
-    "banana",
-    "apple",
-    "sandwich",
-    "orange",
-    "broccoli",
-    "carrot",
-    "hot dog",
-    "pizza",
-    "donut",
-    "cake",
-    "chair",
-    "couch",
-    "potted plant",
-    "bed",
-    "dining table",
-    "toilet",
-    "tv",
-    "laptop",
-    "mouse",
-    "remote",
-    "keyboard",
-    "cell phone",
-    "microwave",
-    "oven",
-    "toaster",
-    "sink",
-    "refrigerator",
-    "book",
-    "clock",
-    "vase",
-    "scissors",
-    "teddy bear",
-    "hair drier",
-    "toothbrush",
-];
 
 /// Candidates below this score are dropped before overlap removal (the
 /// configured `min_score` filters afterwards).
@@ -116,12 +30,15 @@ type Plan = Arc<TypedRunnableModel>;
 
 /// What runs the model.
 enum Engine {
-    /// ONNX Runtime, with the library it was loaded from and its threads.
-    Ort(
-        std::sync::Mutex<ort::session::Session>,
-        std::path::PathBuf,
-        usize,
-    ),
+    /// ONNX Runtime: the session, the library it was loaded from, its
+    /// threads, where it computes and the devices that did not work.
+    Ort {
+        session: std::sync::Mutex<ort::session::Session>,
+        library: std::path::PathBuf,
+        threads: usize,
+        device: crate::ort_engine::Device,
+        skipped: Vec<(crate::ort_engine::Device, String)>,
+    },
     /// tract, in pure Rust.
     Tract(Plan),
 }
@@ -129,27 +46,49 @@ enum Engine {
 /// A YOLOX ONNX model ready to run.
 pub struct OnnxDetector {
     engine: Engine,
+    /// What was asked: where to compute.
+    accelerator: Accelerator,
     /// Side of the square input, in pixels.
     size: usize,
 }
 
 impl OnnxDetector {
-    /// Loads the model at `path` (a few hundred ms): with ONNX Runtime when
-    /// its library is installed, else (or when it fails) with tract.
+    /// Loads the model at `path` (a few hundred ms) with ONNX Runtime when
+    /// its library is installed, on the graphics card when it has one
+    /// ([`Accelerator::Auto`]), else (or when it fails) with tract.
     pub fn load(path: &Path) -> Result<Self, String> {
-        match crate::ort_engine::load(path) {
-            Ok(Some((session, size, library, threads))) => {
-                return Ok(Self {
-                    engine: Engine::Ort(std::sync::Mutex::new(session), library, threads),
+        Self::load_on(path, Accelerator::Auto)
+    }
+
+    /// Loads the model at `path`, computed where `accelerator` says when
+    /// possible (else on the processor, the reason logged).
+    pub fn load_on(path: &Path, accelerator: Accelerator) -> Result<Self, String> {
+        match crate::ort_engine::load(path, accelerator) {
+            Ok(Some((opened, size))) => {
+                let detector = Self {
+                    engine: Engine::Ort {
+                        session: std::sync::Mutex::new(opened.session),
+                        library: opened.library,
+                        threads: opened.threads,
+                        device: opened.device,
+                        skipped: opened.skipped,
+                    },
+                    accelerator,
                     size,
-                });
+                };
+                if let Some(why) = detector.fallback() {
+                    tracing::warn!(accelerator = ?accelerator, reason = %why, "object recognition: the chosen accelerator is not usable, computing on the processor");
+                }
+                return Ok(detector);
             }
             Ok(None) => {}
             Err(e) => {
                 tracing::warn!(error = %e, "ONNX Runtime not usable: object recognition runs on tract");
             }
         }
-        Self::load_tract(path)
+        let mut detector = Self::load_tract(path)?;
+        detector.accelerator = accelerator;
+        Ok(detector)
     }
 
     /// The model with tract (optimized for the processor).
@@ -176,6 +115,7 @@ impl OnnxDetector {
             .map_err(|e| format!("unsupported model {}: {e}", path.display()))?;
         Ok(Self {
             engine: Engine::Tract(plan),
+            accelerator: Accelerator::Cpu,
             size,
         })
     }
@@ -184,15 +124,55 @@ impl OnnxDetector {
     /// `ONNX Runtime` or `tract`.
     pub fn engine(&self) -> &'static str {
         match self.engine {
-            Engine::Ort(..) => "ONNX Runtime",
+            Engine::Ort { .. } => "ONNX Runtime",
             Engine::Tract(_) => "tract",
+        }
+    }
+
+    /// Where the analyses run, for the interface and the log:
+    /// `GPU Intel · OpenVINO`, `CPU · ONNX Runtime`,
+    /// `CPU · tract`; when a graphics card was asked for and is not used,
+    /// said after.
+    pub fn device(&self) -> String {
+        let label = match &self.engine {
+            Engine::Ort { device, .. } => device.label(),
+            Engine::Tract(_) => "CPU · tract".to_owned(),
+        };
+        match (self.accelerator, &self.engine) {
+            (Accelerator::Openvino, Engine::Tract(_)) => {
+                format!("{label} (GPU impossible sans ONNX Runtime)")
+            }
+            _ if self.fallback().is_some() => format!("{label} (GPU indisponible)"),
+            _ => label,
+        }
+    }
+
+    /// When a graphics card was asked for (`openvino`) and the
+    /// analyses run on the processor: why.
+    pub fn fallback(&self) -> Option<String> {
+        match (&self.engine, self.accelerator) {
+            (
+                Engine::Ort {
+                    device: crate::ort_engine::Device::Cpu,
+                    skipped,
+                    ..
+                },
+                Accelerator::Openvino,
+            ) if !skipped.is_empty() => Some(
+                skipped
+                    .iter()
+                    .map(|(device, why)| format!("{}: {why}", device.label()))
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            ),
+            _ => None,
         }
     }
 
     /// The ONNX Runtime library in use, if any.
     pub fn library(&self) -> Option<&Path> {
         match &self.engine {
-            Engine::Ort(_, library, _) => Some(library),
+            Engine::Ort { library, .. } => Some(library),
             Engine::Tract(_) => None,
         }
     }
@@ -200,7 +180,7 @@ impl OnnxDetector {
     /// Processor threads used for one picture (tract: one).
     pub fn threads(&self) -> usize {
         match &self.engine {
-            Engine::Ort(_, _, threads) => *threads,
+            Engine::Ort { threads, .. } => *threads,
             Engine::Tract(_) => 1,
         }
     }
@@ -215,7 +195,7 @@ impl OnnxDetector {
         let (rgb, width, height) = decode_rgb(jpeg)?;
         let (input, ratio) = letterbox(&rgb, width, height, self.size);
         let out = match &self.engine {
-            Engine::Ort(session, ..) => {
+            Engine::Ort { session, .. } => {
                 let mut session = session.lock().unwrap_or_else(|e| e.into_inner());
                 crate::ort_engine::run(&mut session, input, self.size).map_err(AiError::Provider)?
             }
@@ -261,44 +241,29 @@ impl OnnxDetector {
     }
 }
 
-/// Pictures waiting for the model. Each event waits for its answer before
-/// sending its next picture, so the queue stays below the number of events
-/// in progress; this only bounds a model far too slow for the cameras.
-const QUEUE: usize = 16;
+impl crate::worker::BlockingDetector for OnnxDetector {
+    fn detect_blocking(&mut self, jpeg: &[u8]) -> Result<Vec<DetectedObject>, AiError> {
+        OnnxDetector::detect_blocking(self, jpeg)
+    }
+}
 
-type Job = (
-    Vec<u8>,
-    tokio::sync::oneshot::Sender<Result<Vec<DetectedObject>, AiError>>,
-);
-
-/// Runs every analysis on one dedicated thread, one at a time.
-///
-/// The allocator keeps a memory arena per thread at the size of the largest
-/// analysis it ran: analyses spread over the blocking pool kept one per
-/// simultaneous analysis (YOLOX-l: 410 MiB loaded, 622 MiB after three at a
-/// time, `examples/onnx_memory.rs`). One thread keeps one. Pictures of
-/// cameras moving together wait for each other instead.
+/// Runs every analysis on one dedicated thread, one at a time
+/// ([`crate::worker`]).
 pub struct SharedOnnx {
-    jobs: std::sync::mpsc::SyncSender<Job>,
-    /// The engine, for [`ObjectDetector::device`].
-    engine: &'static str,
+    worker: crate::worker::Worker,
+    /// Where the analyses run, for [`ObjectDetector::device`].
+    device: String,
 }
 
 impl SharedOnnx {
     /// Starts the analysis thread for `detector`; it stops with the last
     /// [`SharedOnnx`].
     pub fn new(detector: OnnxDetector) -> Result<Self, String> {
-        let (jobs, queue) = std::sync::mpsc::sync_channel::<Job>(QUEUE);
-        let engine = detector.engine();
-        std::thread::Builder::new()
-            .name("ai-onnx".to_owned())
-            .spawn(move || {
-                for (jpeg, reply) in queue {
-                    let _ = reply.send(detector.detect_blocking(&jpeg));
-                }
-            })
-            .map_err(|e| format!("cannot start the analysis thread: {e}"))?;
-        Ok(Self { jobs, engine })
+        let device = detector.device();
+        Ok(Self {
+            worker: crate::worker::Worker::start("ai-onnx", detector)?,
+            device,
+        })
     }
 }
 
@@ -308,43 +273,16 @@ impl ObjectDetector for SharedOnnx {
     }
 
     fn detect<'a>(&'a self, jpeg: &'a [u8]) -> BoxFuture<'a, Result<Vec<DetectedObject>, AiError>> {
-        let (reply, answer) = tokio::sync::oneshot::channel();
-        let queued = self.jobs.try_send((jpeg.to_vec(), reply)).map_err(|e| match e {
-            std::sync::mpsc::TrySendError::Full(_) => AiError::Provider(format!(
-                "{QUEUE} pictures already waiting: the model is too slow for the cameras' motion, picture skipped (a lighter model keeps up)"
-            )),
-            std::sync::mpsc::TrySendError::Disconnected(_) => {
-                AiError::Provider("analysis thread stopped".to_owned())
-            }
-        });
-        Box::pin(async move {
-            queued?;
-            answer
-                .await
-                .map_err(|_| AiError::Provider("analysis thread stopped".to_owned()))?
-        })
+        self.worker.detect(jpeg)
     }
 
-    /// Always the processor (tract has no GPU support, ONNX Runtime is
-    /// used without one here), with the engine.
     fn device(&self) -> Option<String> {
-        Some(format!("CPU · {}", self.engine))
+        Some(self.device.clone())
     }
-}
 
-pub(crate) fn decode_rgb(jpeg: &[u8]) -> Result<(Vec<u8>, usize, usize), AiError> {
-    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
-    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(jpeg), options);
-    let pixels = decoder
-        .decode()
-        .map_err(|e| AiError::Provider(format!("JPEG: {e:?}")))?;
-    let (width, height) = decoder
-        .dimensions()
-        .ok_or_else(|| AiError::Provider("JPEG without dimensions".to_owned()))?;
-    if pixels.len() != width * height * 3 {
-        return Err(AiError::Provider("unexpected JPEG layout".to_owned()));
+    fn close(&self) -> BoxFuture<'_, ()> {
+        self.worker.close()
     }
-    Ok((pixels, width, height))
 }
 
 /// The picture scaled into a `size`×`size` BGR planar input (bilinear,

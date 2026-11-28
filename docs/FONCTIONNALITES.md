@@ -123,6 +123,19 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   CodeProject.AI (objets reconnus dans l'API, MQTT et l'interface) ; un seuil
   plus exigeant la nuit est possible, à heures fixes ou dès que la caméra
   passe en vision nocturne ([AI.md](AI.md)).
+- IA sur **Google Coral** (USB ou PCIe), sans autre programme : modèle SSD
+  MobileDet (celui de Frigate) exécuté par TensorFlow Lite 2.17.1 et
+  libedgetpu, livrés dans l'archive et l'image Docker ; Coral rouvert seul
+  après un débranchement ; Proxmox : `rustnvr-lxc.sh --coral`
+  ([AI.md](AI.md#google-coral-edgetpu--lia-sur-edge-tpu-sans-autre-programme)).
+  Vérifié sur un Coral USB dans un LXC Proxmox : 11 ms par image ; ⚠ Coral
+  PCIe et Docker pas encore essayés.
+- IA intégrée sur **puce graphique Intel** (OpenVINO), le processeur en
+  secours, réglage « Calcul » (automatique par défaut) ;
+  `rustnvr-update --gpu openvino`, image Docker `-openvino`
+  ([AI.md](AI.md#carte-graphique-gpu)).
+  Vérifié sur une puce Intel dans un LXC Proxmox ; ⚠ pas encore dans
+  Docker.
 - Lecture des plaques d'immatriculation (facultative, deux petits modèles
   MIT à télécharger) : sur une image du flux principal, la plaque de chaque
   véhicule reconnu va dans l'événement, l'API, MQTT et les webhooks

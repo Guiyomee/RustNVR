@@ -13,8 +13,9 @@ RustNVR.**
 
 | Fournisseur | État |
 |---|---|
-| API HTTP DeepStack / CodeProject.AI Server (`deepstack_http`) | implémenté ; API vérifiée contre CodeProject.AI Server 2.9.5 (module YOLOv5 6.2, Windows) et un serveur simulé |
 | Intégré : modèle YOLOX (ONNX) exécuté par RustNVR (`onnx`) | implémenté ; vérifié sur 32 images réelles (voir ci-dessous) |
+| Intégré sur **Google Coral** (Edge TPU, USB ou PCIe) : modèle SSD exécuté par TensorFlow Lite (`edgetpu`) | implémenté ; vérifié sur un Coral USB dans un LXC Proxmox (11 ms par image) |
+| API HTTP DeepStack / CodeProject.AI Server (`deepstack_http`) | implémenté ; API vérifiée contre CodeProject.AI Server 2.9.5 (module YOLOv5 6.2, Windows) et un serveur simulé. **CodeProject.AI n'est plus maintenu** : préférez l'IA intégrée ou le Coral |
 
 `deepstack_http` envoie l'image à `POST <url>/v1/vision/detection`
 (formulaire multipart : champ `image`, `min_confidence`, et `api_key` si
@@ -37,8 +38,11 @@ ONNX, avec l'un de ces deux moteurs :
   la compilation. **2 à 4 fois plus rapide** que tract sur le même processeur,
   avec les mêmes détections (voir « Mesures »).
 - **tract** (pur Rust : ni Python, ni DLL), le moteur de secours : sans la
-  bibliothèque (image Docker pour l'instant), si elle ne se charge pas (le
-  journal dit pourquoi), ou avec `RUSTNVR_ORT_LIB=off`.
+  bibliothèque, si elle ne se charge pas (le journal dit pourquoi), ou avec
+  `RUSTNVR_ORT_LIB=off`.
+
+Sur une puce graphique Intel : voir « Carte graphique (GPU) »
+plus bas.
 
 Ordre de recherche de la bibliothèque : `RUSTNVR_ORT_LIB` (un chemin, ou
 `off`), `../lib/rustnvr/libonnxruntime.so` à côté du programme,
@@ -131,13 +135,175 @@ La fonction est incluse par défaut à la compilation (fonctionnalité Cargo
 `onnx`, +22 Mo sur le binaire) ; `cargo build --no-default-features` la
 retire.
 
+## Google Coral (`edgetpu`) : l'IA sur Edge TPU, sans autre programme
+
+Un **Google Coral** (clé USB Accelerator, ou carte M.2 / Mini PCIe) analyse
+une image en une dizaine de millisecondes en laissant le processeur libre.
+RustNVR l'utilise directement, comme Frigate, sans CodeProject.AI ni Python :
+
+- **TensorFlow Lite 2.17.1** (`libtensorflowlite_c.so`, licence Apache-2.0),
+  compilé depuis les sources de TensorFlow par `scripts/build-tflite.sh` (il
+  n'existe pas de version officielle de sa bibliothèque C), livré dans
+  l'archive Debian / Proxmox et l'image Docker ;
+- **libedgetpu 16.0** compilée pour TensorFlow 2.17.1
+  ([feranick/libedgetpu](https://github.com/feranick/libedgetpu), le paquet
+  qu'utilise Frigate, les paquets de Google n'étant plus mis à jour ; version
+  « max », Edge TPU à pleine fréquence), empreinte SHA-256 vérifiée par
+  `scripts/fetch-libedgetpu.sh`, livrée au même endroit ;
+- le **modèle** SSDLite MobileDet COCO compilé pour l'Edge TPU (5,4 Mo,
+  Apache-2.0, celui de Frigate, publié par Google dans
+  [google-coral/test_data](https://github.com/google-coral/test_data)),
+  téléchargé depuis Paramètres → IA, empreinte vérifiée.
+
+Les deux bibliothèques sont chargées au démarrage, rien n'est lié à la
+compilation : sans elles (ou sans Coral), seul ce fournisseur est
+indisponible, avec la raison dans le journal et dans Paramètres → IA. Ordre de
+recherche : `RUSTNVR_TFLITE_LIB` / `RUSTNVR_EDGETPU_LIB` (un chemin),
+`../lib/rustnvr/` à côté du programme, `/usr/local/lib/rustnvr/`,
+`/usr/lib/rustnvr/`, puis les dossiers du système (paquet `libedgetpu1-std`
+ou `-max` installé à la main).
+
+### Activer
+
+Paramètres → Intelligence artificielle → **Google Coral (Edge TPU)** : le
+cadre indique les bibliothèques trouvées, les Coral branchés et si RustNVR a
+le droit de les ouvrir. **Télécharger** le modèle, choisir le Coral (le
+premier trouvé, USB, PCIe), puis « Enregistrer et appliquer ». « Calcul :
+Coral USB · Edge TPU » s'affiche ensuite, et le bouton **Analyser** montre
+ce que le Coral voit sur une image d'une caméra.
+
+```toml
+[ai]
+provider = { type = "edgetpu", model = "/var/lib/rustnvr/models/ssdlite_mobiledet_coco_qat_postprocess_edgetpu.tflite", device = "usb" }
+min_score = 0.5
+labels = ["person", "car"]
+```
+
+`device` : `usb`, `usb:0`, `usb:1` (le deuxième Coral USB), `pci`, `pci:0`,
+ou absent (le premier trouvé) — les mêmes valeurs que Frigate. `cpu` fait
+tourner TensorFlow Lite sur le processeur sans Coral, avec le modèle sans
+`_edgetpu`
+(`ssdlite_mobiledet_coco_qat_postprocess.tflite`), pour comparer ou essayer.
+Autre modèle : tout modèle SSD compilé pour l'Edge TPU dont les sorties sont
+celles de `TFLite_Detection_PostProcess` (boîtes, classes COCO, scores,
+nombre), par exemple SSD MobileNet v2 COCO de la même publication. Les
+modèles YOLO pour Edge TPU d'Ultralytics ne sont pas pris en charge (licence
+AGPL).
+
+Fonctionnement : l'image est redimensionnée à 320×320 (sans bandes, comme
+pycoral et Frigate), analysée par le Coral, puis les objets passent les mêmes
+filtres qu'avec les autres fournisseurs (confiance, objets, zones, nuit,
+plaques). La lecture des plaques reste faite par ses deux petits modèles
+ONNX sur le processeur.
+
+**Un Coral ne sert qu'à un seul programme à la fois** : arrêtez Frigate ou
+CodeProject.AI s'ils l'utilisent. Changer les réglages depuis l'interface
+libère le Coral avant de le rouvrir. Si une analyse échoue (Coral débranché),
+RustNVR le rouvre à une image suivante, en espaçant les essais (5 s, puis
+jusqu'à 2 min) : le rebrancher suffit, sans redémarrer.
+
+### Installer selon le cas
+
+Le Coral USB **change d'identifiant USB à sa première utilisation**
+(`1a6e:089a` « Global Unichip » avant, `18d1:9302` « Google » après) : les
+règles et les transmissions ci-dessous couvrent les deux. Branchez-le sur un
+port USB 3 ; il peut tirer 900 mA (hub alimenté si besoin) et chauffe :
+laissez-lui de l'air.
+
+**Debian, Ubuntu, Raspberry Pi OS (archive, `install.sh`)** : l'installation
+copie TensorFlow Lite et libedgetpu dans `/usr/local/lib/rustnvr/`, installe
+`libusb-1.0-0`, ajoute la règle udev `/etc/udev/rules.d/60-rustnvr-coral.rules`
+(Coral USB au groupe `plugdev`) et met le compte `rustnvr` dans `plugdev`.
+Débranchez et rebranchez le Coral après la première installation, puis
+`systemctl restart rustnvr`. Coral PCIe / M.2 : installez son pilote
+(`gasket-dkms`, voir [jnicolson/gasket-builder](https://github.com/jnicolson/gasket-builder)
+pour les noyaux récents) ; `/dev/apex_0` appartient au groupe `apex`, dans
+lequel `install.sh` met aussi le compte `rustnvr`.
+
+**Proxmox (conteneur LXC)** : `rustnvr-lxc.sh --coral` (ou l'étape « Google
+Coral » du menu, proposée quand un Coral est branché sur l'hôte) fait tout :
+règle udev **sur l'hôte** (`MODE="0666"`, nécessaire à un conteneur non
+privilégié), et dans `/etc/pve/lxc/<ctid>.conf` :
+
+```
+lxc.cgroup2.devices.allow: c 189:* rwm
+lxc.mount.entry: /dev/bus/usb dev/bus/usb none bind,optional,create=dir
+```
+
+(tout le bus USB : le numéro du Coral change avec son identifiant). Pour un
+Coral PCIe, `/dev/apex_0` est transmis de la même façon (numéro majeur de son
+pilote, sur l'hôte). Un conteneur existant : ajoutez ces lignes et la règle
+udev à la main, puis redémarrez le conteneur. Le Coral se branche sur l'hôte ;
+il n'y a rien à installer pour lui dans le conteneur, à part RustNVR.
+
+**Docker** : l'image contient TensorFlow Lite, libedgetpu et libusb.
+Transmettez le bus USB (ou `/dev/apex_0`) et donnez au compte du conteneur
+(uid 1000) le droit de l'ouvrir : règle udev sur l'hôte, avec `MODE="0666"`,
+ou `GROUP="plugdev"` et le numéro de ce groupe dans `group_add`
+(`getent group plugdev`) :
+
+```yaml
+    devices:
+      - /dev/bus/usb:/dev/bus/usb   # Coral USB
+      # - /dev/apex_0:/dev/apex_0   # Coral PCIe / M.2
+    group_add:
+      - "46"                        # plugdev de l'hôte, si la règle udev le donne à ce groupe
+```
+
+Règle udev de l'hôte (`/etc/udev/rules.d/60-rustnvr-coral.rules`, puis
+`udevadm control --reload-rules && udevadm trigger`, et rebrancher le Coral) :
+
+```
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1a6e", ATTRS{idProduct}=="089a", MODE="0666"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="18d1", ATTRS{idProduct}=="9302", MODE="0666"
+```
+
+(Fichier `packaging/udev/60-rustnvr-coral.rules` du dépôt : même chose avec
+le groupe `plugdev`.)
+
+**Home Assistant OS** : l'app RustNVR (dépôt
+[RustNVR-HomeAssistant](https://github.com/Guiyomee/RustNVR-HomeAssistant))
+doit déclarer l'accès USB pour voir un Coral ; à faire dans ce dépôt.
+
+### Vérifier, dépanner
+
+- Paramètres → IA, cadre « Google Coral » : « Bibliothèques absentes » donne
+  la raison (fichier introuvable, version). Après une mise à jour depuis une
+  version sans le Coral, « libtensorflowlite_c.so not found » : relancez
+  `rustnvr-update` une fois (la première mise à jour s'est faite avec
+  l'ancien script, qui ne copiait pas ces bibliothèques) ; un Coral en « accès refusé »
+  n'est pas ouvrable par RustNVR (règle udev, groupe, transmission au
+  conteneur) ; aucun Coral : il n'est pas visible du tout (branché ? bus USB
+  transmis ?).
+- Journal au démarrage : `object recognition model loaded … device=Coral USB
+  · Edge TPU libraries=TensorFlow Lite 2.17.1 (…), libedgetpu …`.
+- « no Coral (Edge TPU) found » : rien n'est vu par libedgetpu. « cannot open
+  the Edge TPU among usb … » : vu mais occupé (Frigate, CodeProject.AI, un
+  autre conteneur) ou interdit.
+- « compiled for the Edge TPU: it needs the Coral » : `device = "cpu"` avec
+  le modèle `_edgetpu` ; prenez le modèle sans `_edgetpu`.
+- Sans Coral, l'exemple `edgetpu_check` du dépôt vérifie la chaîne :
+  `cargo run --release -p rustnvr-ai --example edgetpu_check --features edgetpu -- [--device usb|cpu] modele.tflite image.jpg…`.
+
+### Mesures
+
+Avec un vrai Coral USB, dans un conteneur LXC Proxmox (28/11/2026) :
+**11 ms par image** (bouton Analyser, « Calcul : Coral USB · Edge TPU »),
+voitures reconnues jusqu'à 70 % ; Frigate annonce le même ordre (10 ms). Vérifié sans Coral, avec TensorFlow Lite 2.17.1 compilé par
+`scripts/build-tflite.sh` et le modèle jumeau sans `_edgetpu` sur processeur
+(4 cœurs virtuels) : 150 à 190 ms par image, et les résultats de référence
+de pycoral (portrait de Grace Hopper : personne 0,71 et cravate 0,70 ; perroquet :
+oiseau 0,80), la voiture des images de démo reconnue. MobileDet travaille sur
+une image réduite à 320×320 : moins sûr que YOLOX-s sur les petits sujets
+lointains, à comparer sur ses propres images avec le rejeu (ci-dessous).
+
 ## Activer
 
 1. La détection de mouvement doit fonctionner (FFmpeg) et être activée sur
    les caméras concernées.
 2. **Paramètres → Intelligence artificielle** : choisissez le fournisseur
-   (« Intégrée » avec le chemin du modèle, ou « CodeProject.AI / DeepStack »
-   avec l'adresse du serveur), la confiance minimale et les **objets à
+   (« Intégrée » avec le chemin du modèle, « Google Coral » avec son modèle,
+   ou « CodeProject.AI / DeepStack » avec l'adresse du serveur), la confiance minimale et les **objets à
    reconnaître**, puis « Enregistrer et appliquer ». C'est appliqué aussitôt,
    sans redémarrage ; un modèle introuvable est refusé avec la raison. Le
    bouton **Analyser** montre ce que l'IA voit sur une capture d'une caméra
@@ -285,22 +451,105 @@ parking : « rien » devient quatre voitures), noms de fichiers piégés refusé
 
 ## Carte graphique (GPU)
 
-La reconnaissance intégrée calcule **toujours sur le processeur** : tract
-n'utilise pas de carte graphique, et ONNX Runtime est livré sans (il prend
-alors tous les cœurs pour une image). Essai du 22/11 sur la puce Intel HD 530
-d'un i5-6500 avec OpenVINO : YOLOX-m en 151 ms au lieu de 343 ms sur le
-processeur ; pas encore proposé (bibliothèques OpenVINO de 200 Mo de plus).
+La reconnaissance intégrée (`onnx`) peut calculer sur une **puce graphique
+Intel** (OpenVINO : iGPU d'un Core ou d'un N100, Arc), avec les mêmes modèles YOLOX : ONNX Runtime y envoie le calcul
+par son « execution provider ». Essai du 22/11 sur la puce Intel HD 530 d'un
+i5-6500 avec OpenVINO : YOLOX-m en 151 ms au lieu de 343 ms sur le
+processeur, qui reste libre.
+
+Réglage : Paramètres → IA → Intégrée → **Calcul** (`accelerator` du
+fournisseur) :
+
+```toml
+[ai]
+provider = { type = "onnx", model = "/var/lib/rustnvr/models/yolox_m.onnx", accelerator = "auto" }
+```
+
+| `accelerator` | Où |
+|---|---|
+| `auto` (défaut) | puce Intel, sinon processeur : ce que la version d'ONNX Runtime installée et la machine permettent |
+| `cpu` | le processeur |
+| `openvino` | puce Intel (`RUSTNVR_OPENVINO_DEVICE` : `GPU` par défaut, `GPU.1`, `NPU`, `CPU`), sinon processeur (« Calcul : CPU · ONNX Runtime (GPU indisponible) » et la raison dans le journal) |
+
+« Calcul : GPU Intel · OpenVINO » en haut de
+Paramètres → IA, et le journal au démarrage (`object recognition model
+loaded … device=GPU Intel · OpenVINO`), disent où les analyses tournent. Si
+la carte ne répond pas, RustNVR calcule sur le processeur, sans s'arrêter.
+OpenVINO garde les modèles compilés pour la puce dans
+`<dossier du modèle>/openvino-cache` (sinon quelques secondes de compilation
+à chaque démarrage). La lecture des plaques reste sur le processeur.
+
+**Il faut la version d'ONNX Runtime de la carte** (une seule par
+installation, à la place de celle du processeur ; x86-64 seulement) :
+
+| Version | Contenu | Taille | Sur la machine |
+|---|---|---|---|
+| `cpu` (défaut, archive) | ONNX Runtime 1.32.0 de Microsoft | 34 Mo | rien |
+| `openvino` | ONNX Runtime 1.24.1 d'Intel (paquet `onnxruntime-openvino`) avec OpenVINO 2025.4 et ses greffons CPU, GPU, NPU | 160 Mo | le pilote de calcul Intel (OpenCL), `/dev/dri` |
+
+Les deux viennent de PyPI, empreintes SHA-256 fixées dans
+`scripts/fetch-onnxruntime.sh`.
+
+### Installer selon le cas
+
+**Debian, Ubuntu (archive)** :
+
+```sh
+rustnvr-update --gpu openvino     # --gpu cpu pour revenir
+```
+
+(`install.sh --gpu …` à la première installation.) Le choix est gardé par
+les mises à jour suivantes, qui ne retéléchargent que si la version change.
+`--gpu openvino` installe aussi le pilote de calcul Intel : le paquet
+`intel-opencl-icd` du système (Ubuntu), sinon les paquets d'Intel
+(Debian 13 n'en a pas), ceux que prend Frigate, empreintes vérifiées par
+`scripts/fetch-intel-compute.sh` : version actuelle (Core 11e génération et
+après, N100, Arc) et ancienne (Core 6e à 10e génération).
+
+**Proxmox (conteneur LXC)** : `rustnvr-lxc.sh --gpu --ai-gpu openvino`
+(transmet `/dev/dri` avec le groupe `render` et installe la version
+OpenVINO). Conteneur existant : transmettre `/dev/dri/renderD128`
+(Ressources → Ajouter → Passthrough de périphérique, GID du groupe `render`
+du conteneur), puis `rustnvr-update --gpu openvino` dans le conteneur.
+
+**Docker** : image `ghcr.io/guiyomee/rustnvr:latest-openvino` (amd64, avec
+le pilote de calcul Intel), au lieu de `:latest` (un fork publie les siennes
+sous `ghcr.io/<compte>/<dépôt>`) :
+
+```yaml
+    image: ghcr.io/guiyomee/rustnvr:latest-openvino
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "992"            # groupe render de l'hôte : stat -c %g /dev/dri/renderD128
+```
+
+(L'image `:latest` contient désormais aussi ONNX Runtime pour le processeur,
+2 à 4 fois plus rapide que tract.)
+
+### Vérifié, et ce qui reste à vérifier
+
+Vérifié sur une vraie puce graphique Intel, dans un conteneur LXC Proxmox
+(28/11/2026). Vérifié aussi sans carte graphique : chaque version d'ONNX Runtime
+téléchargée et réduite par `scripts/fetch-onnxruntime.sh`, chargée par
+RustNVR ; OpenVINO sur son périphérique `CPU` donne exactement les mêmes
+détections que le processeur (6 images) ; sans puce Intel (« Device GPU is
+not available »), le calcul passe au processeur avec la raison ;
+`install.sh --gpu` installe, garde et retire chaque version. ⚠ Pas encore
+essayé dans Docker.
+
+### Les analyses, une à la fois
+
 Les images sont analysées **une à la fois**, sur un seul fil : quand
 plusieurs caméras bougent ensemble, leurs images attendent leur tour. C'est ce
 qui garde la mémoire au niveau du modèle (YOLOX-l : 474 Mio contre 617 Mio
 avec trois analyses en parallèle ; YOLOX-s : 130 Mio). Si les analyses
 prennent trop de retard (plus de 16 images en attente, message « picture
-skipped » dans le journal), prenez un modèle plus léger.
-Pour l'IA sur GPU, RustNVR passe par **CodeProject.AI** (fournisseur
-« CodeProject.AI / DeepStack ») installé avec accès à la carte, par exemple
-son image `cuda` pour une carte NVIDIA. Le module de détection de
-CodeProject.AI doit lui-même utiliser la carte : c'est un réglage de
-CodeProject.AI.
+skipped » dans le journal), prenez un modèle plus léger, ou la carte
+graphique. CodeProject.AI (fournisseur « CodeProject.AI / DeepStack ») reste
+possible pour qui l'a déjà, mais n'est plus maintenu.
+
+### Cartes graphiques vues par RustNVR
 
 Paramètres → Intelligence artificielle → **Cartes graphiques** liste les
 cartes que voit RustNVR, avec leur état :
@@ -315,13 +564,13 @@ cartes que voit RustNVR, avec leur état :
 Dans une machine virtuelle, RustNVR ne voit la carte de l'hôte que si elle a
 été transmise à la VM ; sinon la liste ne montre que la carte virtuelle.
 
-Le bouton « Passer l'IA par le GPU (CodeProject.AI) » choisit ce fournisseur ;
-après chaque analyse, RustNVR affiche **où elle a tourné** (« Calcul : GPU »),
-d'après le champ `inferenceDevice` des réponses de CodeProject.AI.
+Avec CodeProject.AI, RustNVR affiche après chaque analyse **où elle a
+tourné**, d'après le champ `inferenceDevice` de ses réponses.
 
 La barre du haut affiche **GPU x %** quand une carte capable de calculer est
 présente : l'occupation de **toute la carte**, tous programmes confondus
-(CodeProject.AI compris), sur les 2 dernières secondes. Mesure : temps hors
+(la reconnaissance de RustNVR, FFmpeg, CodeProject.AI), sur les 2 dernières
+secondes. Mesure : temps hors
 veille (RC6) pour Intel, `gpu_busy_percent` pour AMD ; inconnue (« — ») pour
 NVIDIA.
 
