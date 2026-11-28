@@ -11,8 +11,8 @@
 //! `/usr/local/lib/rustnvr/` and `/usr/lib/rustnvr/`.
 //!
 //! The computation goes to a graphics card when the library has its
-//! execution provider (the OpenVINO build for Intel,
-//! scripts/fetch-onnxruntime.sh) and the card answers: each device of
+//! execution provider (the CUDA build for NVIDIA, the OpenVINO build for
+//! Intel, scripts/fetch-onnxruntime.sh) and the card answers: each device of
 //! the `accelerator` setting is tried in turn, the processor last.
 //!
 //! One picture is spread over the processor cores that RustNVR may use
@@ -98,16 +98,19 @@ pub(crate) fn threads() -> usize {
 pub(crate) enum Device {
     /// The processor (the CPU execution provider).
     Cpu,
+    /// An NVIDIA card (CUDA execution provider).
+    Cuda,
     /// OpenVINO, on the device it was given (`GPU`, `NPU`, `CPU`…).
     OpenVino(String),
 }
 
 impl Device {
-    /// Shown in the interface and the log: `GPU Intel · OpenVINO`,
-    /// `CPU · ONNX Runtime`.
+    /// Shown in the interface and the log: `GPU NVIDIA · CUDA`,
+    /// `GPU Intel · OpenVINO`, `CPU · ONNX Runtime`.
     pub(crate) fn label(&self) -> String {
         match self {
             Self::Cpu => "CPU · ONNX Runtime".to_owned(),
+            Self::Cuda => "GPU NVIDIA · CUDA".to_owned(),
             Self::OpenVino(d) if d.starts_with("GPU") => "GPU Intel · OpenVINO".to_owned(),
             Self::OpenVino(d) if d.starts_with("NPU") => "NPU Intel · OpenVINO".to_owned(),
             Self::OpenVino(d) => format!("{d} · OpenVINO"),
@@ -130,14 +133,43 @@ fn candidates(accelerator: Accelerator) -> Vec<Device> {
     let openvino = Device::OpenVino(openvino_device());
     match accelerator {
         Accelerator::Cpu => vec![Device::Cpu],
+        Accelerator::Cuda => vec![Device::Cuda, Device::Cpu],
         Accelerator::Openvino => vec![openvino, Device::Cpu],
-        Accelerator::Auto => vec![openvino, Device::Cpu],
+        // As Frigate: CUDA before OpenVINO.
+        Accelerator::Auto => vec![Device::Cuda, openvino, Device::Cpu],
     }
+}
+
+/// NVIDIA libraries shipped with the CUDA build of ONNX Runtime
+/// (`<library folder>/cuda`, scripts/fetch-onnxruntime.sh), loaded before
+/// the CUDA provider so that it finds them; those of the system otherwise.
+fn preload_cuda(library: &Path) {
+    static DONE: OnceLock<()> = OnceLock::new();
+    DONE.get_or_init(|| {
+        let Some(dir) = library.parent().map(|d| d.join("cuda")) else {
+            return;
+        };
+        if !dir.is_dir() {
+            return;
+        }
+        for name in ort::ep::cuda::CUDA_DYLIBS
+            .iter()
+            .chain(ort::ep::cuda::CUDNN_DYLIBS)
+        {
+            let path = dir.join(name);
+            if path.is_file()
+                && let Err(e) = ort::util::preload_dylib(&path)
+            {
+                tracing::warn!(library = %path.display(), error = %e, "cannot load an NVIDIA library");
+            }
+        }
+    });
 }
 
 /// A session for `model` on `device`.
 fn session_on(
     env: &Environment,
+    library: &Path,
     model: &Path,
     device: &Device,
     threads: usize,
@@ -150,6 +182,12 @@ fn session_on(
         .map_err(|e| e.to_string())?;
     match device {
         Device::Cpu => {}
+        Device::Cuda => {
+            preload_cuda(library);
+            ort::ep::CUDA::default()
+                .register(&mut builder)
+                .map_err(|e| e.to_string())?;
+        }
         Device::OpenVino(target) => {
             let mut openvino = ort::ep::OpenVINO::default().with_device_type(target);
             // Compiled models kept next to the model (a GPU compiles for
@@ -176,7 +214,7 @@ pub(crate) fn open(model: &Path, accelerator: Accelerator) -> Result<Option<Open
     let threads = threads();
     let mut skipped = Vec::new();
     for device in candidates(accelerator) {
-        match session_on(env, model, &device, threads) {
+        match session_on(env, library, model, &device, threads) {
             Ok(session) => {
                 return Ok(Some(Opened {
                     session,

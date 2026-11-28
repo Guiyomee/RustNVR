@@ -5,8 +5,8 @@
 #   ghcr.io/guiyomee/rustnvr:sha-abc1234  every build
 # (A fork publishes to its own ghcr.io/<owner>/<repository>.)
 # For linux/amd64 and linux/arm64 (Raspberry Pi 4 and 5, other ARM 64-bit).
-# The same tags ending in -openvino (Intel graphics chip): ONNX Runtime for
-# the graphics card, linux/amd64 only.
+# The same tags ending in -openvino (Intel graphics chip) and -cuda (NVIDIA
+# card): ONNX Runtime for the graphics card, linux/amd64 only.
 # Pull requests are checked, never published.
 name: Checks and Docker image
 
@@ -72,6 +72,7 @@ jobs:
         include:
           - { variant: cpu, platforms: "linux/amd64,linux/arm64", suffix: "" }
           - { variant: openvino, platforms: linux/amd64, suffix: "-openvino" }
+          - { variant: cuda, platforms: linux/amd64, suffix: "-cuda" }
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:

@@ -4,8 +4,8 @@
 # Lists (volumes, devices…) are added to those of compose.yaml.
 services:
   rustnvr:
-    # Object recognition on an Intel graphics chip: the -openvino image, with
-    # the card below.
+    # Object recognition on the graphics card: the image of the card
+    # (Intel: -openvino, NVIDIA: -cuda), with its devices below.
     # image: ghcr.io/guiyomee/rustnvr:latest-openvino
     # A Google Coral USB (with a udev rule on the host, docs/AI.md):
     # devices:

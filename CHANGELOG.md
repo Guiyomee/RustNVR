@@ -20,14 +20,14 @@ précautions) sont sur la page de chaque
   première fois, c'est l'ancien script de mise à jour qui tourne, et il ne
   connaît pas encore les bibliothèques du Coral (Paramètres → IA :
   « TensorFlow Lite (libtensorflowlite_c.so) not found »).
-- **IA intégrée sur puce graphique Intel** : la reconnaissance YOLOX calcule
-  sur une puce graphique Intel (OpenVINO), réglage « Calcul » de Paramètres →
-  IA (automatique par défaut), le processeur en secours. La version d'ONNX
-  Runtime d'OpenVINO s'installe avec `rustnvr-update --gpu openvino` (gardée
-  par les mises à jour), `rustnvr-lxc.sh --ai-gpu openvino`, ou l'image
-  Docker `-openvino` (avec le pilote de calcul Intel). L'image Docker
-  habituelle contient maintenant ONNX Runtime (2 à 4 fois plus rapide que
-  tract).
+- **IA intégrée sur carte graphique** : la reconnaissance YOLOX calcule sur
+  une carte NVIDIA (CUDA) ou une puce graphique Intel (OpenVINO), réglage
+  « Calcul » de Paramètres → IA (automatique par défaut), le processeur en
+  secours. La version d'ONNX Runtime de la carte s'installe avec
+  `rustnvr-update --gpu openvino` ou `--gpu cuda` (gardée par les mises à
+  jour), `rustnvr-lxc.sh --ai-gpu …`, ou les images Docker `-openvino` et
+  `-cuda`. L'image Docker habituelle contient maintenant ONNX Runtime (2 à 4
+  fois plus rapide que tract).
 
 ## 2026.11.11 (2026-11-28)
 

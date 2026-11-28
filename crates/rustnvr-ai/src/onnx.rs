@@ -130,7 +130,7 @@ impl OnnxDetector {
     }
 
     /// Where the analyses run, for the interface and the log:
-    /// `GPU Intel · OpenVINO`, `CPU · ONNX Runtime`,
+    /// `GPU NVIDIA · CUDA`, `GPU Intel · OpenVINO`, `CPU · ONNX Runtime`,
     /// `CPU · tract`; when a graphics card was asked for and is not used,
     /// said after.
     pub fn device(&self) -> String {
@@ -139,7 +139,7 @@ impl OnnxDetector {
             Engine::Tract(_) => "CPU · tract".to_owned(),
         };
         match (self.accelerator, &self.engine) {
-            (Accelerator::Openvino, Engine::Tract(_)) => {
+            (Accelerator::Cuda | Accelerator::Openvino, Engine::Tract(_)) => {
                 format!("{label} (GPU impossible sans ONNX Runtime)")
             }
             _ if self.fallback().is_some() => format!("{label} (GPU indisponible)"),
@@ -147,7 +147,7 @@ impl OnnxDetector {
         }
     }
 
-    /// When a graphics card was asked for (`openvino`) and the
+    /// When a graphics card was asked for (`cuda`, `openvino`) and the
     /// analyses run on the processor: why.
     pub fn fallback(&self) -> Option<String> {
         match (&self.engine, self.accelerator) {
@@ -157,7 +157,7 @@ impl OnnxDetector {
                     skipped,
                     ..
                 },
-                Accelerator::Openvino,
+                Accelerator::Cuda | Accelerator::Openvino,
             ) if !skipped.is_empty() => Some(
                 skipped
                     .iter()

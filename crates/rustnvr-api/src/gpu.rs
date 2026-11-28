@@ -4,7 +4,7 @@
 //!
 //! They are shown so that one knows whether a GPU reaches the container,
 //! and how busy the card is (all its users: RustNVR's own recognition with
-//! the OpenVINO build of ONNX Runtime, FFmpeg, CodeProject.AI). Busy figures: AMD `gpu_busy_percent`;
+//! the CUDA or OpenVINO build of ONNX Runtime, FFmpeg, CodeProject.AI). Busy figures: AMD `gpu_busy_percent`;
 //! Intel, the share of time out of its idle state (RC6); NVIDIA, unknown
 //! (would need NVML).
 

@@ -18,7 +18,7 @@ import { AiReplay } from './AiReplay'
 const inputCls = 'mt-1 h-9 w-full rounded-md border border-line bg-bg-2 px-3 text-sm text-fg outline-none focus:border-accent disabled:opacity-60'
 
 type Kind = 'none' | 'onnx' | 'edgetpu' | 'http'
-type Accelerator = 'auto' | 'cpu' | 'openvino'
+type Accelerator = 'auto' | 'cpu' | 'cuda' | 'openvino'
 
 interface Form {
   kind: Kind
@@ -198,11 +198,11 @@ function GpuPanel({ kind, active, device, onUseServer, disabled }: { kind: Kind;
       )}
       {kind === 'edgetpu' ? (
         <p className="text-xs text-muted">
-          {t('Avec le Coral, l’IA ne passe pas par la carte graphique : elle reste libre pour les conversions vidéo (direct H.265 dans un navigateur, relecture, exports), réglage « Convertir sur la carte graphique quand c’est possible » de Paramètres → Réseau. Une puce graphique Intel peut aussi faire l’IA à la place du Coral (« Intégrée », réglage « Calcul »), plus lentement mais avec les modèles YOLOX, plus précis.', 'With the Coral, the AI does not use the graphics card: it stays free for video conversions (H.265 live view in a browser, playback, exports), setting « Convert on the graphics card when possible » in Settings → Network. An Intel graphics chip can also run the AI instead of the Coral (« Built-in », « Computing » setting), slower but with the YOLOX models, more accurate.')}
+          {t('Avec le Coral, l’IA ne passe pas par la carte graphique : elle reste libre pour les conversions vidéo (direct H.265 dans un navigateur, relecture, exports), réglage « Convertir sur la carte graphique quand c’est possible » de Paramètres → Réseau. Une puce Intel ou une carte NVIDIA peut aussi faire l’IA à la place du Coral (« Intégrée », réglage « Calcul »), plus lentement mais avec les modèles YOLOX, plus précis.', 'With the Coral, the AI does not use the graphics card: it stays free for video conversions (H.265 live view in a browser, playback, exports), setting « Convert on the graphics card when possible » in Settings → Network. An Intel chip or an NVIDIA card can also run the AI instead of the Coral (« Built-in », « Computing » setting), slower but with the YOLOX models, more accurate.')}
         </p>
       ) : (
       <p className="text-xs text-muted">
-        {t('La reconnaissance intégrée peut calculer sur une puce graphique Intel (OpenVINO), avec la version d’ONNX Runtime qui va avec (install.sh --gpu openvino, ou image Docker « -openvino ») : réglage « Calcul » de l’IA intégrée. Sinon, elle calcule sur le processeur.', 'The built-in recognition can compute on an Intel graphics chip (OpenVINO), with the matching build of ONNX Runtime (install.sh --gpu openvino, or the « -openvino » Docker image): « Computing » setting of the built-in AI. Otherwise it computes on the processor.')}
+        {t('La reconnaissance intégrée peut calculer sur une carte NVIDIA (CUDA) ou une puce graphique Intel (OpenVINO), avec la version d’ONNX Runtime qui va avec (install.sh --gpu, ou image Docker « -cuda » / « -openvino ») : réglage « Calcul » de l’IA intégrée. Sinon, elle calcule sur le processeur.', 'The built-in recognition can compute on an NVIDIA card (CUDA) or an Intel graphics chip (OpenVINO), with the matching build of ONNX Runtime (install.sh --gpu, or the « -cuda » / « -openvino » Docker image): « Computing » setting of the built-in AI. Otherwise it computes on the processor.')}
       </p>
       )}
       {kind === 'http' && serverRunning && device && (
@@ -657,10 +657,11 @@ export function AiSettings() {
             <select className={`${inputCls} sm:w-80`} value={form.accelerator} disabled={disabled} onChange={(e) => set('accelerator', e.target.value as Accelerator)}>
               <option value="auto">{t('Automatique : carte graphique si possible', 'Automatic: graphics card when possible')}</option>
               <option value="cpu">{t('Processeur', 'Processor')}</option>
+              <option value="cuda">{t('Carte NVIDIA (CUDA)', 'NVIDIA card (CUDA)')}</option>
               <option value="openvino">{t('Puce graphique Intel (OpenVINO)', 'Intel graphics chip (OpenVINO)')}</option>
             </select>
             <span className="mt-1 block text-xs text-muted">
-              {t('La carte graphique demande la version d’ONNX Runtime qui va avec : install.sh --gpu openvino, ou l’image Docker « -openvino » (docs/AI.md). Sans elle, ou si la carte ne répond pas, le calcul se fait sur le processeur ; « Calcul » en haut dit où.', 'The graphics card needs the matching build of ONNX Runtime: install.sh --gpu openvino, or the « -openvino » Docker image (docs/AI.md). Without it, or if the card does not answer, computing happens on the processor; « Computing » at the top says where.')}
+              {t('La carte graphique demande la version d’ONNX Runtime qui va avec : install.sh --gpu openvino ou --gpu cuda, ou l’image Docker « -openvino » / « -cuda » (docs/AI.md). Sans elle, ou si la carte ne répond pas, le calcul se fait sur le processeur ; « Calcul » en haut dit où.', 'The graphics card needs the matching build of ONNX Runtime: install.sh --gpu openvino or --gpu cuda, or the « -openvino » / « -cuda » Docker image (docs/AI.md). Without it, or if the card does not answer, computing happens on the processor; « Computing » at the top says where.')}
             </span>
           </label>
         </div>

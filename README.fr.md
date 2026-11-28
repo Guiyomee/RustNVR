@@ -86,8 +86,8 @@ le **[wiki](https://github.com/Guiyomee/RustNVR/wiki)** : [Docker](https://githu
 - Direct dans le navigateur (≈ 0,5 s de retard), mur d'écrans, relecture avec
   timeline et plusieurs caméras synchronisées, exports MP4.
 - Détection de mouvement avec zones, reconnaissance d'objets optionnelle
-  (YOLOX intégré, sur le processeur ou une puce graphique Intel, ou un
-  Google Coral USB ou PCIe ; ou DeepStack / CodeProject.AI), plus
+  (YOLOX intégré, sur le processeur, une carte graphique NVIDIA ou Intel, ou
+  un Google Coral USB ou PCIe ; ou DeepStack / CodeProject.AI), plus
   exigeante la nuit si on le souhaite.
 - Caméras motorisées (ONVIF PTZ), webcams USB, conversion sur la carte
   graphique (VAAPI, NVENC) pour les navigateurs sans H.265.

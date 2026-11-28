@@ -130,12 +130,12 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   ([AI.md](AI.md#google-coral-edgetpu--lia-sur-edge-tpu-sans-autre-programme)).
   Vérifié sur un Coral USB dans un LXC Proxmox : 11 ms par image ; ⚠ Coral
   PCIe et Docker pas encore essayés.
-- IA intégrée sur **puce graphique Intel** (OpenVINO), le processeur en
-  secours, réglage « Calcul » (automatique par défaut) ;
-  `rustnvr-update --gpu openvino`, image Docker `-openvino`
-  ([AI.md](AI.md#carte-graphique-gpu)).
-  Vérifié sur une puce Intel dans un LXC Proxmox ; ⚠ pas encore dans
-  Docker.
+- IA intégrée sur **carte graphique** : NVIDIA (CUDA 13, ONNX Runtime GPU)
+  ou Intel (OpenVINO), le processeur en secours, réglage « Calcul »
+  (automatique par défaut) ; `rustnvr-update --gpu openvino|cuda`, images
+  Docker `-openvino` / `-cuda` ([AI.md](AI.md#carte-graphique-gpu)).
+  Puce Intel vérifiée dans un LXC Proxmox ; ⚠ CUDA pas encore essayé sur
+  une vraie carte NVIDIA.
 - Lecture des plaques d'immatriculation (facultative, deux petits modèles
   MIT à télécharger) : sur une image du flux principal, la plaque de chaque
   véhicule reconnu va dans l'événement, l'API, MQTT et les webhooks

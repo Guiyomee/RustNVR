@@ -41,7 +41,7 @@ ONNX, avec l'un de ces deux moteurs :
   bibliothèque, si elle ne se charge pas (le journal dit pourquoi), ou avec
   `RUSTNVR_ORT_LIB=off`.
 
-Sur une puce graphique Intel : voir « Carte graphique (GPU) »
+Sur une carte graphique NVIDIA ou Intel : voir « Carte graphique (GPU) »
 plus bas.
 
 Ordre de recherche de la bibliothèque : `RUSTNVR_ORT_LIB` (un chemin, ou
@@ -451,8 +451,9 @@ parking : « rien » devient quatre voitures), noms de fichiers piégés refusé
 
 ## Carte graphique (GPU)
 
-La reconnaissance intégrée (`onnx`) peut calculer sur une **puce graphique
-Intel** (OpenVINO : iGPU d'un Core ou d'un N100, Arc), avec les mêmes modèles YOLOX : ONNX Runtime y envoie le calcul
+La reconnaissance intégrée (`onnx`) peut calculer sur une **carte NVIDIA**
+(CUDA) ou une **puce graphique Intel** (OpenVINO : iGPU d'un Core ou d'un
+N100, Arc), avec les mêmes modèles YOLOX : ONNX Runtime y envoie le calcul
 par son « execution provider ». Essai du 22/11 sur la puce Intel HD 530 d'un
 i5-6500 avec OpenVINO : YOLOX-m en 151 ms au lieu de 343 ms sur le
 processeur, qui reste libre.
@@ -467,11 +468,12 @@ provider = { type = "onnx", model = "/var/lib/rustnvr/models/yolox_m.onnx", acce
 
 | `accelerator` | Où |
 |---|---|
-| `auto` (défaut) | puce Intel, sinon processeur : ce que la version d'ONNX Runtime installée et la machine permettent |
+| `auto` (défaut) | carte NVIDIA, sinon puce Intel, sinon processeur : ce que la version d'ONNX Runtime installée et la machine permettent |
 | `cpu` | le processeur |
-| `openvino` | puce Intel (`RUSTNVR_OPENVINO_DEVICE` : `GPU` par défaut, `GPU.1`, `NPU`, `CPU`), sinon processeur (« Calcul : CPU · ONNX Runtime (GPU indisponible) » et la raison dans le journal) |
+| `cuda` | carte NVIDIA, sinon processeur (« Calcul : CPU · ONNX Runtime (GPU indisponible) » et la raison dans le journal) |
+| `openvino` | puce Intel (`RUSTNVR_OPENVINO_DEVICE` : `GPU` par défaut, `GPU.1`, `NPU`, `CPU`), sinon processeur |
 
-« Calcul : GPU Intel · OpenVINO » en haut de
+« Calcul : GPU NVIDIA · CUDA » ou « GPU Intel · OpenVINO » en haut de
 Paramètres → IA, et le journal au démarrage (`object recognition model
 loaded … device=GPU Intel · OpenVINO`), disent où les analyses tournent. Si
 la carte ne répond pas, RustNVR calcule sur le processeur, sans s'arrêter.
@@ -486,8 +488,9 @@ installation, à la place de celle du processeur ; x86-64 seulement) :
 |---|---|---|---|
 | `cpu` (défaut, archive) | ONNX Runtime 1.32.0 de Microsoft | 34 Mo | rien |
 | `openvino` | ONNX Runtime 1.24.1 d'Intel (paquet `onnxruntime-openvino`) avec OpenVINO 2025.4 et ses greffons CPU, GPU, NPU | 160 Mo | le pilote de calcul Intel (OpenCL), `/dev/dri` |
+| `cuda` | ONNX Runtime 1.32.0 GPU de Microsoft et les bibliothèques NVIDIA qu'il demande : CUDA 13 (runtime, cuBLAS, cuFFT, cuRAND, NVRTC) et cuDNN 9, tirées des paquets PyPI de NVIDIA (licences NVIDIA dans `cuda/`) | 1,3 Go téléchargés, 2,2 Go installés | le pilote NVIDIA **580 ou plus récent**, une carte **Turing ou plus récente** (GTX 16xx, RTX 20xx et suivantes : CUDA 13 ne prend plus les Maxwell, Pascal, Volta) |
 
-Les deux viennent de PyPI, empreintes SHA-256 fixées dans
+Toutes viennent de PyPI, empreintes SHA-256 fixées dans
 `scripts/fetch-onnxruntime.sh`.
 
 ### Installer selon le cas
@@ -495,7 +498,7 @@ Les deux viennent de PyPI, empreintes SHA-256 fixées dans
 **Debian, Ubuntu (archive)** :
 
 ```sh
-rustnvr-update --gpu openvino     # --gpu cpu pour revenir
+rustnvr-update --gpu openvino     # ou --gpu cuda ; --gpu cpu pour revenir
 ```
 
 (`install.sh --gpu …` à la première installation.) Le choix est gardé par
@@ -504,17 +507,38 @@ les mises à jour suivantes, qui ne retéléchargent que si la version change.
 `intel-opencl-icd` du système (Ubuntu), sinon les paquets d'Intel
 (Debian 13 n'en a pas), ceux que prend Frigate, empreintes vérifiées par
 `scripts/fetch-intel-compute.sh` : version actuelle (Core 11e génération et
-après, N100, Arc) et ancienne (Core 6e à 10e génération).
+après, N100, Arc) et ancienne (Core 6e à 10e génération). Pour NVIDIA, le pilote
+s'installe à part (paquet `nvidia-driver` 580+ ou celui de NVIDIA) ;
+`nvidia-smi` doit voir la carte.
 
-**Proxmox (conteneur LXC)** : `rustnvr-lxc.sh --gpu --ai-gpu openvino`
-(transmet `/dev/dri` avec le groupe `render` et installe la version
-OpenVINO). Conteneur existant : transmettre `/dev/dri/renderD128`
-(Ressources → Ajouter → Passthrough de périphérique, GID du groupe `render`
-du conteneur), puis `rustnvr-update --gpu openvino` dans le conteneur.
+**Proxmox (conteneur LXC)** :
+- Intel : `rustnvr-lxc.sh --gpu --ai-gpu openvino` (transmet `/dev/dri` avec
+  le groupe `render` et installe la version OpenVINO). Conteneur existant :
+  transmettre `/dev/dri/renderD128` (Ressources → Ajouter → Passthrough de
+  périphérique, GID du groupe `render` du conteneur), puis
+  `rustnvr-update --gpu openvino` dans le conteneur.
+- NVIDIA : le pilote est installé **sur l'hôte**, et la **même version** de
+  sa partie utilisateur dans le conteneur
+  (`./NVIDIA-Linux-x86_64-<version>.run --no-kernel-modules`), puis les
+  périphériques transmis au conteneur, dans `/etc/pve/lxc/<ctid>.conf` :
 
-**Docker** : image `ghcr.io/guiyomee/rustnvr:latest-openvino` (amd64, avec
-le pilote de calcul Intel), au lieu de `:latest` (un fork publie les siennes
-sous `ghcr.io/<compte>/<dépôt>`) :
+  ```
+  lxc.cgroup2.devices.allow: c 195:* rwm
+  lxc.cgroup2.devices.allow: c 508:* rwm
+  lxc.mount.entry: /dev/nvidia0 dev/nvidia0 none bind,optional,create=file
+  lxc.mount.entry: /dev/nvidiactl dev/nvidiactl none bind,optional,create=file
+  lxc.mount.entry: /dev/nvidia-uvm dev/nvidia-uvm none bind,optional,create=file
+  lxc.mount.entry: /dev/nvidia-uvm-tools dev/nvidia-uvm-tools none bind,optional,create=file
+  ```
+
+  (le numéro de `nvidia-uvm`, ici 508, varie : `ls -l /dev/nvidia-uvm` sur
+  l'hôte), puis `rustnvr-update --gpu cuda` dans le conteneur
+  (`rustnvr-lxc.sh --ai-gpu cuda` le fait à la création ; le pilote et les
+  périphériques restent à faire).
+
+**Docker** : images `ghcr.io/guiyomee/rustnvr:latest-openvino` (avec le
+pilote de calcul Intel) et `:latest-cuda` (amd64), au lieu de `:latest` (un
+fork publie les siennes sous `ghcr.io/<compte>/<dépôt>`) :
 
 ```yaml
     image: ghcr.io/guiyomee/rustnvr:latest-openvino
@@ -524,8 +548,16 @@ sous `ghcr.io/<compte>/<dépôt>`) :
       - "992"            # groupe render de l'hôte : stat -c %g /dev/dri/renderD128
 ```
 
+```yaml
+    image: ghcr.io/guiyomee/rustnvr:latest-cuda
+    gpus: all            # nvidia-container-toolkit sur l'hôte
+```
+
 (L'image `:latest` contient désormais aussi ONNX Runtime pour le processeur,
 2 à 4 fois plus rapide que tract.)
+
+**Home Assistant OS** : pas de carte NVIDIA possible (pas de runtime NVIDIA
+pour les apps).
 
 ### Vérifié, et ce qui reste à vérifier
 
@@ -534,9 +566,11 @@ Vérifié sur une vraie puce graphique Intel, dans un conteneur LXC Proxmox
 téléchargée et réduite par `scripts/fetch-onnxruntime.sh`, chargée par
 RustNVR ; OpenVINO sur son périphérique `CPU` donne exactement les mêmes
 détections que le processeur (6 images) ; sans puce Intel (« Device GPU is
-not available »), le calcul passe au processeur avec la raison ;
-`install.sh --gpu` installe, garde et retire chaque version. ⚠ Pas encore
-essayé dans Docker.
+not available ») ou sans pilote NVIDIA (« libcuda.so.1: cannot open shared
+object file », toutes les autres bibliothèques NVIDIA trouvées), le calcul
+passe au processeur avec la raison ; `install.sh --gpu` installe, garde et
+retire chaque version. ⚠ **CUDA pas encore essayé sur une vraie carte
+NVIDIA** ; OpenVINO pas encore essayé dans Docker.
 
 ### Les analyses, une à la fois
 

@@ -84,8 +84,8 @@ The interface itself is in English and French.
 - Live view in the browser (≈ 0.5 s behind), video wall, playback with a
   timeline and several cameras in sync, MP4 exports.
 - Motion detection with zones, optional object recognition (built-in YOLOX,
-  on the processor, an Intel graphics chip, or a Google Coral USB or PCIe;
-  or DeepStack / CodeProject.AI), stricter at night if you wish.
+  on the processor, an NVIDIA or Intel graphics card, or a Google Coral USB
+  or PCIe; or DeepStack / CodeProject.AI), stricter at night if you wish.
 - PTZ cameras (ONVIF), USB webcams, conversions on the graphics card (VAAPI,
   NVENC) for browsers without H.265.
 - Administrator / viewer accounts, built-in HTTPS, webhooks, REST API, new

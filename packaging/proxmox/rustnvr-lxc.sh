@@ -74,8 +74,9 @@ RustNVR :
   --version vX.Y.Z       une version donnée (défaut : la dernière)
   --gpu                  donne la carte Intel/AMD (/dev/dri) pour les conversions H.264
   --gpu-device CHEMIN    une autre carte que /dev/dri/renderD128 (implique --gpu)
-  --ai-gpu openvino      reconnaissance d'objets sur la puce graphique Intel
-                         (implique --gpu)
+  --ai-gpu openvino|cuda reconnaissance d'objets sur la carte graphique : Intel
+                         (openvino, implique --gpu) ou NVIDIA (cuda : pilote
+                         NVIDIA à installer dans le conteneur, voir docs/AI.md)
   --coral                donne le Google Coral (USB ou PCIe) pour la reconnaissance
                          d'objets : règle udev sur l'hôte, /dev/bus/usb ou /dev/apex_0
   --recordings DOSSIER   un dossier de l'hôte pour les enregistrements (point
@@ -342,9 +343,9 @@ check_settings() {
     for f in "${SSH_KEY_FILES[@]}"; do [ -f "$f" ] || p+=("--ssh-key : fichier introuvable : $f"); done
     valid_number "$var_rustnvr_port" 1 65535 || p+=("--port : de 1 à 65535")
     case "$var_ai_gpu" in
-        cpu) ;;
+        cpu | cuda) ;;
         openvino) var_gpu=yes ;;
-        *) p+=("--ai-gpu : openvino") ;;
+        *) p+=("--ai-gpu : openvino ou cuda") ;;
     esac
     if is_yes "$var_gpu" && [ ! -e "$var_gpu_device" ]; then
         p+=("--gpu : pas de $var_gpu_device sur l'hôte")
@@ -806,7 +807,7 @@ RustNVR : port $var_rustnvr_port, ${var_rustnvr_version:-dernière version}, dep
   Compte admin : $([ -n "$PASSWORD" ] && echo "mot de passe choisi" || echo "mot de passe tiré au hasard")
   Carte graphique : $gpu
   Google Coral : $(is_yes "$var_coral" && echo "transmis (règle udev sur l'hôte)" || echo non)
-  IA sur carte graphique : $(case "$var_ai_gpu" in openvino) echo "Intel (OpenVINO)" ;; *) echo non ;; esac)
+  IA sur carte graphique : $(case "$var_ai_gpu" in openvino) echo "Intel (OpenVINO)" ;; cuda) echo "NVIDIA (CUDA, pilote à installer dans le conteneur)" ;; *) echo non ;; esac)
   Enregistrements : $rec
 Fin : ${var_post_install:-aucun script} ; détails : $var_verbose
 EOF

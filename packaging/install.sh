@@ -40,8 +40,9 @@ Options:
                      a Gitea / Forgejo server (https://gitea.example.org)
   --port N           port of the interface at the first installation (8080)
   --gpu VARIANT      ONNX Runtime for the built-in recognition on a graphics
-                     card, kept by the updates: openvino (Intel), cpu
-                     (back to the processor, the default); x86-64 only
+                     card, kept by the updates: openvino (Intel), cuda
+                     (NVIDIA, ≈ 1.3 GB downloaded), cpu (back to the
+                     processor, the default); x86-64 only
   --no-start         do not start (or restart) the service
   --root DIR         install under DIR instead of / (tests; no account, no service)
   --from-request     install the version asked from the interface (run as root
@@ -147,8 +148,8 @@ fi
 GPU=${GPU:-cpu}
 case "$GPU" in
     cpu) ;;
-    openvino) [ "$ARCH" = x86_64 ] || die "--gpu $GPU : Linux x86-64 seulement" ;;
-    *) die "--gpu : cpu ou openvino" ;;
+    openvino | cuda) [ "$ARCH" = x86_64 ] || die "--gpu $GPU : Linux x86-64 seulement" ;;
+    *) die "--gpu : cpu, openvino ou cuda" ;;
 esac
 SOURCE=${SOURCE:-https://github.com}
 SOURCE=${SOURCE%/}
@@ -247,7 +248,7 @@ LIB=$ROOT/usr/local/lib/rustnvr
 # Removes the files of a graphics card build (not those of the Coral).
 remove_gpu_build() {
     rm -rf "$LIB"/libonnxruntime_providers_*.so "$LIB"/libopenvino* "$LIB"/libtbb* \
-        "$LIB/onnxruntime-build"
+        "$LIB/cuda" "$LIB/onnxruntime-build"
 }
 if [ "$GPU" = cpu ]; then
     if [ -f "$SRC/lib/libonnxruntime.so" ]; then
@@ -268,7 +269,7 @@ else
         if ! command -v python3 >/dev/null && ! command -v unzip >/dev/null; then
             command -v apt-get >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends unzip >/dev/null
         fi
-        say "ONNX Runtime pour carte graphique ($WANT) : téléchargement"
+        say "ONNX Runtime pour carte graphique ($WANT) : téléchargement$([ "$GPU" = cuda ] && echo " (≈ 1,3 Go, bibliothèques NVIDIA comprises)")"
         bash "$SRC/fetch-onnxruntime.sh" "$ARCH" "$WORK/ort" "$GPU" >/dev/null \
             || die "ONNX Runtime $GPU : téléchargement impossible"
         install -d -m 0755 "$LIB"
@@ -297,6 +298,10 @@ else
                     fi
                 fi
                 [ -e /dev/dri ] || warn "pas de /dev/dri : la puce graphique Intel n'est pas visible ici (conteneur : la transmettre)"
+                ;;
+            cuda)
+                ldconfig -p 2>/dev/null | grep -q 'libcuda\.so\.1' \
+                    || warn "pilote NVIDIA absent (libcuda.so.1) : installez le pilote 580 ou plus récent ; l'IA restera sur le processeur"
                 ;;
         esac
     fi

@@ -1811,12 +1811,14 @@ pub enum AiProviderConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Accelerator {
-    /// An Intel graphics chip (OpenVINO), else the processor: what the
-    /// installed ONNX Runtime and the machine allow.
+    /// An NVIDIA card (CUDA), else an Intel graphics chip (OpenVINO), else
+    /// the processor: what the installed ONNX Runtime and the machine allow.
     #[default]
     Auto,
     /// The processor only.
     Cpu,
+    /// An NVIDIA card, with the CUDA build of ONNX Runtime.
+    Cuda,
     /// An Intel graphics chip (or `RUSTNVR_OPENVINO_DEVICE`), with the
     /// OpenVINO build of ONNX Runtime.
     Openvino,
@@ -3125,12 +3127,12 @@ main = { url = \"rtsp://x/b\" }
                 ..
             })
         ));
-        let openvino = Config::from_toml_with_env(&toml(", accelerator = \"openvino\""), no_env)
-            .expect("valid");
+        let cuda =
+            Config::from_toml_with_env(&toml(", accelerator = \"cuda\""), no_env).expect("valid");
         assert!(matches!(
-            openvino.ai.provider,
+            cuda.ai.provider,
             Some(AiProviderConfig::Onnx {
-                accelerator: Accelerator::Openvino,
+                accelerator: Accelerator::Cuda,
                 ..
             })
         ));

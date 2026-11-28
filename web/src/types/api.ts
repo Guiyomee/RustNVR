@@ -300,7 +300,7 @@ export interface PrivacyMask {
 /** Object recognition provider (`[ai].provider`). */
 export type AiProvider =
   /** `accelerator`: where ONNX Runtime computes; absent: `auto` (the graphics card when there is one). */
-  | { type: 'onnx'; model: string; accelerator?: 'auto' | 'cpu' | 'openvino' }
+  | { type: 'onnx'; model: string; accelerator?: 'auto' | 'cpu' | 'cuda' | 'openvino' }
   /** Google Coral: `device` `usb`, `usb:0`, `pci`, `pci:0`, `cpu` (no Coral); absent: the first found. */
   | { type: 'edgetpu'; model: string; device?: string }
   | { type: 'deepstack_http'; url: string; api_key_env?: string }

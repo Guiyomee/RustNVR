@@ -11,8 +11,9 @@
 services:
   rustnvr:
     # Image built by GitHub from this repository (Linux x86-64). With
-    # « :latest-openvino », the object recognition computes on an Intel
-    # graphics chip (docs/AI.md, « Carte graphique ») with the devices below. To build it
+    # « :latest-openvino » (Intel graphics chip) or « :latest-cuda » (NVIDIA
+    # card), the object recognition computes on the graphics card (docs/AI.md,
+    # « Carte graphique ») with the devices below. To build it
     # yourself from the code instead, replace this line with `build: .` and
     # run `docker compose up -d --build`.
     image: ghcr.io/guiyomee/rustnvr:latest

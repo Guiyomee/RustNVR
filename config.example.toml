@@ -169,8 +169,8 @@ discovery_prefix = "homeassistant"
 # e.g. yolox_nano.onnx (Apache-2.0) from the YOLOX releases on GitHub.
 # provider = { type = "onnx", model = "/var/lib/rustnvr/yolox_nano.onnx" }
 # On a graphics card, with the matching build of ONNX Runtime (install.sh
-# --gpu openvino): accelerator = "auto" (default), "cpu" or "openvino"
-# (docs/AI.md, « Carte graphique »).
+# --gpu openvino|cuda): accelerator = "auto" (default), "cpu", "cuda" or
+# "openvino" (docs/AI.md, « Carte graphique »).
 # provider = { type = "onnx", model = "/var/lib/rustnvr/yolox_m.onnx", accelerator = "openvino" }
 # On a Google Coral (USB or PCIe): an SSD model compiled for the Edge TPU.
 # provider = { type = "edgetpu", model = "/var/lib/rustnvr/models/ssdlite_mobiledet_coco_qat_postprocess_edgetpu.tflite", device = "usb" }

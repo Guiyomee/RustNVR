@@ -70,7 +70,8 @@ RUN --mount=type=cache,target=/work,id=rustnvr-tflite-$TARGETARCH \
 
 # --- ONNX Runtime -------------------------------------------------------------
 # The built-in recognition 2 to 4 times faster than tract. ORT_VARIANT: cpu
-# (default) or openvino (Intel graphics chip, amd64): the image « -openvino ».
+# (default), openvino (Intel graphics chip, amd64) or cuda (NVIDIA card,
+# amd64, ≈ 2 GB of NVIDIA libraries): the images « -openvino » and « -cuda ».
 FROM --platform=$BUILDPLATFORM debian:bookworm AS ort
 ARG TARGETARCH
 ARG ORT_VARIANT=cpu
@@ -124,6 +125,8 @@ COPY docker/config.toml /usr/share/rustnvr/config.toml
 COPY LICENSE LICENSE-libopus licenses/LICENSE-MIT licenses/LICENSE-APACHE /usr/share/doc/rustnvr/
 COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/rustnvr-entrypoint
 
+# NVIDIA (`gpus: all`, nvidia-container-toolkit): computing and NVENC.
+ENV NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
 USER rustnvr
 WORKDIR /data
 # /config: config.toml and the settings made in the interface (*.ui.toml,

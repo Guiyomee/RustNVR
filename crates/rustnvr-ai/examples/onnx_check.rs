@@ -1,6 +1,6 @@
 //! Runs the built-in recognition on JPEG files and prints what it finds,
 //! with the time taken: `cargo run --release --example onnx_check --features
-//! onnx -- [--accelerator auto|cpu|openvino] model.onnx picture.jpg…`
+//! onnx -- [--accelerator auto|cpu|cuda|openvino] model.onnx picture.jpg…`
 
 use rustnvr_ai::onnx::OnnxDetector;
 use rustnvr_core::config::Accelerator;
@@ -15,18 +15,21 @@ fn main() -> Result<(), String> {
             match value.as_str() {
                 "auto" => Accelerator::Auto,
                 "cpu" => Accelerator::Cpu,
+                "cuda" => Accelerator::Cuda,
                 "openvino" => Accelerator::Openvino,
                 other => {
-                    return Err(format!("--accelerator {other}: auto, cpu or openvino"));
+                    return Err(format!(
+                        "--accelerator {other}: auto, cpu, cuda or openvino"
+                    ));
                 }
             }
         }
         _ => Accelerator::Auto,
     };
     let mut args = args.into_iter();
-    let model = args
-        .next()
-        .ok_or("usage: onnx_check [--accelerator auto|cpu|openvino] MODEL.onnx PICTURE.jpg…")?;
+    let model = args.next().ok_or(
+        "usage: onnx_check [--accelerator auto|cpu|cuda|openvino] MODEL.onnx PICTURE.jpg…",
+    )?;
     let started = Instant::now();
     let detector = OnnxDetector::load_on(model.as_ref(), accelerator)?;
     println!(

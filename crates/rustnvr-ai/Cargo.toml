@@ -12,10 +12,10 @@ serde_json = "1.0"
 sha2 = "0.11.1"
 tract-onnx = { version = "0.23.9", optional = true }
 # ONNX Runtime, loaded at start from `libonnxruntime.so` when installed
-# (nothing linked: tract stays the engine without it). `openvino` only
-# declares the execution provider of the OpenVINO build of the library, used
-# when the one installed has it.
-ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["load-dynamic", "openvino"] }
+# (nothing linked: tract stays the engine without it). `cuda` and `openvino`
+# only declare the execution providers of the CUDA and OpenVINO builds of
+# the library, used when the one installed has them.
+ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["load-dynamic", "cuda", "openvino"] }
 zune-jpeg = { version = "0.5.15", optional = true }
 # TensorFlow Lite and the Edge TPU runtime, loaded at start when installed
 # (`edgetpu` feature; nothing linked).
