@@ -47,6 +47,7 @@ mod tests {
         let settings = AiConfig {
             provider: Some(AiProviderConfig::Onnx {
                 model: model.clone(),
+                accelerator: rustnvr_core::config::Accelerator::Openvino,
             }),
             min_score: 0.45,
             labels: vec!["person".into(), "car".into()],

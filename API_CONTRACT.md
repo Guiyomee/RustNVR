@@ -1312,7 +1312,12 @@ l'interface et appliqués sans redémarrage :
   "models": [{ "id": "yolox_nano", "name": "YOLOX-nano", "bytes": 3659407, "license": "Apache-2.0", "hint": "Le plus léger : …",
               "path": "/var/lib/rustnvr/recordings/.rustnvr/models/yolox_nano.onnx", "downloaded": false }],
   "plate_models": [{ "id": "plate_detector", "name": "Plaques : détecteur YOLOv9-t 384", "bytes": 7771218, "…": "…" },
-                   { "id": "plate_reader", "name": "Plaques : lecteur CCT-S v2", "bytes": 5262230, "…": "…" }] }
+                   { "id": "plate_reader", "name": "Plaques : lecteur CCT-S v2", "bytes": 5262230, "…": "…" }],
+  "edgetpu_available": true,
+  "edgetpu_models": [{ "id": "ssdlite_mobiledet_edgetpu", "name": "SSDLite MobileDet (Coral)", "bytes": 5371304, "…": "…" }],
+  "edgetpu_runtime": "TensorFlow Lite 2.17.1 (/usr/local/lib/rustnvr/libtensorflowlite_c.so), libedgetpu … (/usr/local/lib/rustnvr/libedgetpu.so.1)",
+  "edgetpu_runtime_error": null,
+  "corals": [{ "bus": "usb", "path": "/dev/bus/usb/002/003", "accessible": true, "initialized": true }] }
 ```
 
 - `failures` : analyses d'événements (et de passages) en échec de suite
@@ -1325,8 +1330,15 @@ l'interface et appliqués sans redémarrage :
   elle filme en vision nocturne (`night` de la caméra) ; les heures servent
   tant que ce n'est pas encore mesuré, et pour le rejeu sur les images
   gardées.
+- Fournisseur `onnx` : `accelerator` facultatif, `auto` (défaut : carte
+  NVIDIA, sinon puce Intel, sinon processeur), `cpu`, `cuda` ou `openvino` ;
+  absent des réglages renvoyés quand il vaut `auto`.
 - `PUT` prend l'objet `settings` (sans `provider` : reconnaissance coupée ;
-  `{"type":"deepstack_http","url":"…","api_key_env":"…"}` pour CodeProject.AI).
+  `{"type":"deepstack_http","url":"…","api_key_env":"…"}` pour CodeProject.AI ;
+  `{"type":"edgetpu","model":"…_edgetpu.tflite","device":"usb"}` pour un
+  Google Coral, `device` facultatif : `usb`, `usb:0`, `pci`, `pci:0`, ou `cpu`
+  pour le modèle sans `_edgetpu` sur le processeur ; absent : le premier
+  Coral trouvé).
   Le fournisseur est démarré avant l'enregistrement : un modèle absent ou
   illisible est refusé (400) et les réglages en place restent actifs. Les
   réglages sont écrits dans `ai.ui.toml`, qui remplace `[ai]` de
@@ -1338,8 +1350,10 @@ l'interface et appliqués sans redémarrage :
   passe les filtres (confiance, `labels`, objets de la caméra). 400 si aucun
   fournisseur n'est actif.
 - `device` : où les analyses tournent. Pour la reconnaissance intégrée,
-  `CPU · ONNX Runtime` ou `CPU · tract` (le moteur, voir docs/AI.md ; ni l'un
-  ni l'autre n'utilise de carte graphique) ; pour CodeProject.AI, le
+  `GPU NVIDIA · CUDA`, `GPU Intel · OpenVINO`, `CPU · ONNX Runtime` ou
+  `CPU · tract` (voir docs/AI.md), suivi de ` (GPU indisponible)` quand une
+  carte était demandée et que le calcul se fait sur le processeur ; pour le Coral, `Coral USB · Edge
+  TPU`, `Coral PCIe · Edge TPU` ou `CPU · TensorFlow Lite` ; pour CodeProject.AI, le
   champ `inferenceDevice` de sa dernière réponse (`CPU`, `GPU`…), `null` avant
   la première analyse ou avec DeepStack, qui ne le donne pas.
 - `models` : les sept modèles YOLOX publiés, du plus léger au plus gros
@@ -1353,6 +1367,16 @@ l'interface et appliqués sans redémarrage :
   bon fichier est déjà là. 404 pour un modèle inconnu, 500 avec la raison si le
   téléchargement échoue (pas d'accès à Internet, empreinte inattendue). Le
   modèle n'est utilisé qu'après un `PUT /ai` avec son `path`.
+- Google Coral : `edgetpu_available` (fonction `edgetpu` compilée),
+  `edgetpu_models` (modèles à télécharger par `POST /ai/models/{id}`, comme
+  `models`), `edgetpu_runtime` (TensorFlow Lite et libedgetpu chargés, versions
+  et chemins) ou `edgetpu_runtime_error` (pourquoi ils ne se chargent pas),
+  `corals` : les Coral vus par le programme (`bus` `usb` ou `pci`, `path` du
+  périphérique, `accessible` : le programme peut l'ouvrir, `initialized` : un
+  Coral USB déjà démarré une fois, `18d1:9302` ; avant, `1a6e:089a`). Un
+  Coral ne sert qu'à un utilisateur : à un `PUT` d'un Coral vers un Coral,
+  l'ancien fournisseur termine ses images et le libère d'abord (et reprend si
+  le nouveau ne démarre pas).
 - `plates` (défaut `false`) : lit la plaque des véhicules reconnus (`car`,
   `truck`, `bus`, `motorcycle`) sur une image du flux principal, avec les
   deux modèles de `plate_models` (détecteur puis lecteur, à télécharger tous

@@ -86,8 +86,9 @@ le **[wiki](https://github.com/Guiyomee/RustNVR/wiki)** : [Docker](https://githu
 - Direct dans le navigateur (≈ 0,5 s de retard), mur d'écrans, relecture avec
   timeline et plusieurs caméras synchronisées, exports MP4.
 - Détection de mouvement avec zones, reconnaissance d'objets optionnelle
-  (YOLOX intégré, ou DeepStack / CodeProject.AI), plus exigeante la nuit si
-  on le souhaite.
+  (YOLOX intégré, sur le processeur, une carte graphique NVIDIA ou Intel, ou
+  un Google Coral USB ou PCIe ; ou DeepStack / CodeProject.AI), plus
+  exigeante la nuit si on le souhaite.
 - Caméras motorisées (ONVIF PTZ), webcams USB, conversion sur la carte
   graphique (VAAPI, NVENC) pour les navigateurs sans H.265.
 - Comptes administrateur / lecteur, HTTPS intégré, webhooks, API REST,
@@ -192,7 +193,8 @@ Le nom « RustNVR » et son logo ne sont couverts par aucune de ces licences.
 
 Le programme compilé contient libopus (Xiph.Org et autres, licence BSD à
 3 clauses : [LICENSE-libopus](LICENSE-libopus)) ; les archives de release
-contiennent aussi ONNX Runtime (Microsoft, licence MIT) avec ses mentions.
+contiennent aussi ONNX Runtime (Microsoft, licence MIT), TensorFlow Lite
+(Apache-2.0) et libedgetpu (Apache-2.0) avec leurs mentions.
 
 En proposant une contribution, vous acceptez qu'elle soit distribuée sous la
 licence PolyForm Noncommercial 1.0.0 et que l'auteur puisse aussi la

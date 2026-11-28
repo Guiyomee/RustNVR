@@ -428,6 +428,31 @@ pub struct AiView {
     /// The two models of plate reading (`settings.plates`): detector, then
     /// reader; both must be downloaded.
     pub plate_models: Vec<AiModelView>,
+    /// The recognition on a Google Coral is compiled in.
+    pub edgetpu_available: bool,
+    /// Models for the Coral that can be downloaded.
+    pub edgetpu_models: Vec<AiModelView>,
+    /// TensorFlow Lite and libedgetpu as loaded (`TensorFlow Lite 2.17.1
+    /// (path), libedgetpu … (path)`).
+    pub edgetpu_runtime: Option<String>,
+    /// Why they cannot be loaded.
+    pub edgetpu_runtime_error: Option<String>,
+    /// Corals plugged in, as this process sees them.
+    pub corals: Vec<CoralView>,
+}
+
+/// A Google Coral seen by RustNVR (`GET /api/v1/ai`).
+#[derive(Clone, Debug, Serialize)]
+pub struct CoralView {
+    /// `usb` or `pci`.
+    pub bus: String,
+    /// `/dev/bus/usb/002/003` or `/dev/apex_0`.
+    pub path: String,
+    /// This process may open it (read and write).
+    pub accessible: bool,
+    /// USB: already started once (`18d1:9302`; `1a6e:089a` before its first
+    /// use). PCIe: always.
+    pub initialized: bool,
 }
 
 /// Answer of a webhook to `POST /api/v1/webhooks/test`.

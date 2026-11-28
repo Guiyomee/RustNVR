@@ -298,7 +298,12 @@ export interface PrivacyMask {
 }
 
 /** Object recognition provider (`[ai].provider`). */
-export type AiProvider = { type: 'onnx'; model: string } | { type: 'deepstack_http'; url: string; api_key_env?: string }
+export type AiProvider =
+  /** `accelerator`: where ONNX Runtime computes; absent: `auto` (the graphics card when there is one). */
+  | { type: 'onnx'; model: string; accelerator?: 'auto' | 'cpu' | 'cuda' | 'openvino' }
+  /** Google Coral: `device` `usb`, `usb:0`, `pci`, `pci:0`, `cpu` (no Coral); absent: the first found. */
+  | { type: 'edgetpu'; model: string; device?: string }
+  | { type: 'deepstack_http'; url: string; api_key_env?: string }
 
 /** `[ai]` settings (GET/PUT /api/v1/ai). */
 export interface AiSettings {
@@ -354,6 +359,27 @@ export interface AiView {
   models: AiModel[]
   /** The two plate models (detector, reader), both needed for `settings.plates`. Absent: older server. */
   plate_models?: AiModel[]
+  /** Recognition on a Google Coral compiled in. Absent: older server. */
+  edgetpu_available?: boolean
+  /** Models for the Coral that can be downloaded. */
+  edgetpu_models?: AiModel[]
+  /** TensorFlow Lite and libedgetpu as loaded (versions, paths). */
+  edgetpu_runtime?: string | null
+  /** Why they cannot be loaded. */
+  edgetpu_runtime_error?: string | null
+  /** Corals plugged in, as the server sees them. */
+  corals?: Coral[]
+}
+
+/** A Google Coral seen by the server. */
+export interface Coral {
+  bus: 'usb' | 'pci'
+  /** `/dev/bus/usb/002/003` or `/dev/apex_0`. */
+  path: string
+  /** RustNVR may open it (read and write). */
+  accessible: boolean
+  /** USB: started once already (`18d1:9302`; `1a6e:089a` before its first use). */
+  initialized: boolean
 }
 
 /** A downloadable model (`POST /api/v1/ai/models/{id}`). */

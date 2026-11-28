@@ -1802,7 +1802,35 @@ pub(super) fn ai_view(shared: &Arc<Shared>) -> AiView {
             .iter()
             .map(|m| model_view(shared, m, None))
             .collect(),
+        edgetpu_available: cfg!(feature = "edgetpu"),
+        edgetpu_models: rustnvr_ai::models::EDGETPU_MODELS
+            .iter()
+            .map(|m| model_view(shared, m, None))
+            .collect(),
+        edgetpu_runtime: edgetpu_runtime().ok(),
+        edgetpu_runtime_error: edgetpu_runtime().err(),
+        corals: super::coral::scan(std::path::Path::new("/sys"), std::path::Path::new("/dev")),
     }
+}
+
+/// TensorFlow Lite and libedgetpu as loaded, or why they are not.
+#[cfg(feature = "edgetpu")]
+fn edgetpu_runtime() -> Result<String, String> {
+    rustnvr_ai::edgetpu::runtime()
+}
+
+#[cfg(not(feature = "edgetpu"))]
+fn edgetpu_runtime() -> Result<String, String> {
+    Err("RustNVR compilé sans la fonction « edgetpu »".to_owned())
+}
+
+/// Whether `settings` use a device only one user may open (a Coral): the
+/// analyzer in place must release it before the new one opens it.
+fn exclusive(settings: &AiConfig) -> bool {
+    matches!(
+        settings.provider,
+        Some(rustnvr_core::config::AiProviderConfig::Edgetpu { .. })
+    )
 }
 
 /// Directory of the downloaded models.
@@ -1865,19 +1893,56 @@ pub(super) async fn set_ai(shared: &Arc<Shared>, settings: AiConfig) -> Result<(
         ControlError::Internal("no configuration file to store settings next to".into())
     })?;
     let ready = shared.database.is_some() && shared.ffmpeg_ok;
-    // Loading a model takes a moment: off the async runtime.
-    let candidate = settings.clone();
-    let (analyzer, error) = tokio::task::spawn_blocking(move || start_ai(&candidate, ready))
-        .await
-        .map_err(|e| ControlError::Internal(e.to_string()))?;
-    if settings.provider.is_some()
-        && let Some(e) = &error
-    {
-        return Err(ControlError::Invalid(e.clone()));
+    // A Coral can be opened by one user only: the analyzer in place lets
+    // the pictures it has finish and releases it first.
+    let previous = shared
+        .ai_settings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .0
+        .clone();
+    let released = exclusive(&settings) && exclusive(&previous);
+    if released {
+        let old = shared.ai.write().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(old) = old {
+            old.close().await;
+        }
     }
-    ai_store::save(&path, &settings)
-        .map_err(|e| ControlError::Internal(format!("cannot write {}: {e}", path.display())))?;
-    *shared.ai.write().unwrap_or_else(|e| e.into_inner()) = analyzer;
+    // Loading a model takes a moment: off the async runtime.
+    let start = |candidate: AiConfig| async move {
+        tokio::task::spawn_blocking(move || start_ai(&candidate, ready))
+            .await
+            .map_err(|e| ControlError::Internal(e.to_string()))
+    };
+    let (analyzer, error) = start(settings.clone()).await?;
+    let failed = match (&error, settings.provider.is_some()) {
+        (Some(e), true) => Some(ControlError::Invalid(e.clone())),
+        _ => ai_store::save(&path, &settings)
+            .err()
+            .map(|e| ControlError::Internal(format!("cannot write {}: {e}", path.display()))),
+    };
+    if let Some(failed) = failed {
+        if let Some(new) = analyzer {
+            new.close().await;
+        }
+        if released {
+            // Back to the analyzer in place before.
+            let (back, _) = start(previous).await?;
+            *shared.ai.write().unwrap_or_else(|e| e.into_inner()) = back;
+        }
+        return Err(failed);
+    }
+    let replaced = std::mem::replace(
+        &mut *shared.ai.write().unwrap_or_else(|e| e.into_inner()),
+        analyzer,
+    );
+    // A Coral replaced by another provider is released once its pictures
+    // are done; other analyzers stop with the last event using them.
+    if let Some(old) = replaced
+        && exclusive(&previous)
+    {
+        tokio::spawn(async move { old.close().await });
+    }
     *shared.ai_settings.lock().unwrap_or_else(|e| e.into_inner()) = (settings, error);
     if let Some(api) = shared.api.get() {
         api.set_ai_provider(shared.ai().map(|a| a.provider().to_owned()));

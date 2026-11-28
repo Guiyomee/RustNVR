@@ -41,8 +41,10 @@ tracing-subscriber.workspace = true
 
 [features]
 # Built-in object recognition (YOLOX ONNX models run in process, pure Rust).
-default = ["onnx"]
+default = ["onnx", "edgetpu"]
 onnx = ["rustnvr-ai/onnx"]
+# Object recognition on a Google Coral (Edge TPU).
+edgetpu = ["rustnvr-ai/edgetpu"]
 
 [dev-dependencies]
 rustnvr-testkit.workspace = true

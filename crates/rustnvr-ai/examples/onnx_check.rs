@@ -1,23 +1,47 @@
 //! Runs the built-in recognition on JPEG files and prints what it finds,
 //! with the time taken: `cargo run --release --example onnx_check --features
-//! onnx -- model.onnx picture.jpg…`
+//! onnx -- [--accelerator auto|cpu|cuda|openvino] model.onnx picture.jpg…`
 
 use rustnvr_ai::onnx::OnnxDetector;
+use rustnvr_core::config::Accelerator;
 use std::time::Instant;
 
 fn main() -> Result<(), String> {
-    let mut args = std::env::args().skip(1);
-    let model = args
-        .next()
-        .ok_or("usage: onnx_check MODEL.onnx PICTURE.jpg…")?;
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let accelerator = match args.iter().position(|a| a == "--accelerator") {
+        Some(i) if i + 1 < args.len() => {
+            let value = args.remove(i + 1);
+            args.remove(i);
+            match value.as_str() {
+                "auto" => Accelerator::Auto,
+                "cpu" => Accelerator::Cpu,
+                "cuda" => Accelerator::Cuda,
+                "openvino" => Accelerator::Openvino,
+                other => {
+                    return Err(format!(
+                        "--accelerator {other}: auto, cpu, cuda or openvino"
+                    ));
+                }
+            }
+        }
+        _ => Accelerator::Auto,
+    };
+    let mut args = args.into_iter();
+    let model = args.next().ok_or(
+        "usage: onnx_check [--accelerator auto|cpu|cuda|openvino] MODEL.onnx PICTURE.jpg…",
+    )?;
     let started = Instant::now();
-    let detector = OnnxDetector::load(model.as_ref())?;
+    let detector = OnnxDetector::load_on(model.as_ref(), accelerator)?;
     println!(
-        "model loaded in {} ms (input {}×{})",
+        "model loaded in {} ms (input {}×{}) on {}",
         started.elapsed().as_millis(),
         detector.input_size(),
-        detector.input_size()
+        detector.input_size(),
+        detector.device()
     );
+    if let Some(why) = detector.fallback() {
+        println!("not on the graphics card: {why}");
+    }
     let mut times = Vec::new();
     for path in args {
         let jpeg = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;

@@ -95,16 +95,19 @@ impl PlateReader {
     /// Loads the detector and the reader: with ONNX Runtime when its
     /// library is installed, else (or when it fails) with tract.
     pub fn load(detector: &Path, reader: &Path) -> Result<Self, String> {
+        // Two small models: on the processor, the graphics card (if any)
+        // left to the recognition.
+        let cpu = rustnvr_core::config::Accelerator::Cpu;
         match (
-            crate::ort_engine::open(detector),
-            crate::ort_engine::open(reader),
+            crate::ort_engine::open(detector, cpu),
+            crate::ort_engine::open(reader, cpu),
         ) {
-            (Ok(Some((d, ..))), Ok(Some((r, ..)))) => {
-                let size = crate::ort_engine::square_input(&d).unwrap_or(384);
+            (Ok(Some(d)), Ok(Some(r))) => {
+                let size = crate::ort_engine::square_input(&d.session).unwrap_or(384);
                 return Ok(Self {
-                    detector: Engine::Ort(Mutex::new(d)),
+                    detector: Engine::Ort(Mutex::new(d.session)),
                     size,
-                    reader: Engine::Ort(Mutex::new(r)),
+                    reader: Engine::Ort(Mutex::new(r.session)),
                 });
             }
             (Ok(None), _) | (_, Ok(None)) => {}

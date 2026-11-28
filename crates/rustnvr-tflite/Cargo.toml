@@ -1,0 +1,24 @@
+[package]
+name = "rustnvr-tflite"
+description = "RustNVR: TensorFlow Lite and the Google Coral (Edge TPU) runtime, loaded at start (C API, nothing linked)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libloading = "0.9.1"
+
+# The only crate of RustNVR with `unsafe` code: the calls into the C
+# libraries of TensorFlow Lite and libedgetpu, each with its reason. The
+# other lints are those of the workspace.
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "warn"

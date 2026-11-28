@@ -84,7 +84,8 @@ The interface itself is in English and French.
 - Live view in the browser (≈ 0.5 s behind), video wall, playback with a
   timeline and several cameras in sync, MP4 exports.
 - Motion detection with zones, optional object recognition (built-in YOLOX,
-  or DeepStack / CodeProject.AI), stricter at night if you wish.
+  on the processor, an NVIDIA or Intel graphics card, or a Google Coral USB
+  or PCIe; or DeepStack / CodeProject.AI), stricter at night if you wish.
 - PTZ cameras (ONVIF), USB webcams, conversions on the graphics card (VAAPI,
   NVENC) for browsers without H.265.
 - Administrator / viewer accounts, built-in HTTPS, webhooks, REST API, new
@@ -184,7 +185,8 @@ these licenses.
 
 The compiled program contains libopus (Xiph.Org and others, 3-clause BSD
 license: [LICENSE-libopus](LICENSE-libopus)); the release archives also ship
-ONNX Runtime (Microsoft, MIT license) with its notices.
+ONNX Runtime (Microsoft, MIT license), TensorFlow Lite (Apache-2.0) and
+libedgetpu (Apache-2.0) with their notices.
 
 By submitting a contribution, you agree that it is distributed under the
 PolyForm Noncommercial License 1.0.0 and that the author may also offer it

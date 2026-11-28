@@ -10,7 +10,10 @@
 # (a file named compose.override.yaml is even merged without -f).
 services:
   rustnvr:
-    # Image built by GitHub from this repository (Linux x86-64). To build it
+    # Image built by GitHub from this repository (Linux x86-64). With
+    # « :latest-openvino » (Intel graphics chip) or « :latest-cuda » (NVIDIA
+    # card), the object recognition computes on the graphics card (docs/AI.md,
+    # « Carte graphique ») with the devices below. To build it
     # yourself from the code instead, replace this line with `build: .` and
     # run `docker compose up -d --build`.
     image: ghcr.io/guiyomee/rustnvr:latest
@@ -48,6 +51,11 @@ services:
     #   - /dev/dri:/dev/dri
     # group_add:
     #   - "992"
+    # Google Coral (Paramètres → Intelligence artificielle → Google Coral):
+    # the USB bus (or /dev/apex_0 for a PCIe Coral), with a udev rule on the
+    # host letting uid 1000 open it (docs/AI.md, « Google Coral »):
+    # devices:
+    #   - /dev/bus/usb:/dev/bus/usb
     # NVIDIA (needs nvidia-container-toolkit on the host); « video » lets
     # FFmpeg encode with NVENC:
     # gpus: all
