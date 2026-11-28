@@ -1,4 +1,4 @@
-import { Download, Gpu, PlugZap, Plus, ScanSearch, Save, Trash2 } from 'lucide-react'
+import { Cpu, Download, Gpu, PlugZap, Plus, ScanSearch, Save, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { describeError } from '../../api/client'
 import { downloadAiModel, getAi, probeAi, setAi, testAi } from '../../api/endpoints'
@@ -8,7 +8,7 @@ import { useAsync } from '../../hooks/useAsync'
 import { formatBytes, formatPercent } from '../../lib/format'
 import { gpuStatusHelp, gpuStatusLabel } from '../../lib/gpu'
 import { OBJECT_GROUPS, OTHER_OBJECTS, objectLabel } from '../../lib/objects'
-import type { AiModel, AiSettings as Settings, AiTestResult, AiView, KnownPlate } from '../../types/api'
+import type { AiModel, AiSettings as Settings, AiTestResult, AiView, Coral, KnownPlate } from '../../types/api'
 import { Button } from '../ui/Button'
 import { Badge } from '../ui/Card'
 import { ErrorState, LoadingState } from '../ui/States'
@@ -17,11 +17,17 @@ import { AiReplay } from './AiReplay'
 
 const inputCls = 'mt-1 h-9 w-full rounded-md border border-line bg-bg-2 px-3 text-sm text-fg outline-none focus:border-accent disabled:opacity-60'
 
-type Kind = 'none' | 'onnx' | 'http'
+type Kind = 'none' | 'onnx' | 'edgetpu' | 'http'
+type Accelerator = 'auto' | 'cpu' | 'openvino'
 
 interface Form {
   kind: Kind
   model: string
+  /** Where the built-in recognition computes. */
+  accelerator: Accelerator
+  /** Model and device of the Coral (kept apart from the ONNX model). */
+  coralModel: string
+  coralDevice: string
   url: string
   apiKeyEnv: string
   minScore: number
@@ -48,8 +54,11 @@ interface Form {
 function toForm(s: Settings): Form {
   const p = s.provider
   return {
-    kind: !p ? 'none' : p.type === 'onnx' ? 'onnx' : 'http',
+    kind: !p ? 'none' : p.type === 'onnx' ? 'onnx' : p.type === 'edgetpu' ? 'edgetpu' : 'http',
     model: p?.type === 'onnx' ? p.model : '',
+    accelerator: p?.type === 'onnx' ? (p.accelerator ?? 'auto') : 'auto',
+    coralModel: p?.type === 'edgetpu' ? p.model : '',
+    coralDevice: p?.type === 'edgetpu' ? (p.device ?? '') : '',
     url: p?.type === 'deepstack_http' ? p.url : '',
     apiKeyEnv: p?.type === 'deepstack_http' ? (p.api_key_env ?? '') : '',
     minScore: s.min_score,
@@ -82,7 +91,8 @@ function toSettings(f: Form): Settings {
     known_plates: f.knownPlates.map((k) => ({ plate: k.plate.trim(), name: k.name.trim() })),
     night: f.night ? { min_score: f.nightScore, when: f.nightVision ? ('night_vision' as const) : ('hours' as const), from: f.nightFrom, to: f.nightTo } : null,
   }
-  if (f.kind === 'onnx') return { ...base, provider: { type: 'onnx', model: f.model.trim() } }
+  if (f.kind === 'onnx') return { ...base, provider: { type: 'onnx', model: f.model.trim(), ...(f.accelerator !== 'auto' ? { accelerator: f.accelerator } : {}) } }
+  if (f.kind === 'edgetpu') return { ...base, provider: { type: 'edgetpu', model: f.coralModel.trim(), ...(f.coralDevice ? { device: f.coralDevice } : {}) } }
   if (f.kind === 'http') return { ...base, provider: { type: 'deepstack_http', url: f.url.trim(), ...(f.apiKeyEnv.trim() ? { api_key_env: f.apiKeyEnv.trim() } : {}) } }
   return base
 }
@@ -102,6 +112,7 @@ function problems(f: Form): string | null {
   if (new Set(keys).size !== keys.length) return t('Plaque connue en double.', 'Known plate listed twice.')
   if (f.knownPlates.some((k) => !k.name.trim() || k.name.trim().length > 64)) return t('Chaque plaque connue a besoin d’un nom (64 caractères au plus).', 'Each known plate needs a name (64 characters at most).')
   if (f.kind === 'onnx' && !f.model.trim()) return t('Indiquez le fichier du modèle.', 'Enter the model file.')
+  if (f.kind === 'edgetpu' && !f.coralModel.trim()) return t('Indiquez le fichier du modèle du Coral.', 'Enter the model file of the Coral.')
   if (f.kind === 'http' && !/^https?:\/\/.+/.test(f.url.trim())) return t('Adresse du serveur : http://… ou https://…', 'Server address: http://… or https://…')
   if (!int(f.maxPictures, 1, 20)) return t('Images par événement : entre 1 et 20.', 'Pictures per event: between 1 and 20.')
   if (!int(f.interval, 1, 60)) return t('Intervalle : entre 1 et 60 s.', 'Interval: between 1 and 60 s.')
@@ -153,7 +164,7 @@ function GpuPanel({ kind, active, device, onUseServer, disabled }: { kind: Kind;
   const usable = gpus.some((g) => g.status === 'usable')
   // `device` is that of the provider running, not of the one chosen in the form.
   const serverRunning = active === 'deepstack_http'
-  const onGpu = serverRunning && device != null && /gpu|cuda|directml|openvino|rocm/i.test(device)
+  const onGpu = (serverRunning || active === 'onnx') && device != null && /gpu|cuda|directml|openvino|rocm/i.test(device) && !/indisponible|impossible/i.test(device)
   return (
     <div className="max-w-2xl space-y-3 rounded-md border border-line p-4 text-sm">
       <div className="flex flex-wrap items-center gap-2">
@@ -185,9 +196,15 @@ function GpuPanel({ kind, active, device, onUseServer, disabled }: { kind: Kind;
           })}
         </ul>
       )}
+      {kind === 'edgetpu' ? (
+        <p className="text-xs text-muted">
+          {t('Avec le Coral, l’IA ne passe pas par la carte graphique : elle reste libre pour les conversions vidéo (direct H.265 dans un navigateur, relecture, exports), réglage « Convertir sur la carte graphique quand c’est possible » de Paramètres → Réseau. Une puce graphique Intel peut aussi faire l’IA à la place du Coral (« Intégrée », réglage « Calcul »), plus lentement mais avec les modèles YOLOX, plus précis.', 'With the Coral, the AI does not use the graphics card: it stays free for video conversions (H.265 live view in a browser, playback, exports), setting « Convert on the graphics card when possible » in Settings → Network. An Intel graphics chip can also run the AI instead of the Coral (« Built-in », « Computing » setting), slower but with the YOLOX models, more accurate.')}
+        </p>
+      ) : (
       <p className="text-xs text-muted">
-        {t('La reconnaissance intégrée calcule toujours sur le processeur (un cœur par image). Pour l’IA sur GPU, faites tourner CodeProject.AI avec accès à la carte (image « cuda » pour NVIDIA), puis choisissez-le comme fournisseur : RustNVR indique ensuite où chaque analyse a été faite.', 'The built-in recognition always computes on the processor (one core per picture). For AI on a GPU, run CodeProject.AI with access to the card (« cuda » image for NVIDIA), then choose it as provider: RustNVR then shows where each analysis ran.')}
+        {t('La reconnaissance intégrée peut calculer sur une puce graphique Intel (OpenVINO), avec la version d’ONNX Runtime qui va avec (install.sh --gpu openvino, ou image Docker « -openvino ») : réglage « Calcul » de l’IA intégrée. Sinon, elle calcule sur le processeur.', 'The built-in recognition can compute on an Intel graphics chip (OpenVINO), with the matching build of ONNX Runtime (install.sh --gpu openvino, or the « -openvino » Docker image): « Computing » setting of the built-in AI. Otherwise it computes on the processor.')}
       </p>
+      )}
       {kind === 'http' && serverRunning && device && (
         <p className="text-xs">
           {t('Dernière analyse de CodeProject.AI : ', 'Last CodeProject.AI analysis: ')}
@@ -201,9 +218,9 @@ function GpuPanel({ kind, active, device, onUseServer, disabled }: { kind: Kind;
       {kind === 'http' && !serverRunning && (
         <p className="text-xs text-warn">{t('CodeProject.AI n’est pas encore le fournisseur actif : indiquez l’adresse d’un serveur CodeProject.AI qui fonctionne, puis « Enregistrer et appliquer ».', 'CodeProject.AI is not the running provider yet: enter the address of a working CodeProject.AI server, then « Save and apply ».')}</p>
       )}
-      {kind !== 'http' && (
+      {kind !== 'http' && kind !== 'edgetpu' && (
         <Button size="sm" icon={<Gpu className="size-3.5" />} disabledReason={disabled ? t('Lecture seule', 'Read only') : null} onClick={onUseServer}>
-          {t('Passer l’IA par le GPU (CodeProject.AI)', 'Run the AI on the GPU (CodeProject.AI)')}
+          {t('Passer par CodeProject.AI (non maintenu)', 'Use CodeProject.AI (unmaintained)')}
         </Button>
       )}
       {kind !== 'http' && !usable && gpus.length > 0 && (
@@ -214,7 +231,7 @@ function GpuPanel({ kind, active, device, onUseServer, disabled }: { kind: Kind;
 }
 
 function Status({ v }: { v: AiView }) {
-  if (v.active) return <Badge tone="ok">{t('Active (', 'Active (')}{v.active === 'onnx' ? t('intégrée', 'built-in') : 'CodeProject.AI'})</Badge>
+  if (v.active) return <Badge tone="ok">{t('Active (', 'Active (')}{v.active === 'onnx' ? t('intégrée', 'built-in') : v.active === 'edgetpu' ? 'Coral' : 'CodeProject.AI'})</Badge>
   if (v.error) return <Badge tone="err">{t('Erreur', 'Error')}</Badge>
   return <Badge>{t('Désactivée', 'Off')}</Badge>
 }
@@ -244,6 +261,56 @@ function ObjectChoice({ value, onChange, disabled }: { value: string[]; onChange
       <p className="text-xs text-muted">
         {value.length === 0 ? t('Aucun objet coché : tous les objets reconnus sont gardés.', 'No object ticked: every recognized object is kept.') : t(`${value.length} objet(s) gardé(s). Chaque caméra peut en garder une partie (onglet Détection).`, `${value.length} object(s) kept. Each camera can keep some of them (Detection tab).`)}
       </p>
+    </div>
+  )
+}
+
+/** What the server knows of the Coral: runtime, devices plugged in. */
+function CoralPanel({ v, device, disabled, onDevice }: { v: AiView; device: string; disabled: boolean; onDevice: (d: string) => void }) {
+  const corals = v.corals ?? []
+  const label = (c: Coral) => (c.bus === 'usb' ? 'Coral USB' : 'Coral PCIe')
+  return (
+    <div className="max-w-2xl space-y-3 rounded-md border border-line p-4 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <Cpu className="size-4 text-muted" aria-hidden />
+        <span className="font-medium">{t('Google Coral (Edge TPU)', 'Google Coral (Edge TPU)')}</span>
+        {v.edgetpu_runtime ? <Badge tone="ok">{t('Bibliothèques présentes', 'Libraries found')}</Badge> : <Badge tone="warn">{t('Bibliothèques absentes', 'Libraries missing')}</Badge>}
+      </div>
+      {v.edgetpu_runtime ? (
+        <p className="break-all font-mono text-xs text-muted">{v.edgetpu_runtime}</p>
+      ) : (
+        <p className="text-xs text-warn">
+          {v.edgetpu_runtime_error}
+          {t(' — TensorFlow Lite et libedgetpu sont livrés avec l’archive Debian / Proxmox et l’image Docker ; installé autrement : voir docs/AI.md, « Google Coral ».', ' — TensorFlow Lite and libedgetpu ship with the Debian / Proxmox archive and the Docker image; installed another way: see docs/AI.md, « Google Coral ».')}
+        </p>
+      )}
+      {corals.length === 0 ? (
+        <p className="text-xs text-muted">{t('Aucun Coral visible : branché ? Dans un conteneur ou un LXC, /dev/bus/usb (USB) ou /dev/apex_0 (PCIe) doivent y être transmis.', 'No Coral visible: plugged in? In a container or LXC, /dev/bus/usb (USB) or /dev/apex_0 (PCIe) must be passed through.')}</p>
+      ) : (
+        <ul className="divide-y divide-line">
+          {corals.map((c) => (
+            <li key={c.path} className="flex flex-wrap items-center gap-2 py-2 first:pt-0 last:pb-0">
+              <span className="font-medium">{label(c)}</span>
+              <Badge tone={c.accessible ? 'ok' : 'warn'}>{c.accessible ? t('utilisable', 'usable') : t('accès refusé', 'access denied')}</Badge>
+              <span className="font-mono text-xs text-muted">{c.path}</span>
+              {c.bus === 'usb' && !c.initialized && <span className="text-xs text-muted">{t('pas encore démarré : il changera d’identifiant USB (18d1:9302) à la première analyse, à transmettre aussi au conteneur ou LXC', 'not started yet: it will change USB id (18d1:9302) at the first analysis, to pass to the container or LXC too')}</span>}
+              {!c.accessible && <span className="text-xs text-warn">{t('RustNVR ne peut pas l’ouvrir : droits (groupe plugdev, règle udev du paquet libedgetpu) ou périphérique non transmis.', 'RustNVR cannot open it: permissions (plugdev group, udev rule of the libedgetpu package) or device not passed through.')}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      <label className="block max-w-xs">
+        {t('Coral à utiliser', 'Coral to use')}
+        <select className={inputCls} value={device} disabled={disabled} onChange={(e) => onDevice(e.target.value)}>
+          <option value="">{t('Le premier trouvé', 'The first found')}</option>
+          <option value="usb">{t('USB', 'USB')}</option>
+          <option value="usb:1">{t('USB, le deuxième', 'USB, the second one')}</option>
+          <option value="pci">{t('PCIe / M.2', 'PCIe / M.2')}</option>
+          <option value="cpu">{t('Aucun : processeur (essai, modèle sans _edgetpu)', 'None: processor (test, model without _edgetpu)')}</option>
+          {!['', 'usb', 'usb:1', 'pci', 'cpu'].includes(device) && <option value={device}>{device}</option>}
+        </select>
+      </label>
+      <p className="text-xs text-muted">{t('Un Coral ne peut servir qu’à un seul programme à la fois : arrêtez Frigate ou CodeProject.AI s’ils l’utilisent.', 'A Coral can serve one program at a time only: stop Frigate or CodeProject.AI if they use it.')}</p>
     </div>
   )
 }
@@ -545,6 +612,22 @@ export function AiSettings() {
             <span className="block text-xs text-muted">{v.onnx_available ? t('Modèle YOLOX exécuté par RustNVR, sans autre programme (≈ 40 à 400 ms par image selon le modèle).', 'YOLOX model run by RustNVR, no other program (≈ 40 to 400 ms per picture depending on the model).') : t('Absente de cette version de RustNVR (compilée sans la fonction « onnx »).', 'Missing from this build of RustNVR (compiled without the « onnx » feature).')}</span>
           </span>
         </label>
+        {v.edgetpu_available !== undefined && (
+          <label className={`flex items-start gap-2 ${v.edgetpu_available ? '' : 'opacity-50'}`}>
+            <input
+              type="radio"
+              name="ai-kind"
+              className="mt-1 accent-accent"
+              disabled={!v.edgetpu_available}
+              checked={form.kind === 'edgetpu'}
+              onChange={() => setForm({ ...form, kind: 'edgetpu', coralModel: form.coralModel.trim() || downloadedModel(v.edgetpu_models ?? []) })}
+            />
+            <span>
+              {t('Google Coral (Edge TPU)', 'Google Coral (Edge TPU)')}
+              <span className="block text-xs text-muted">{v.edgetpu_available ? t('Modèle SSD exécuté par le Coral USB ou PCIe branché sur le serveur (≈ 10 ms par image, processeur libre), sans autre programme.', 'SSD model run by the USB or PCIe Coral plugged into the server (≈ 10 ms per picture, processor left free), no other program.') : t('Absente de cette version de RustNVR (compilée sans la fonction « edgetpu »).', 'Missing from this build of RustNVR (compiled without the « edgetpu » feature).')}</span>
+            </span>
+          </label>
+        )}
         <label className="flex items-start gap-2">
           <input type="radio" name="ai-kind" className="mt-1 accent-accent" checked={form.kind === 'http'} onChange={() => set('kind', 'http')} />
           <span>CodeProject.AI / DeepStack<span className="block text-xs text-muted">{t('Serveur de reconnaissance installé à part, interrogé par HTTP.', 'Recognition server installed separately, queried over HTTP.')}</span></span>
@@ -567,6 +650,36 @@ export function AiSettings() {
             <input className={inputCls} value={form.model} disabled={disabled} placeholder={v.models[0]?.path ?? '/var/lib/rustnvr/models/yolox_nano.onnx'} onChange={(e) => set('model', e.target.value)} />
             <span className="mt-1 block text-xs text-muted">
               {t('Rempli par « Télécharger » ci-dessus, ou le chemin d’un autre modèle YOLOX au format ONNX (yolox_tiny…, licence Apache-2.0) : voir docs/AI.md.', 'Filled in by « Download » above, or the path of another YOLOX model in ONNX format (yolox_tiny…, Apache-2.0 licence): see docs/AI.md.')}
+            </span>
+          </label>
+          <label className="block max-w-xl text-sm">
+            {t('Calcul', 'Computing')}
+            <select className={`${inputCls} sm:w-80`} value={form.accelerator} disabled={disabled} onChange={(e) => set('accelerator', e.target.value as Accelerator)}>
+              <option value="auto">{t('Automatique : carte graphique si possible', 'Automatic: graphics card when possible')}</option>
+              <option value="cpu">{t('Processeur', 'Processor')}</option>
+              <option value="openvino">{t('Puce graphique Intel (OpenVINO)', 'Intel graphics chip (OpenVINO)')}</option>
+            </select>
+            <span className="mt-1 block text-xs text-muted">
+              {t('La carte graphique demande la version d’ONNX Runtime qui va avec : install.sh --gpu openvino, ou l’image Docker « -openvino » (docs/AI.md). Sans elle, ou si la carte ne répond pas, le calcul se fait sur le processeur ; « Calcul » en haut dit où.', 'The graphics card needs the matching build of ONNX Runtime: install.sh --gpu openvino, or the « -openvino » Docker image (docs/AI.md). Without it, or if the card does not answer, computing happens on the processor; « Computing » at the top says where.')}
+            </span>
+          </label>
+        </div>
+      )}
+      {form.kind === 'edgetpu' && (
+        <div className="space-y-3">
+          <CoralPanel v={v} device={form.coralDevice} disabled={disabled} onDevice={(d) => set('coralDevice', d)} />
+          <ModelPicker
+            models={v.edgetpu_models ?? []}
+            current={form.coralModel.trim()}
+            disabled={disabled}
+            onDownloaded={(m) => setSaved({ ...v, edgetpu_models: (v.edgetpu_models ?? []).map((x) => (x.id === m.id ? m : x)) })}
+            onUse={(path) => set('coralModel', path)}
+          />
+          <label className="block max-w-xl text-sm">
+            {t('Fichier du modèle (sur le serveur)', 'Model file (on the server)')}
+            <input className={inputCls} value={form.coralModel} disabled={disabled} placeholder={v.edgetpu_models?.[0]?.path ?? '/var/lib/rustnvr/models/ssdlite_mobiledet_coco_qat_postprocess_edgetpu.tflite'} onChange={(e) => set('coralModel', e.target.value)} />
+            <span className="mt-1 block text-xs text-muted">
+              {t('Rempli par « Télécharger » ci-dessus, ou le chemin d’un autre modèle SSD compilé pour l’Edge TPU (fichier _edgetpu.tflite, sorties TFLite_Detection_PostProcess) : voir docs/AI.md.', 'Filled in by « Download » above, or the path of another SSD model compiled for the Edge TPU (_edgetpu.tflite file, TFLite_Detection_PostProcess outputs): see docs/AI.md.')}
             </span>
           </label>
         </div>

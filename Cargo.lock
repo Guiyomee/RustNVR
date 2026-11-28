@@ -3716,6 +3716,7 @@ dependencies = [
  "ort",
  "reqwest",
  "rustnvr-core",
+ "rustnvr-tflite",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -3945,6 +3946,13 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+]
+
+[[package]]
+name = "rustnvr-tflite"
+version = "2026.11.11"
+dependencies = [
+ "libloading",
 ]
 
 [[package]]

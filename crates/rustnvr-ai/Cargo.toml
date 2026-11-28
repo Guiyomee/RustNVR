@@ -1,6 +1,6 @@
 [package]
 name = "rustnvr-ai"
-description = "RustNVR optional object recognition: provider trait and DeepStack/CodeProject.AI HTTP client"
+description = "RustNVR optional object recognition: provider trait, DeepStack/CodeProject.AI HTTP client, built-in ONNX and Coral (Edge TPU) engines"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,9 +12,14 @@ serde_json = "1.0"
 sha2 = "0.11.1"
 tract-onnx = { version = "0.23.9", optional = true }
 # ONNX Runtime, loaded at start from `libonnxruntime.so` when installed
-# (nothing linked: tract stays the engine without it).
-ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["load-dynamic"] }
+# (nothing linked: tract stays the engine without it). `openvino` only
+# declares the execution provider of the OpenVINO build of the library, used
+# when the one installed has it.
+ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["load-dynamic", "openvino"] }
 zune-jpeg = { version = "0.5.15", optional = true }
+# TensorFlow Lite and the Edge TPU runtime, loaded at start when installed
+# (`edgetpu` feature; nothing linked).
+rustnvr-tflite = { workspace = true, optional = true }
 rustnvr-core.workspace = true
 jiff.workspace = true
 serde.workspace = true
@@ -25,6 +30,9 @@ tracing.workspace = true
 [features]
 # Built-in object recognition (ONNX models run in process by tract, pure Rust).
 onnx = ["dep:tract-onnx", "dep:zune-jpeg", "dep:ort"]
+# Built-in object recognition on a Google Coral (Edge TPU): TensorFlow Lite
+# and libedgetpu loaded at start.
+edgetpu = ["dep:rustnvr-tflite", "dep:zune-jpeg"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util"] }
@@ -36,6 +44,10 @@ required-features = ["onnx"]
 [[example]]
 name = "onnx_memory"
 required-features = ["onnx"]
+
+[[example]]
+name = "edgetpu_check"
+required-features = ["edgetpu"]
 
 [[example]]
 name = "plate_check"

@@ -43,9 +43,9 @@ mod ws;
 pub use control::{
     AiModelView, AiProbeInput, AiProbeResult, AiTestObject, AiTestResult, AiView, AutoBackupFile,
     AutoBackupInput, AutoBackupRun, AutoBackupView, BackupCamera, BackupFile, BackupPreview,
-    BackupRestored, CameraInput, CaptureDay, CapturePicture, ControlError, DestinationInput,
-    MqttInput, MqttView, NvrControl, ReplayPicture, ReplayResult, RestreamInput, RestreamView,
-    SettingsInput, SettingsView, StreamInput, WebhookTestResult,
+    BackupRestored, CameraInput, CaptureDay, CapturePicture, ControlError, CoralView,
+    DestinationInput, MqttInput, MqttView, NvrControl, ReplayPicture, ReplayResult, RestreamInput,
+    RestreamView, SettingsInput, SettingsView, StreamInput, WebhookTestResult,
 };
 pub use routes::router;
 pub use state::{ApiState, CameraEditInfo, CameraSource, DestinationInfo, StreamSource};
