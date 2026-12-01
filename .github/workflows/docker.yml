@@ -97,7 +97,11 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ steps.image.outputs.name }}
+          # latest=false: metadata-action would otherwise add :latest to every
+          # v* tag, a pre-release included (2026.12.01-rc.1 became :latest);
+          # :latest comes only from the line below, a push to main.
           flavor: |
+            latest=false
             suffix=${{ matrix.suffix }},onlatest=true
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
