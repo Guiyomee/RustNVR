@@ -5,6 +5,114 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## Non publiée
+
+### Nouveautés
+- **Moins de faux mouvements la nuit**, deux cases dans l'onglet Détection
+  de chaque caméra :
+  - « **Ignorer les petites taches** (pluie, neige, insectes, feuilles) » :
+    seuls comptent les changements d'un seul tenant assez grands ; sur une
+    vraie nuit, le tas de branches du jardin ne déclenche plus, une
+    personne qui passe toujours ;
+  - « **Seulement si l'IA reconnaît un objet** » : un mouvement où l'IA ne
+    voit rien (fil d'araignée devant l'objectif, insecte, ombre) ne fait
+    ni notification ni événement ; l'enregistrement démarre quand même.
+- **IA sur une carte NVIDIA (CUDA), en test** : Paramètres → Intelligence
+  artificielle → Calcul → « Télécharger CUDA » (≈ 1,5 Go depuis les paquets
+  de Microsoft et NVIDIA, rien n'est livré avec RustNVR) ; en
+  « Automatique », la carte passe avant la puce Intel. Carte Turing ou plus
+  récente, pilote 580 ou plus récent sur la machine (Docker : `gpus: all`).
+  D'après la PR #22 de cddu33 ; ⚠ pas encore essayé sur une vraie carte.
+- **Plaques dans « Rejouer l'IA »** : avec « Lire les plaques », le rejeu
+  lit aussi la plaque des véhicules trouvés (« Voiture 64 % (AB123CD) »), sur
+  l'image gardée (flux secondaire : moins de plaques lues qu'en direct).
+- **Masquer une caméra de la vue d'ensemble** (bouton « œil » à côté de la
+  poignée de chaque vignette, administrateurs), par exemple le second
+  objectif d'une Reolink TrackMix qui ne fait que zoomer : le choix vaut
+  pour tous les appareils, la caméra continue d'enregistrer et reste dans
+  Lecture, Vidéos, Événements, les notifications et le mur d'écrans. Un lien
+  en bas de l'accueil les réaffiche (demandé par alju sur HACF).
+- **Ce que l'IA voit, à côté de « REC »** : pendant un mouvement, un petit
+  personnage, une voiture, un chien, un chat… sur la vignette et la page de
+  la caméra, dès que l'IA reconnaît cet objet.
+- **Nombre de personnes dans Home Assistant** : un capteur « Personnes » par
+  caméra (`<préfixe>/<caméra>/person_count`), le nombre de personnes vues
+  pendant le mouvement en cours.
+- **Trajets à plus de deux caméras même quand la caméra du milieu ne
+  reconnaît personne** : un simple mouvement sur elle, dans les délais des
+  flèches, relie les deux caméras où la personne a été vue (Sonnette →
+  Garage → Jardin).
+
+### Corrections
+- **Lecture : choisir une date** affiche de nouveau la vidéo du jour (le
+  dernier enregistrement de la journée) ; il fallait passer par un
+  événement.
+- **Lecture accélérée (×4, ×8)** : la vidéo ne revient plus en arrière
+  par à-coups et l'heure affichée suit l'image ; les autres caméras d'une
+  lecture côte à côte ne sont plus recalées sans arrêt.
+- **Sécurité** : un compte limité à certaines caméras ne voit plus les
+  identifiants des autres dans l'ordre des caméras et le mur d'écrans ;
+  bibliothèques mises à jour (`curve25519-dalek` 5.1.0 pour les envois
+  SFTP, RUSTSEC-2026-0620 ; `ruzstd` 0.9.1 pour le pilote Intel,
+  RUSTSEC-2026-0344 ; `vite` 8.4, `lucide-react` 1.85).
+- **Accents dans les noms de positions PTZ** : une caméra qui renvoie
+  « entrÃ©e » au lieu d'« entrée » (EZVIZ, Reolink TrackMix : elle lit nos
+  caractères comme du Latin-1) s'affiche de nouveau correctement (signalé
+  par alju sur HACF).
+- **Événements** : la carte d'un événement avec une plaque lue ne déborde
+  plus sur la suivante ; la plaque et son propriétaire ont leur propre ligne
+  (issue #23, merci à jyvern).
+- **Direct H.265 converti sur la puce graphique** : il ne repasse plus sur le
+  processeur au démarrage (« Could not find ref with POC 0 ») ; les images
+  qui renvoient avant le point de départ sont laissées de côté.
+
+## 2026.11.12 (2026-11-28)
+
+### Nouveautés
+- **IA sur Google Coral** (Edge TPU, clé USB ou carte PCIe / M.2), sans
+  CodeProject.AI ni autre programme — contribution de **cddu33** : nouveau
+  fournisseur « Google Coral » dans Paramètres → Intelligence artificielle,
+  avec le modèle SSDLite MobileDet de Frigate à télécharger (empreinte
+  vérifiée), les Coral vus par RustNVR et s'il a le droit de les ouvrir.
+  TensorFlow Lite 2.17.1 et libedgetpu sont livrés dans l'archive Debian /
+  Proxmox et l'image Docker, qui contient aussi maintenant ONNX Runtime
+  (2 à 4 fois plus rapide que tract). Un Coral débranché est rouvert tout
+  seul une fois rebranché. Proxmox : `rustnvr-lxc.sh --coral` le transmet au
+  conteneur. Voir docs/AI.md. **Depuis une version précédente, lancez
+  `rustnvr-update` deux fois** : la première fois, c'est l'ancien script de
+  mise à jour qui tourne, et il ne connaît pas encore les bibliothèques du
+  Coral.
+- **Reconnaissance d'objets sur la puce graphique Intel** (OpenVINO) :
+  Paramètres → Intelligence artificielle → « Calcul ». Sur un processeur
+  Intel de 6e génération ou plus (mini-PC, NUC, N100…), l'IA intégrée va
+  deux fois plus vite environ et laisse le processeur libre (YOLOX-m :
+  180 ms au lieu de 446 ms sur une puce HD 530). Un bouton télécharge
+  OpenVINO et, si la machine ne l'a pas, le pilote de calcul d'Intel, dans le
+  dossier de données : rien à installer, y compris sous Debian 13 et dans
+  Docker. Il faut que RustNVR voie la puce (`/dev/dri`) ; sinon, le calcul
+  reste sur le processeur. Réglage « Calcul » : **Automatique** par défaut (la puce dès
+  qu'elle est prête, idée reprise de cddu33), ou « Processeur seulement ».
+  Une nouvelle version de RustNVR propose la mise à jour d'OpenVINO et du
+  pilote quand elle en fixe de plus récents.
+
+- **Statistiques** (Paramètres → Statistiques) : ce que consomment RustNVR
+  et chaque caméra sur la dernière heure, les dernières 24 heures ou les
+  7 derniers jours — processeur, mémoire, puce graphique, débit reçu,
+  analyses d'IA — avec la moyenne, le **pic** et son heure. Pratique pour
+  voir quelle caméra coûte le plus, ou ce que change un réglage.
+
+### Changements
+- CodeProject.AI et DeepStack restent pris en charge mais sont signalés
+  comme plus mis à jour (depuis décembre 2024 et 2022) ; pour une puce
+  Intel, la reconnaissance intégrée est conseillée.
+- Un téléchargement (modèle, OpenVINO) qui ne trouve pas le serveur est
+  réessayé une fois, quelques secondes plus tard.
+- **Puce graphique perdue puis retrouvée sans redémarrer** : la
+  reconnaissance passe d'elle-même sur le processeur quand la puce Intel ne
+  répond plus, et y revient quand elle répond de nouveau (essai toutes les
+  10 min) ; une carte donnée à RustNVR après son démarrage sert aux
+  conversions vidéo sans redémarrage.
+
 ## 2026.11.11 (2026-11-28)
 
 ### Nouveautés

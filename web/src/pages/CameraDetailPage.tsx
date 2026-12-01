@@ -8,6 +8,7 @@ import { PauseButton } from '../components/cameras/PauseButton'
 import { RebootButton } from '../components/cameras/RebootButton'
 import { PtzPanel } from '../components/cameras/PtzPanel'
 import { RecordingBadge } from '../components/cameras/RecordingBadge'
+import { SeenObjects } from '../components/cameras/SeenObjects'
 import { TimelapseCard } from '../components/cameras/TimelapseCard'
 import { Button } from '../components/ui/Button'
 import { Badge, Card, CardHeader, InfoList } from '../components/ui/Card'
@@ -206,6 +207,7 @@ export function CameraDetailPage({ id }: { id: string }) {
             )}
             {!demo && <MotionStatus camera={camera} />}
             <span className="font-mono">{camera.endpoint}</span>
+            {!demo && <SeenObjects camera={camera.id} />}
             {!demo && <RecordingBadge camera={camera} />}
             <span>{camera.recording_enabled ? `${camera.record_mode === 'motion' ? t('Enregistrement sur mouvement', 'Recording on motion') : t('Enregistrement continu', 'Continuous recording')} (${destinationsLabel(camera.record_destinations)})` : t('Enregistrement désactivé', 'Recording off')}</span>
           </div>

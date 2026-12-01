@@ -1787,7 +1787,57 @@ pub enum AiProviderConfig {
     Onnx {
         /// Path of the model file, e.g. `/var/lib/rustnvr/yolox_nano.onnx`.
         model: PathBuf,
+        /// What computes: `auto` (default: the Intel graphics chip through
+        /// OpenVINO once it is downloaded in Paramètres → Intelligence
+        /// artificielle and the chip answers, else the processor) or `cpu`
+        /// (the processor only).
+        #[serde(default, skip_serializing_if = "OnnxDevice::is_auto")]
+        device: OnnxDevice,
     },
+    /// Built-in recognition on a Google Coral (Edge TPU): an SSD model
+    /// compiled for it (`*_edgetpu.tflite`), run by TensorFlow Lite with
+    /// libedgetpu (needs the `edgetpu` build feature, on by default).
+    Edgetpu {
+        /// Path of the model file, e.g.
+        /// `/var/lib/rustnvr/models/ssdlite_mobiledet_coco_qat_postprocess_edgetpu.tflite`.
+        model: PathBuf,
+        /// Which Edge TPU: `usb`, `usb:0`, `pci`, `pci:0`; none: the first
+        /// found. `cpu`: TensorFlow Lite on the processor, without the Coral
+        /// (the model without `_edgetpu`, to compare).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
+    },
+}
+
+/// Whether `device` is a valid `ai.provider.device` of `edgetpu`.
+fn edgetpu_device_ok(device: &str) -> bool {
+    let (bus, index) = match device.split_once(':') {
+        Some((bus, index)) => (bus, Some(index)),
+        None => (device, None),
+    };
+    device == "cpu"
+        || (matches!(bus, "usb" | "pci") && index.is_none_or(|i| i.parse::<u8>().is_ok()))
+}
+
+/// What runs the built-in recognition.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnnxDevice {
+    /// The best that answers: the graphics chip of an Intel processor
+    /// (OpenVINO) when it is ready, else the processor.
+    #[default]
+    #[serde(alias = "intel_gpu")]
+    Auto,
+    /// The processor only (ONNX Runtime, else tract), for instance to leave
+    /// the chip to the video conversions.
+    Cpu,
+}
+
+impl OnnxDevice {
+    /// Whether this is the default, `auto`.
+    pub fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
 }
 
 impl AiConfig {
@@ -1859,11 +1909,26 @@ impl AiConfig {
         }
         match &self.provider {
             None => {}
-            Some(AiProviderConfig::Onnx { model }) => {
+            Some(AiProviderConfig::Onnx { model, .. }) => {
                 if !model.is_file() {
                     p.push(format!(
                         "ai.provider.model: no model file at {}",
                         model.display()
+                    ));
+                }
+            }
+            Some(AiProviderConfig::Edgetpu { model, device }) => {
+                if !model.is_file() {
+                    p.push(format!(
+                        "ai.provider.model: no model file at {}",
+                        model.display()
+                    ));
+                }
+                if let Some(d) = device.as_deref().map(str::trim).filter(|d| !d.is_empty())
+                    && !edgetpu_device_ok(d)
+                {
+                    p.push(format!(
+                        "ai.provider.device {d:?}: expected usb, usb:0, pci, pci:0 or cpu"
                     ));
                 }
             }
@@ -3040,6 +3105,66 @@ main = { url = \"rtsp://x/b\" }
         assert!(msg.contains("ai.min_score"), "{msg}");
         assert!(msg.contains("\"K\" is not set"), "{msg}");
         assert!(!msg.contains("SECRET"), "{msg}");
+    }
+
+    #[test]
+    fn the_device_is_auto_unless_chosen() {
+        let dir = tempfile::tempdir().expect("dir");
+        let model = dir.path().join("yolox_s.onnx");
+        std::fs::write(&model, b"onnx").expect("model");
+        let toml = |extra: &str| {
+            format!(
+                "[ai]\nprovider = {{ type = \"onnx\", model = {:?}{extra} }}\n",
+                model.display().to_string()
+            )
+        };
+        let auto = Config::from_toml_with_env(&toml(""), no_env).expect("valid");
+        let device = |c: &Config| match &c.ai.provider {
+            Some(AiProviderConfig::Onnx { device, .. }) => Some(*device),
+            _ => None,
+        };
+        assert_eq!(device(&auto), Some(OnnxDevice::Auto));
+        let cpu = Config::from_toml_with_env(&toml(", device = \"cpu\""), no_env).expect("valid");
+        assert_eq!(device(&cpu), Some(OnnxDevice::Cpu));
+        // The name of the test builds.
+        let old =
+            Config::from_toml_with_env(&toml(", device = \"intel_gpu\""), no_env).expect("valid");
+        assert_eq!(device(&old), Some(OnnxDevice::Auto));
+        assert!(Config::from_toml_with_env(&toml(", device = \"tpu\""), no_env).is_err());
+        // Written back without the default.
+        let written = toml::to_string(&auto.ai.provider).expect("toml");
+        assert!(!written.contains("device"), "{written}");
+    }
+
+    #[test]
+    fn coral_provider_is_validated() {
+        let dir = tempfile::tempdir().expect("dir");
+        let model = dir.path().join("ssd_edgetpu.tflite");
+        std::fs::write(&model, b"tflite").expect("model");
+        let ok = Config::from_toml_with_env(
+            &format!(
+                "[ai]\nprovider = {{ type = \"edgetpu\", model = {:?}, device = \"usb:0\" }}\n",
+                model.display().to_string()
+            ),
+            no_env,
+        )
+        .expect("valid");
+        assert!(matches!(
+            ok.ai.provider,
+            Some(AiProviderConfig::Edgetpu { device: Some(ref d), .. }) if d == "usb:0"
+        ));
+        let err = Config::from_toml_with_env(
+            "[ai]\nprovider = { type = \"edgetpu\", model = \"/nonexistent.tflite\", device = \"gpu\" }\n",
+            no_env,
+        )
+        .expect_err("invalid");
+        let msg = err.to_string();
+        assert!(msg.contains("no model file"), "{msg}");
+        assert!(msg.contains("ai.provider.device \"gpu\""), "{msg}");
+        for d in ["usb", "pci", "pci:1", "cpu"] {
+            assert!(edgetpu_device_ok(d), "{d}");
+        }
+        assert!(!edgetpu_device_ok("usb:"));
     }
 
     #[test]

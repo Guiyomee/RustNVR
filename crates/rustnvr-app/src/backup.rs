@@ -409,7 +409,8 @@ pub(crate) fn write_private_bytes(path: &Path, data: &[u8]) -> io::Result<()> {
 }
 
 /// `backup` with the paths of another installation made to fit this one: a
-/// model file of `ai.ui.toml` (`…/models/yolox_s.onnx`) that is not here but
+/// model file of `ai.ui.toml` (`…/models/yolox_s.onnx`, or a `.tflite` of
+/// the Coral) that is not here but
 /// is in `models_dir` (a Docker backup restored in a systemd installation,
 /// for instance) points to the one of `models_dir`.
 pub fn adapt(backup: &Backup, models_dir: &Path) -> Backup {
@@ -419,7 +420,7 @@ pub fn adapt(backup: &Backup, models_dir: &Path) -> Backup {
             .split('"')
             .skip(1)
             .step_by(2)
-            .filter(|s| s.ends_with(".onnx"))
+            .filter(|s| s.ends_with(".onnx") || s.ends_with(".tflite"))
             .map(str::to_owned)
             .collect();
         for old in quoted {

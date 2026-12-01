@@ -102,13 +102,16 @@ export function PlaybackPage() {
   const all = useMemo(() => sortedAll(data.data?.recordings ?? {}, selected), [data.data, selected])
   const master = selected[0] ?? null
 
-  // Without an explicit time, start on the latest recording of the day.
+  // Without an explicit time, start on the latest recording of the day. Only
+  // recordings of this day: just after another date is picked, `all` still
+  // holds the previous day's until the new list comes, and a position there
+  // showed nothing (and was kept).
   useEffect(() => {
-    if (position === null && all.length > 0) {
-      const last = all[all.length - 1]
-      if (last) setPosition(Math.max(last.start_ms, last.end_ms - 60_000))
-    }
-  }, [all, position])
+    if (position !== null) return
+    const ofDay = all.filter((r) => r.start_ms < dayEnd && r.end_ms > day)
+    const last = ofDay[ofDay.length - 1]
+    if (last) setPosition(Math.max(day, last.start_ms, Math.min(dayEnd - 1, last.end_ms) - 60_000))
+  }, [all, position, day, dayEnd])
 
   // Keep the URL shareable without adding history entries.
   useEffect(() => {

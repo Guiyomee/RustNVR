@@ -381,7 +381,7 @@ pub(crate) fn failure_reason(stderr: &str) -> Option<String> {
 
 /// Runs one test conversion; why FFmpeg failed when it does.
 async fn test(ffmpeg: &str, args: Vec<String>, driver: Option<&str>) -> Result<(), String> {
-    let mut cmd = Command::new(ffmpeg);
+    let mut cmd = Command::from(rustnvr_core::child::command(ffmpeg));
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

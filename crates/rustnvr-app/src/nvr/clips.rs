@@ -296,7 +296,7 @@ async fn convert_journey(
     out: &Path,
     banners: bool,
 ) -> Result<(), String> {
-    let mut cmd = Command::new(ffmpeg);
+    let mut cmd = Command::from(rustnvr_core::child::command(ffmpeg));
     // In the work folder: the banners are read from `t<i>.txt` there.
     cmd.current_dir(work)
         .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"]);
@@ -401,7 +401,7 @@ async fn convert(
         .await
         .map_err(|e| e.to_string())?;
     let seconds = |ms: i64| format!("{}.{:03}", ms / 1000, ms % 1000);
-    let mut cmd = Command::new(ffmpeg);
+    let mut cmd = Command::from(rustnvr_core::child::command(ffmpeg));
     cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"])
         .args(["-f", "concat", "-safe", "0", "-i"])
         .arg(list_path)

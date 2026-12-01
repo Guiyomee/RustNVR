@@ -25,6 +25,7 @@ const CAMERA_ENTITIES: &[(&str, &str)] = &[
     ("switch", "motion_detection"),
     ("switch", "audio"),
     ("binary_sensor", "person"),
+    ("sensor", "person_count"),
     ("camera", "snapshot"),
     ("camera", "person_snapshot"),
     ("select", "record_mode"),
@@ -212,9 +213,20 @@ pub(crate) fn camera_configs(
                 "payload_off": "OFF",
             }),
         );
+        push(
+            "sensor",
+            "person_count",
+            entity("person_count", "Personnes"),
+            json!({
+                "icon": "mdi:account-multiple",
+                "state_class": "measurement",
+                "state_topic": topics.camera(&c.id, "person_count"),
+            }),
+        );
     } else {
-        // Without object recognition: remove a sensor announced before.
+        // Without object recognition: remove sensors announced before.
         push("binary_sensor", "person", Value::Null, Value::Null);
+        push("sensor", "person_count", Value::Null, Value::Null);
     }
     push(
         "camera",
@@ -666,47 +678,51 @@ mod tests {
         let person: Value = serde_json::from_str(&configs[5].1).expect("json");
         assert_eq!(person["state_topic"], "rustnvr/jardin/person");
         assert_eq!(person["device_class"], "occupancy");
-        let picture: Value = serde_json::from_str(&configs[7].1).expect("json");
+        let count: Value = serde_json::from_str(&configs[6].1).expect("json");
+        assert_eq!(count["state_topic"], "rustnvr/jardin/person_count");
+        assert_eq!(count["unique_id"], "rustnvr_jardin_person_count");
+        assert_eq!(count["state_class"], "measurement");
+        let picture: Value = serde_json::from_str(&configs[8].1).expect("json");
         assert_eq!(picture["topic"], "rustnvr/jardin/person/snapshot");
         assert_eq!(picture["unique_id"], "rustnvr_jardin_person_snapshot");
         // Recording mode, manual event, picture on command.
         assert_eq!(
-            configs[8].0,
+            configs[9].0,
             "homeassistant/select/rustnvr/jardin_record_mode/config"
         );
-        let mode: Value = serde_json::from_str(&configs[8].1).expect("json");
+        let mode: Value = serde_json::from_str(&configs[9].1).expect("json");
         assert_eq!(
             mode["options"],
             json!(["Continu", "Sur mouvement", "Arrêté"])
         );
         assert_eq!(mode["command_topic"], "rustnvr/jardin/record_mode/set");
-        let event: Value = serde_json::from_str(&configs[9].1).expect("json");
+        let event: Value = serde_json::from_str(&configs[10].1).expect("json");
         assert_eq!(event["command_topic"], "rustnvr/jardin/event/create");
-        let take: Value = serde_json::from_str(&configs[10].1).expect("json");
+        let take: Value = serde_json::from_str(&configs[11].1).expect("json");
         assert_eq!(take["command_topic"], "rustnvr/jardin/capture/take");
-        let capture: Value = serde_json::from_str(&configs[11].1).expect("json");
+        let capture: Value = serde_json::from_str(&configs[12].1).expect("json");
         assert_eq!(capture["topic"], "rustnvr/jardin/capture");
         assert_ne!(take["unique_id"], capture["unique_id"]);
         // Pause until restart.
         assert_eq!(
-            configs[12].0,
+            configs[13].0,
             "homeassistant/switch/rustnvr/jardin_active/config"
         );
-        let active: Value = serde_json::from_str(&configs[12].1).expect("json");
+        let active: Value = serde_json::from_str(&configs[13].1).expect("json");
         assert_eq!(active["command_topic"], "rustnvr/jardin/active/set");
         assert_eq!(active["state_topic"], "rustnvr/jardin/active");
         assert_eq!(active["name"], "Caméra active");
-        let reboot: Value = serde_json::from_str(&configs[13].1).expect("json");
+        let reboot: Value = serde_json::from_str(&configs[14].1).expect("json");
         assert_eq!(reboot["command_topic"], "rustnvr/jardin/reboot");
         assert_eq!(reboot["device_class"], "restart");
-        let night: Value = serde_json::from_str(&configs[14].1).expect("json");
+        let night: Value = serde_json::from_str(&configs[15].1).expect("json");
         assert_eq!(night["state_topic"], "rustnvr/jardin/night");
         assert_eq!(night["name"], "Vision nocturne");
         assert_eq!(
-            configs[15].0,
+            configs[16].0,
             "homeassistant/switch/rustnvr/jardin_notifications/config"
         );
-        let notifications: Value = serde_json::from_str(&configs[15].1).expect("json");
+        let notifications: Value = serde_json::from_str(&configs[16].1).expect("json");
         assert_eq!(
             notifications["command_topic"],
             "rustnvr/jardin/notifications/set"
@@ -729,14 +745,15 @@ mod tests {
             "homeassistant/binary_sensor/rustnvr/jardin_person/config"
         );
         assert!(configs[5].1.is_empty());
-        assert!(configs[7].1.is_empty());
+        assert!(configs[6].1.is_empty());
+        assert!(configs[8].1.is_empty());
         // Without an ONVIF port, no restart button.
         let fixed = CameraView {
             onvif: false,
             ..cam.clone()
         };
         let configs = camera_configs("homeassistant", "rustnvr", &topics, &fixed);
-        assert!(configs[13].1.is_empty());
+        assert!(configs[14].1.is_empty());
         // Removal targets exactly the published topics.
         let removal = camera_config_topics("homeassistant", "rustnvr", &cam.id);
         assert_eq!(

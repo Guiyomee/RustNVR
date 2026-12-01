@@ -67,9 +67,32 @@ jobs:
           path: target/release/rustnvr
           retention-days: 3
 
+  # TensorFlow Lite for the Google Coral, built from source on Debian 12 (the
+  # glibc of the archive) by scripts/build-tflite.sh: there is no official
+  # build of its C library.
+  tflite:
+    name: TensorFlow Lite (Debian 12, ${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-latest }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    container: debian:bookworm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: apt-get update && apt-get install -y --no-install-recommends ca-certificates git cmake ninja-build g++ python3
+      - run: bash scripts/build-tflite.sh ${{ matrix.arch }} tflite
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tflite-${{ matrix.arch }}
+          path: tflite
+          retention-days: 3
+
   archive:
     name: Archive ${{ matrix.arch }}, installed on Debian 12 and 13
-    needs: [web, program]
+    needs: [web, program, tflite]
     strategy:
       matrix:
         include:
@@ -89,6 +112,10 @@ jobs:
         with:
           name: rustnvr-${{ matrix.arch }}
           path: build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tflite-${{ matrix.arch }}
+          path: tflite
       - name: Archive
         id: archive
         run: |
@@ -102,7 +129,10 @@ jobs:
           # ONNX Runtime (official build, fixed SHA-256), shipped in lib/:
           # object recognition 2 to 4 times faster than tract.
           bash scripts/fetch-onnxruntime.sh ${{ matrix.arch }} ort
-          RUSTNVR_ARCH=${{ matrix.arch }} RUSTNVR_BIN=build/rustnvr RUSTNVR_ORT=ort bash scripts/package-release.sh "$VERSION" dist
+          # Google Coral: libedgetpu (fixed SHA-256) and TensorFlow Lite.
+          bash scripts/fetch-libedgetpu.sh ${{ matrix.arch }} edgetpu
+          RUSTNVR_ARCH=${{ matrix.arch }} RUSTNVR_BIN=build/rustnvr RUSTNVR_ORT=ort \
+            RUSTNVR_TFLITE=tflite RUSTNVR_EDGETPU=edgetpu bash scripts/package-release.sh "$VERSION" dist
           echo "name=rustnvr-$VERSION-linux-${{ matrix.arch }}.tar.gz" >> "$GITHUB_OUTPUT"
           ls -l dist
       - name: Install and start on Debian 12 and 13
@@ -127,6 +157,11 @@ jobs:
               # ONNX Runtime installed, with every library it needs.
               test -f /usr/local/lib/rustnvr/libonnxruntime.so
               if ldd /usr/local/lib/rustnvr/libonnxruntime.so | grep "not found"; then exit 1; fi
+              # Google Coral: TensorFlow Lite and libedgetpu (libusb installed by install.sh).
+              for lib in libtensorflowlite_c.so libedgetpu.so.1; do
+                test -f /usr/local/lib/rustnvr/$lib
+                if ldd /usr/local/lib/rustnvr/$lib | grep "not found"; then exit 1; fi
+              done
               # An update keeps the configuration.
               echo "# kept" >> /etc/rustnvr/config.toml
               bash /usr/local/bin/rustnvr-update --archive /dist/${{ steps.archive.outputs.name }} --no-start

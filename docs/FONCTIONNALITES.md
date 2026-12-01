@@ -106,6 +106,10 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   indisponibles sur le serveur sont affichées comme « non disponibles ». Une
   [démo en ligne](https://guiyomee.github.io/RustNVR/) montre l'interface avec
   des données fictives.
+- Faux mouvements de nuit (après la 2026.11.12) : « Ignorer les petites
+  taches » (pluie, neige, insectes, feuilles ; mesuré sur de vrais
+  enregistrements) et « Seulement si l'IA reconnaît un objet » (⚠ pas encore
+  vu sur une vraie nuit), par caméra.
 - Détection de mouvement sans IA, activée caméra par caméra (onglet
   « Détection ») : FFmpeg décode le sous-flux en petites images grises
   (320 px, 5 images/s), comparées à un fond adaptatif ; zones polygonales avec
@@ -120,9 +124,23 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   (31 ms par image, sans autre programme ; avec ONNX Runtime, livré dans
   l'archive Debian / Proxmox, 2 à 4 fois plus vite que tract : testé sur la
   VM et un Raspberry Pi 4, ⚠ pas encore sur le LXC) ou envoyée à un serveur DeepStack /
-  CodeProject.AI (objets reconnus dans l'API, MQTT et l'interface) ; un seuil
+  CodeProject.AI (objets reconnus dans l'API, MQTT et l'interface). Sur un
+  processeur Intel de 6e génération ou plus, l'IA intégrée peut calculer sur
+  la puce graphique avec OpenVINO, téléchargé à la demande avec le pilote
+  d'Intel (YOLOX-m 180 ms au lieu de 446 ms sur une HD 530 ; testé sur la
+  HD 530 dans un LXC Debian 13, ⚠ pas sur une puce de 12e génération ou plus,
+  ni dans Docker) ; sur une carte NVIDIA (Turing ou plus récente), avec CUDA
+  téléchargé à la demande (après la 2026.11.12, ⚠ pas encore essayé sur une
+  vraie carte) ; un seuil
   plus exigeant la nuit est possible, à heures fixes ou dès que la caméra
   passe en vision nocturne ([AI.md](AI.md)).
+- IA sur **Google Coral** (USB ou PCIe), sans autre programme : modèle SSD
+  MobileDet (celui de Frigate) exécuté par TensorFlow Lite 2.17.1 et
+  libedgetpu, livrés dans l'archive et l'image Docker ; Coral rouvert seul
+  après un débranchement ; Proxmox : `rustnvr-lxc.sh --coral`
+  ([AI.md](AI.md#google-coral-edgetpu--lia-sur-edge-tpu-sans-autre-programme)).
+  Vérifié sur un Coral USB dans un LXC Proxmox : 11 ms par image ; ⚠ Coral
+  PCIe et Docker pas encore essayés.
 - Lecture des plaques d'immatriculation (facultative, deux petits modèles
   MIT à télécharger) : sur une image du flux principal, la plaque de chaque
   véhicule reconnu va dans l'événement, l'API, MQTT et les webhooks
@@ -240,6 +258,12 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   comprises, et tout ce qui modifie quelque chose, avec le compte et l'adresse.
 - Journaux `tracing` texte ou JSON ; métriques périodiques par caméra
   (i/s, débit, pertes, reconnexions) et processus (CPU, RSS).
+- Statistiques (Paramètres → Statistiques) : processeur, mémoire, puce
+  graphique, débit et reconnaissance d'objets sur 1 h, 24 h ou 7 jours, pour
+  le serveur et pour chaque caméra (ses FFmpeg et son fil d'enregistrement),
+  avec la moyenne et le pic de chaque minute (gardés 7 jours en base) ;
+  testé par les tests du relevé et de la base, ⚠ pas encore sur la vraie
+  installation.
 - Aucun secret journalisé : identifiants retirés de l'URL, URL affichées sous
   la forme `rtsp://hôte:port`, mots de passe possibles par variable
   d'environnement.

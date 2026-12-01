@@ -274,7 +274,7 @@ pub(crate) async fn prepare(
     // so that the key frame itself is kept.
     let settings = state.live_settings();
     let export = |hw: Option<&crate::hwaccel::HwEncoder>| {
-        let mut cmd = Command::new(&settings.ffmpeg);
+        let mut cmd = Command::from(rustnvr_core::child::command(&settings.ffmpeg));
         if let Some(hw) = hw {
             hw.apply_env(&mut cmd);
         }
@@ -556,7 +556,7 @@ async fn convert_journey(
     out: &std::path::Path,
     banners: bool,
 ) -> Result<(), String> {
-    let mut cmd = Command::new(ffmpeg);
+    let mut cmd = Command::from(rustnvr_core::child::command(ffmpeg));
     cmd.current_dir(work)
         .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"]);
     for (i, input) in inputs.iter().enumerate() {

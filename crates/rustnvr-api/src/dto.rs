@@ -64,6 +64,8 @@ pub struct CapabilitiesDto {
     pub usb_cameras: bool,
     /// The activity log of the accounts (`GET /audit`) is kept.
     pub audit: bool,
+    /// Resource use over time is kept (`GET /usage`, 7 days).
+    pub usage: bool,
 }
 
 /// Process and host status.

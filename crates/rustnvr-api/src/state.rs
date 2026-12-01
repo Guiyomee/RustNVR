@@ -197,6 +197,8 @@ pub struct ApiState {
     /// Order of the cameras chosen in the interface (identifiers); the
     /// others follow in the order of the configuration.
     camera_order: RwLock<Vec<String>>,
+    /// Cameras left out of the overview.
+    overview_hidden: RwLock<Vec<String>>,
     /// Settings of the video wall chosen in the interface.
     wall: RwLock<crate::dto::WallSettings>,
     /// Arrows between cameras for the journeys.
@@ -236,6 +238,9 @@ pub struct ApiState {
     default_destination: RwLock<String>,
     /// H.264 conversions on the graphics card: state shown, card in use.
     hw: RwLock<(crate::dto::HwAccelDto, Option<crate::hwaccel::HwEncoder>)>,
+    /// The usable cards when the conversions were last tested, so that a
+    /// card that appears later (given back to the container) is tested.
+    hw_cards: Mutex<Vec<String>>,
     /// One test conversion at a time.
     hw_test: tokio::sync::Mutex<()>,
     /// Cameras tested a moment ago, for their live preview (by token).
@@ -282,6 +287,7 @@ impl ApiState {
             logs: OnceLock::new(),
             database: OnceLock::new(),
             camera_order: RwLock::new(Vec::new()),
+            overview_hidden: RwLock::new(Vec::new()),
             wall: RwLock::new(crate::dto::WallSettings::default()),
             journeys: RwLock::new(rustnvr_core::journey::JourneySettings::default()),
             timelapse_jobs: Mutex::new(HashMap::new()),
@@ -305,6 +311,7 @@ impl ApiState {
             config_restored: std::sync::atomic::AtomicBool::new(false),
             default_destination: RwLock::new(LOCAL_DESTINATION.to_owned()),
             hw: RwLock::new((crate::dto::HwAccelDto::default(), None)),
+            hw_cards: Mutex::new(Vec::new()),
             hw_test: tokio::sync::Mutex::new(()),
             previews: crate::preview::Previews::default(),
             detection_paused: std::sync::atomic::AtomicBool::new(false),
@@ -334,7 +341,23 @@ impl ApiState {
             .clone()
     }
 
-    /// Sets the order of the cameras (read from the database at startup).
+    /// Cameras left out of the overview.
+    pub(crate) fn overview_hidden(&self) -> Vec<String> {
+        self.overview_hidden
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Replaces the cameras left out of the overview.
+    pub fn set_overview_hidden(&self, hidden: Vec<String>) {
+        *self
+            .overview_hidden
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = hidden;
+    }
+
+    /// Replaces the order of the cameras.
     pub fn set_camera_order(&self, order: Vec<String>) {
         *self.camera_order.write().unwrap_or_else(|e| e.into_inner()) = order;
     }
@@ -475,6 +498,7 @@ impl ApiState {
         let gpus = tokio::task::spawn_blocking(|| crate::gpu::GpuSampler::default().sample())
             .await
             .unwrap_or_default();
+        *self.hw_cards.lock().unwrap_or_else(|e| e.into_inner()) = usable_cards(&gpus);
         let ffmpeg = self
             .live_settings
             .read()
@@ -528,6 +552,30 @@ impl ApiState {
                 );
             }
         }
+    }
+
+    /// Whether the conversions should be tested again: `auto`, no card was
+    /// usable (or its test failed), and the usable cards are not those of
+    /// the last test. Marks them as tested.
+    fn hw_retest_due(&self, usable: &[String]) -> bool {
+        let state = {
+            let hw = self.hw.read().unwrap_or_else(|e| e.into_inner());
+            (hw.0.mode, hw.0.state)
+        };
+        if state.0 != "auto" || !matches!(state.1, "no_card" | "failed") {
+            return false;
+        }
+        let mut tested = self.hw_cards.lock().unwrap_or_else(|e| e.into_inner());
+        if usable.is_empty() {
+            // Gone: its return is a new card to test.
+            tested.clear();
+            return false;
+        }
+        if *tested == usable {
+            return false;
+        }
+        *tested = usable.to_vec();
+        true
     }
 
     /// A conversion failed on the card and is redone on the processor: shown
@@ -929,6 +977,14 @@ pub(crate) fn unix_ms(t: SystemTime) -> i64 {
     }
 }
 
+/// Identifiers of the cards RustNVR may use.
+fn usable_cards(gpus: &[crate::dto::GpuDto]) -> Vec<String> {
+    gpus.iter()
+        .filter(|g| g.status == "usable")
+        .map(|g| g.id.clone())
+        .collect()
+}
+
 /// Updates CPU, memory and per-camera rates every [`SAMPLE_PERIOD`].
 pub(crate) async fn run_sampler(state: Arc<ApiState>) {
     let mut cpu = CpuTimes::read();
@@ -936,6 +992,8 @@ pub(crate) async fn run_sampler(state: Arc<ApiState>) {
     let mut group = GroupSample::read();
     let mut gpus = crate::gpu::GpuSampler::default();
     let mut prev: HashMap<CameraId, (Instant, u64, u64)> = HashMap::new();
+    let mut usage = crate::usage::UsageSampler::default();
+    let mut purged: Option<Instant> = None;
     let mut ticker = tokio::time::interval(SAMPLE_PERIOD);
     loop {
         tokio::select! {
@@ -947,6 +1005,16 @@ pub(crate) async fn run_sampler(state: Arc<ApiState>) {
         let memory = MemInfo::read();
         let group_now = GroupSample::read();
         let gpus_now = gpus.sample();
+        // A card given to RustNVR after its start (or back after a failed
+        // test): the conversions are tested on it, without a restart.
+        if state.hw_retest_due(&usable_cards(&gpus_now)) {
+            tracing::info!("a graphics card became usable: testing H.264 conversions on it");
+            tokio::spawn(
+                state
+                    .clone()
+                    .configure_hwaccel(rustnvr_core::config::HwAccelMode::Auto),
+            );
+        }
         let mut rates = HashMap::new();
         let now = Instant::now();
         for c in &state.cameras() {
@@ -984,7 +1052,47 @@ pub(crate) async fn run_sampler(state: Arc<ApiState>) {
         live.memory = memory;
         live.rates = rates;
         live.gpus = gpus_now;
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
+        let sample = crate::usage::Sample {
+            // The time of a child is counted when it ends: a burst (the
+            // test conversions at start) can exceed what the cores allow.
+            service_cpu: live
+                .service_cpu_percent
+                .map(|v| f64::from(v).min(100.0 * cores)),
+            service_mem: live.service.map(|g| g.memory_bytes as f64),
+            gpu: live
+                .gpus
+                .iter()
+                .filter_map(|g| g.busy_percent)
+                .reduce(f32::max)
+                .map(f64::from),
+            host_cpu: live.cpu_percent.map(f64::from),
+            host_mem: live.memory.map(|m| m.used_bytes as f64),
+            kbps: live
+                .rates
+                .iter()
+                .map(|(c, (_, kbps))| (c.clone(), f64::from(*kbps)))
+                .collect(),
+        };
         drop(live);
+        let now_ms = unix_ms(SystemTime::now());
+        if let Some(rows) = usage.push(&sample, now_ms)
+            && let Some(db) = state.database.get().cloned()
+        {
+            let purge = purged.is_none_or(|t| t.elapsed() > Duration::from_secs(3600));
+            if purge {
+                purged = Some(Instant::now());
+            }
+            tokio::spawn(async move {
+                if let Err(e) = db.insert_usage(&rows).await {
+                    tracing::debug!(error = %e, "resource use not stored");
+                }
+                if purge {
+                    let keep = i64::try_from(crate::usage::KEEP.as_millis()).unwrap_or(i64::MAX);
+                    let _ = db.delete_usage_before(now_ms - keep).await;
+                }
+            });
+        }
         cpu = cpu_now;
         proc = proc_now;
         group = group_now;

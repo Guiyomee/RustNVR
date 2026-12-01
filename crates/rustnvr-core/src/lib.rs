@@ -6,6 +6,7 @@
 //! recording, detection and integrations stay independent of each other.
 
 pub mod camera;
+pub mod child;
 pub mod config;
 pub mod detection;
 pub mod events;
@@ -14,6 +15,7 @@ pub mod media;
 pub mod rtsp;
 pub mod schedule;
 pub mod secret;
+pub mod usage;
 
 pub use camera::{CameraId, InvalidCameraId, StreamRole};
 pub use config::{Config, ConfigError};

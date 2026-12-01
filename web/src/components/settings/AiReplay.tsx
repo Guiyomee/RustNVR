@@ -11,11 +11,14 @@ import { objectLabel } from '../../lib/objects'
 import type { DetectedObject, ReplayResult } from '../../types/api'
 import { Button } from '../ui/Button'
 
-/** « Personne 81 %, Voiture 64 % », or « rien ». */
+/** « Personne 81 %, Voiture 64 % (AB123CD) », or « rien ». */
 function describe(found: DetectedObject[], kept: string[]): string {
   if (found.length === 0) return t('rien', 'nothing')
   return found
-    .map((o) => `${objectLabel(o.label)} ${Math.round(o.score * 100)} %${kept.includes(o.label) ? '' : t(' (ne compte pas)', ' (does not count)')}`)
+    .map((o) => {
+      const plate = o.plate ? ` (${o.plate}${o.plate_owner ? ` · ${o.plate_owner}` : ''})` : ''
+      return `${objectLabel(o.label)} ${Math.round(o.score * 100)} %${plate}${kept.includes(o.label) ? '' : t(' (ne compte pas)', ' (does not count)')}`
+    })
     .join(', ')
 }
 

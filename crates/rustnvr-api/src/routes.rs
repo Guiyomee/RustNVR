@@ -109,6 +109,7 @@ async fn capabilities(State(state): State<Arc<ApiState>>) -> Json<CapabilitiesDt
             .is_some(),
         users: state.database.get().is_some(),
         audit: state.database.get().is_some(),
+        usage: state.database.get().is_some(),
         backup: state.control.get().is_some(),
         ptz: state.control.get().is_some(),
         usb_cameras: cfg!(target_os = "linux") && state.control.get().is_some(),
@@ -581,6 +582,7 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
         .route("/health", get(health))
         .route("/capabilities", get(capabilities))
         .route("/system", get(system))
+        .route("/usage", get(crate::usage::usage))
         .route("/cameras", get(cameras).post(create_camera))
         .route("/cameras/probe", post(probe_url))
         .route("/cameras/preview/{token}", get(crate::preview::preview))

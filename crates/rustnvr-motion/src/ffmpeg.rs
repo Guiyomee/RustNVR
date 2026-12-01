@@ -165,7 +165,7 @@ pub struct Ffmpeg {
 impl Ffmpeg {
     /// Starts `ffmpeg` with `args`.
     pub fn spawn(ffmpeg: &str, args: &[String]) -> Result<Self, String> {
-        let mut child = Command::new(ffmpeg)
+        let mut child = Command::from(rustnvr_core::child::command(ffmpeg))
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

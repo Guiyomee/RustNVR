@@ -1,4 +1,4 @@
-import { Download, Gpu, PlugZap, Plus, ScanSearch, Save, Trash2 } from 'lucide-react'
+import { Cpu, Download, Gpu, PlugZap, Plus, ScanSearch, Save, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { describeError } from '../../api/client'
 import { downloadAiModel, getAi, probeAi, setAi, testAi } from '../../api/endpoints'
@@ -8,7 +8,7 @@ import { useAsync } from '../../hooks/useAsync'
 import { formatBytes, formatPercent } from '../../lib/format'
 import { gpuStatusHelp, gpuStatusLabel } from '../../lib/gpu'
 import { OBJECT_GROUPS, OTHER_OBJECTS, objectLabel } from '../../lib/objects'
-import type { AiModel, AiSettings as Settings, AiTestResult, AiView, KnownPlate } from '../../types/api'
+import type { AiModel, AiSettings as Settings, AiTestResult, AiView, Coral, IntelChip, KnownPlate, NvidiaCard, OnnxDevice } from '../../types/api'
 import { Button } from '../ui/Button'
 import { Badge } from '../ui/Card'
 import { ErrorState, LoadingState } from '../ui/States'
@@ -17,11 +17,16 @@ import { AiReplay } from './AiReplay'
 
 const inputCls = 'mt-1 h-9 w-full rounded-md border border-line bg-bg-2 px-3 text-sm text-fg outline-none focus:border-accent disabled:opacity-60'
 
-type Kind = 'none' | 'onnx' | 'http'
+type Kind = 'none' | 'onnx' | 'edgetpu' | 'http'
 
 interface Form {
   kind: Kind
   model: string
+  /** What computes the built-in recognition. */
+  device: OnnxDevice
+  /** Model and device of the Coral (kept apart from the ONNX model). */
+  coralModel: string
+  coralDevice: string
   url: string
   apiKeyEnv: string
   minScore: number
@@ -48,8 +53,11 @@ interface Form {
 function toForm(s: Settings): Form {
   const p = s.provider
   return {
-    kind: !p ? 'none' : p.type === 'onnx' ? 'onnx' : 'http',
+    kind: !p ? 'none' : p.type === 'onnx' ? 'onnx' : p.type === 'edgetpu' ? 'edgetpu' : 'http',
     model: p?.type === 'onnx' ? p.model : '',
+    device: p?.type === 'onnx' ? (p.device ?? 'auto') : 'auto',
+    coralModel: p?.type === 'edgetpu' ? p.model : '',
+    coralDevice: p?.type === 'edgetpu' ? (p.device ?? '') : '',
     url: p?.type === 'deepstack_http' ? p.url : '',
     apiKeyEnv: p?.type === 'deepstack_http' ? (p.api_key_env ?? '') : '',
     minScore: s.min_score,
@@ -82,7 +90,8 @@ function toSettings(f: Form): Settings {
     known_plates: f.knownPlates.map((k) => ({ plate: k.plate.trim(), name: k.name.trim() })),
     night: f.night ? { min_score: f.nightScore, when: f.nightVision ? ('night_vision' as const) : ('hours' as const), from: f.nightFrom, to: f.nightTo } : null,
   }
-  if (f.kind === 'onnx') return { ...base, provider: { type: 'onnx', model: f.model.trim() } }
+  if (f.kind === 'onnx') return { ...base, provider: { type: 'onnx', model: f.model.trim(), ...(f.device === 'cpu' ? { device: 'cpu' as const } : {}) } }
+  if (f.kind === 'edgetpu') return { ...base, provider: { type: 'edgetpu', model: f.coralModel.trim(), ...(f.coralDevice ? { device: f.coralDevice } : {}) } }
   if (f.kind === 'http') return { ...base, provider: { type: 'deepstack_http', url: f.url.trim(), ...(f.apiKeyEnv.trim() ? { api_key_env: f.apiKeyEnv.trim() } : {}) } }
   return base
 }
@@ -102,6 +111,7 @@ function problems(f: Form): string | null {
   if (new Set(keys).size !== keys.length) return t('Plaque connue en double.', 'Known plate listed twice.')
   if (f.knownPlates.some((k) => !k.name.trim() || k.name.trim().length > 64)) return t('Chaque plaque connue a besoin d’un nom (64 caractères au plus).', 'Each known plate needs a name (64 characters at most).')
   if (f.kind === 'onnx' && !f.model.trim()) return t('Indiquez le fichier du modèle.', 'Enter the model file.')
+  if (f.kind === 'edgetpu' && !f.coralModel.trim()) return t('Indiquez le fichier du modèle du Coral.', 'Enter the model file of the Coral.')
   if (f.kind === 'http' && !/^https?:\/\/.+/.test(f.url.trim())) return t('Adresse du serveur : http://… ou https://…', 'Server address: http://… or https://…')
   if (!int(f.maxPictures, 1, 20)) return t('Images par événement : entre 1 et 20.', 'Pictures per event: between 1 and 20.')
   if (!int(f.interval, 1, 60)) return t('Intervalle : entre 1 et 60 s.', 'Interval: between 1 and 60 s.')
@@ -153,7 +163,7 @@ function GpuPanel({ kind, active, device, onUseServer, disabled }: { kind: Kind;
   const usable = gpus.some((g) => g.status === 'usable')
   // `device` is that of the provider running, not of the one chosen in the form.
   const serverRunning = active === 'deepstack_http'
-  const onGpu = serverRunning && device != null && /gpu|cuda|directml|openvino|rocm/i.test(device)
+  const onGpu = (serverRunning || active === 'onnx') && device != null && /gpu|cuda|directml|openvino|rocm/i.test(device) && !/indisponible|impossible/i.test(device)
   return (
     <div className="max-w-2xl space-y-3 rounded-md border border-line p-4 text-sm">
       <div className="flex flex-wrap items-center gap-2">
@@ -185,9 +195,15 @@ function GpuPanel({ kind, active, device, onUseServer, disabled }: { kind: Kind;
           })}
         </ul>
       )}
+      {kind === 'edgetpu' ? (
+        <p className="text-xs text-muted">
+          {t('Avec le Coral, l’IA ne passe pas par la carte graphique : elle reste libre pour les conversions vidéo (direct H.265 dans un navigateur, relecture, exports), réglage « Convertir sur la carte graphique quand c’est possible » de Paramètres → Réseau. Une puce graphique Intel peut aussi faire l’IA à la place du Coral (« Intégrée », réglage « Calcul »), plus lentement mais avec les modèles YOLOX, plus précis.', 'With the Coral, the AI does not use the graphics card: it stays free for video conversions (H.265 live view in a browser, playback, exports), setting « Convert on the graphics card when possible » in Settings → Network. An Intel graphics chip can also run the AI instead of the Coral (« Built-in », « Computing » setting), slower but with the YOLOX models, more accurate.')}
+        </p>
+      ) : (
       <p className="text-xs text-muted">
-        {t('La reconnaissance intégrée calcule toujours sur le processeur (un cœur par image). Pour l’IA sur GPU, faites tourner CodeProject.AI avec accès à la carte (image « cuda » pour NVIDIA), puis choisissez-le comme fournisseur : RustNVR indique ensuite où chaque analyse a été faite.', 'The built-in recognition always computes on the processor (one core per picture). For AI on a GPU, run CodeProject.AI with access to the card (« cuda » image for NVIDIA), then choose it as provider: RustNVR then shows where each analysis ran.')}
+        {t('La reconnaissance intégrée calcule sur le processeur, ou sur la puce graphique d’un processeur Intel avec OpenVINO (choix « Calcul » plus bas). Pour une carte NVIDIA, il reste pour l’instant CodeProject.AI, qui n’est plus mis à jour depuis décembre 2024.', 'The built-in recognition computes on the processor, or on the graphics chip of an Intel processor with OpenVINO (« Computing » choice below). For an NVIDIA card, CodeProject.AI remains for now, no longer updated since December 2024.')}
       </p>
+      )}
       {kind === 'http' && serverRunning && device && (
         <p className="text-xs">
           {t('Dernière analyse de CodeProject.AI : ', 'Last CodeProject.AI analysis: ')}
@@ -201,9 +217,9 @@ function GpuPanel({ kind, active, device, onUseServer, disabled }: { kind: Kind;
       {kind === 'http' && !serverRunning && (
         <p className="text-xs text-warn">{t('CodeProject.AI n’est pas encore le fournisseur actif : indiquez l’adresse d’un serveur CodeProject.AI qui fonctionne, puis « Enregistrer et appliquer ».', 'CodeProject.AI is not the running provider yet: enter the address of a working CodeProject.AI server, then « Save and apply ».')}</p>
       )}
-      {kind !== 'http' && (
+      {kind !== 'http' && kind !== 'edgetpu' && (
         <Button size="sm" icon={<Gpu className="size-3.5" />} disabledReason={disabled ? t('Lecture seule', 'Read only') : null} onClick={onUseServer}>
-          {t('Passer l’IA par le GPU (CodeProject.AI)', 'Run the AI on the GPU (CodeProject.AI)')}
+          {t('Carte NVIDIA : passer par CodeProject.AI', 'NVIDIA card: go through CodeProject.AI')}
         </Button>
       )}
       {kind !== 'http' && !usable && gpus.length > 0 && (
@@ -214,7 +230,7 @@ function GpuPanel({ kind, active, device, onUseServer, disabled }: { kind: Kind;
 }
 
 function Status({ v }: { v: AiView }) {
-  if (v.active) return <Badge tone="ok">{t('Active (', 'Active (')}{v.active === 'onnx' ? t('intégrée', 'built-in') : 'CodeProject.AI'})</Badge>
+  if (v.active) return <Badge tone="ok">{t('Active (', 'Active (')}{v.active === 'onnx' ? t('intégrée', 'built-in') : v.active === 'edgetpu' ? 'Coral' : 'CodeProject.AI'})</Badge>
   if (v.error) return <Badge tone="err">{t('Erreur', 'Error')}</Badge>
   return <Badge>{t('Désactivée', 'Off')}</Badge>
 }
@@ -248,7 +264,190 @@ function ObjectChoice({ value, onChange, disabled }: { value: string[]; onChange
   )
 }
 
+/** What the server knows of the Coral: runtime, devices plugged in. */
+function CoralPanel({ v, device, disabled, onDevice }: { v: AiView; device: string; disabled: boolean; onDevice: (d: string) => void }) {
+  const corals = v.corals ?? []
+  const label = (c: Coral) => (c.bus === 'usb' ? 'Coral USB' : 'Coral PCIe')
+  return (
+    <div className="max-w-2xl space-y-3 rounded-md border border-line p-4 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <Cpu className="size-4 text-muted" aria-hidden />
+        <span className="font-medium">{t('Google Coral (Edge TPU)', 'Google Coral (Edge TPU)')}</span>
+        {v.edgetpu_runtime ? <Badge tone="ok">{t('Bibliothèques présentes', 'Libraries found')}</Badge> : <Badge tone="warn">{t('Bibliothèques absentes', 'Libraries missing')}</Badge>}
+      </div>
+      {v.edgetpu_runtime ? (
+        <p className="break-all font-mono text-xs text-muted">{v.edgetpu_runtime}</p>
+      ) : (
+        <p className="text-xs text-warn">
+          {v.edgetpu_runtime_error}
+          {t(' — TensorFlow Lite et libedgetpu sont livrés avec l’archive Debian / Proxmox et l’image Docker ; installé autrement : voir docs/AI.md, « Google Coral ».', ' — TensorFlow Lite and libedgetpu ship with the Debian / Proxmox archive and the Docker image; installed another way: see docs/AI.md, « Google Coral ».')}
+        </p>
+      )}
+      {corals.length === 0 ? (
+        <p className="text-xs text-muted">{t('Aucun Coral visible : branché ? Dans un conteneur ou un LXC, /dev/bus/usb (USB) ou /dev/apex_0 (PCIe) doivent y être transmis.', 'No Coral visible: plugged in? In a container or LXC, /dev/bus/usb (USB) or /dev/apex_0 (PCIe) must be passed through.')}</p>
+      ) : (
+        <ul className="divide-y divide-line">
+          {corals.map((c) => (
+            <li key={c.path} className="flex flex-wrap items-center gap-2 py-2 first:pt-0 last:pb-0">
+              <span className="font-medium">{label(c)}</span>
+              <Badge tone={c.accessible ? 'ok' : 'warn'}>{c.accessible ? t('utilisable', 'usable') : t('accès refusé', 'access denied')}</Badge>
+              <span className="font-mono text-xs text-muted">{c.path}</span>
+              {c.bus === 'usb' && !c.initialized && <span className="text-xs text-muted">{t('pas encore démarré : il changera d’identifiant USB (18d1:9302) à la première analyse, à transmettre aussi au conteneur ou LXC', 'not started yet: it will change USB id (18d1:9302) at the first analysis, to pass to the container or LXC too')}</span>}
+              {!c.accessible && <span className="text-xs text-warn">{t('RustNVR ne peut pas l’ouvrir : droits (groupe plugdev, règle udev du paquet libedgetpu) ou périphérique non transmis.', 'RustNVR cannot open it: permissions (plugdev group, udev rule of the libedgetpu package) or device not passed through.')}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      <label className="block max-w-xs">
+        {t('Coral à utiliser', 'Coral to use')}
+        <select className={inputCls} value={device} disabled={disabled} onChange={(e) => onDevice(e.target.value)}>
+          <option value="">{t('Le premier trouvé', 'The first found')}</option>
+          <option value="usb">{t('USB', 'USB')}</option>
+          <option value="usb:1">{t('USB, le deuxième', 'USB, the second one')}</option>
+          <option value="pci">{t('PCIe / M.2', 'PCIe / M.2')}</option>
+          <option value="cpu">{t('Aucun : processeur (essai, modèle sans _edgetpu)', 'None: processor (test, model without _edgetpu)')}</option>
+          {!['', 'usb', 'usb:1', 'pci', 'cpu'].includes(device) && <option value={device}>{device}</option>}
+        </select>
+      </label>
+      <p className="text-xs text-muted">{t('Un Coral ne peut servir qu’à un seul programme à la fois : arrêtez Frigate ou CodeProject.AI s’ils l’utilisent.', 'A Coral can serve one program at a time only: stop Frigate or CodeProject.AI if they use it.')}</p>
+    </div>
+  )
+}
+
 /** Choice of a model the server can download: download it if needed, then use it. */
+/** What computes the built-in recognition: the best that answers (an
+ * NVIDIA card through CUDA, else the graphics chip of an Intel processor
+ * through OpenVINO, both downloaded on demand, else the processor), or the
+ * processor only. */
+function ComputeChoice({ v, device, disabled, onChange, onDownloaded }: { v: AiView; device: OnnxDevice; disabled: boolean; onChange: (d: OnnxDevice) => void; onDownloaded: (m: AiModel) => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const ov = v.openvino
+  if (!ov) return null
+  const chip = v.intel_chip ?? null
+  const update = v.openvino_update ?? false
+  // Intel's driver is downloaded with OpenVINO when the machine has none.
+  const withDriver = !ov.downloaded && chip?.driver === 'missing' && chip.branch !== null
+  const download = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      onDownloaded(await downloadAiModel(ov.id))
+    } catch (e) {
+      setError(describeError(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const size = formatBytes(ov.bytes)
+  const auto = device === 'auto'
+  // Nothing to offer without an Intel chip, unless it is already downloaded.
+  const offer = !ov.downloaded && (chip !== null || update)
+  const label = busy
+    ? t('Téléchargement…', 'Downloading…')
+    : update
+      ? t(`Mettre à jour OpenVINO et le pilote Intel (${size})`, `Update OpenVINO and the Intel driver (${size})`)
+      : withDriver
+        ? t(`Télécharger OpenVINO et le pilote Intel (${size})`, `Download OpenVINO and the Intel driver (${size})`)
+        : t(`Télécharger OpenVINO (${size})`, `Download OpenVINO (${size})`)
+  return (
+    <fieldset className="max-w-xl space-y-2 rounded-md border border-line p-3 text-sm" disabled={disabled}>
+      <legend className="px-1 font-medium">{t('Calcul', 'Computing')}</legend>
+      <label className="flex items-start gap-2">
+        <input type="radio" name="ai-device" className="mt-1 accent-accent" checked={auto} onChange={() => onChange('auto')} />
+        <span>
+          {t('Automatique (conseillé)', 'Automatic (recommended)')}
+          <span className="block text-xs text-muted">{t('Une carte NVIDIA (CUDA téléchargé ci-dessous), sinon la puce graphique Intel (6e génération et plus, OpenVINO téléchargé ci-dessous), dès qu’elle est prête : plus rapide, et le processeur reste libre. Sinon, ou si la carte ne répond plus, le processeur.', 'An NVIDIA card (CUDA downloaded below), else the Intel graphics chip (6th generation and later, OpenVINO downloaded below), as soon as it is ready: faster, and the processor stays free. Otherwise, or if the card stops answering, the processor.')}</span>
+        </span>
+      </label>
+      <label className="flex items-start gap-2">
+        <input type="radio" name="ai-device" className="mt-1 accent-accent" checked={device === 'cpu'} onChange={() => onChange('cpu')} />
+        <span>
+          {t('Processeur seulement', 'Processor only')}
+          <span className="block text-xs text-muted">{t('Par exemple pour laisser la puce aux conversions vidéo.', 'For instance to leave the chip to the video conversions.')}</span>
+        </span>
+      </label>
+      {offer && (
+        <div className="space-y-1 rounded-md bg-bg-2 p-2">
+          {update && <p className="text-xs text-warn">{t('Une version plus récente d’OpenVINO ou du pilote Intel accompagne cette version de RustNVR ; l’ancienne continue de servir en attendant.', 'A newer OpenVINO or Intel driver comes with this version of RustNVR; the older one keeps working meanwhile.')}</p>}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" icon={<Download className="size-3.5" />} disabledReason={disabled ? t('Lecture seule', 'Read only') : busy ? t('Téléchargement en cours…', 'Downloading…') : null} onClick={() => void download()}>
+              {label}
+            </Button>
+          </div>
+          <p className="text-xs text-muted">{ov.hint}</p>
+          <p className="text-xs text-muted">{t('Licence ', 'Licence ')}{ov.license}{withDriver || update ? t(' · paquets officiels d’Intel et Microsoft (PyPI) et d’Intel (GitHub), vérifiés par leur empreinte SHA-256, rangés dans le dossier de données : rien n’est installé dans le système.', ' · official packages of Intel and Microsoft (PyPI) and of Intel (GitHub), checked by their SHA-256 fingerprint, kept in the data folder: nothing is installed in the system.') : t(' · paquet officiel d’Intel et Microsoft (PyPI), vérifié par son empreinte SHA-256.', ' · official package of Intel and Microsoft (PyPI), checked by its SHA-256 fingerprint.')}</p>
+        </div>
+      )}
+      {auto && !v.cuda?.downloaded && <ChipState chip={chip} asked={ov.downloaded} />}
+      <CudaOffer v={v} disabled={disabled} onDownloaded={onDownloaded} />
+      {v.device_restart_needed && <p className="text-xs text-warn">{t('Redémarrez RustNVR pour passer le calcul sur la puce graphique.', 'Restart RustNVR to move computing to the graphics chip.')}</p>}
+      {error && <p className="text-xs text-err">{error}</p>}
+    </fieldset>
+  )
+}
+
+/** The CUDA package for an NVIDIA card: offered when a card is seen (or
+ * once downloaded), with what stands between the card and the recognition. */
+function CudaOffer({ v, disabled, onDownloaded }: { v: AiView; disabled: boolean; onDownloaded: (m: AiModel) => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const cuda = v.cuda
+  const card = v.nvidia_card ?? null
+  const update = v.cuda_update ?? false
+  if (!cuda || (!card && !cuda.downloaded && !update)) return null
+  const download = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      onDownloaded(await downloadAiModel(cuda.id))
+    } catch (e) {
+      setError(describeError(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const size = formatBytes(cuda.bytes)
+  return (
+    <div className="space-y-1 rounded-md bg-bg-2 p-2">
+      <p className="text-xs font-medium">{t('Carte NVIDIA', 'NVIDIA card')}</p>
+      {!cuda.downloaded && (
+        <>
+          {update && <p className="text-xs text-warn">{t('Une version plus récente de CUDA accompagne cette version de RustNVR ; l’ancienne continue de servir en attendant.', 'A newer CUDA comes with this version of RustNVR; the older one keeps working meanwhile.')}</p>}
+          <Button size="sm" icon={<Download className="size-3.5" />} disabledReason={disabled ? t('Lecture seule', 'Read only') : busy ? t('Téléchargement en cours…', 'Downloading…') : null} onClick={() => void download()}>
+            {busy ? t('Téléchargement… (plusieurs minutes)', 'Downloading… (several minutes)') : update ? t(`Mettre à jour CUDA (${size})`, `Update CUDA (${size})`) : t(`Télécharger CUDA (${size})`, `Download CUDA (${size})`)}
+          </Button>
+          <p className="text-xs text-muted">{cuda.hint}</p>
+          <p className="text-xs text-muted">{t('Licence ', 'Licence ')}{cuda.license}{t(' · paquets officiels de Microsoft et NVIDIA (PyPI), vérifiés par leur empreinte SHA-256, rangés dans le dossier de données : rien n’est installé dans le système.', ' · official packages of Microsoft and NVIDIA (PyPI), checked by their SHA-256 fingerprint, kept in the data folder: nothing is installed in the system.')}</p>
+        </>
+      )}
+      <CardState card={card} asked={cuda.downloaded} />
+      {error && <p className="text-xs text-err">{error}</p>}
+    </div>
+  )
+}
+
+/** What stands between the NVIDIA card and the recognition, in plain words. */
+function CardState({ card, asked }: { card: NvidiaCard | null; asked: boolean }) {
+  const warn = (fr: string, en: string) => <p className={`text-xs ${asked ? 'text-warn' : 'text-muted'}`}>{t(fr, en)}</p>
+  if (!card) return warn('Aucune carte NVIDIA n’est visible par RustNVR : donnez-lui accès à /dev/nvidia* (Docker : gpus: all avec le NVIDIA Container Toolkit, LXC Proxmox : les périphériques nvidia), sinon le calcul reste sur le processeur.', 'No NVIDIA card is visible to RustNVR: give it access to /dev/nvidia* (Docker: gpus: all with the NVIDIA Container Toolkit, Proxmox LXC: the nvidia devices), otherwise computing stays on the processor.')
+  if (!card.usable) return warn('Le pilote NVIDIA est chargé, mais RustNVR ne voit pas /dev/nvidiactl et /dev/nvidia0 : transmettez-les (Docker : gpus: all, LXC : les périphériques nvidia).', 'The NVIDIA driver is loaded, but RustNVR does not see /dev/nvidiactl and /dev/nvidia0: pass them (Docker: gpus: all, LXC: the nvidia devices).')
+  if (!card.driver) return warn('Il manque le pilote NVIDIA (libcuda.so.1) à côté de RustNVR : installez le même pilote que l’hôte (580 ou plus récent), sans son module noyau dans un LXC ; Docker le reçoit du NVIDIA Container Toolkit.', 'The NVIDIA driver (libcuda.so.1) is missing next to RustNVR: install the same driver as the host (580 or later), without its kernel module in an LXC; Docker gets it from the NVIDIA Container Toolkit.')
+  return <p className="text-xs text-muted">{t('Carte NVIDIA prête (périphériques et pilote présents).', 'NVIDIA card ready (devices and driver present).')}</p>
+}
+
+/** What stands between the Intel chip and the recognition, in plain words. */
+function ChipState({ chip, asked }: { chip: IntelChip | null; asked: boolean }) {
+  const warn = (fr: string, en: string) => <p className={`text-xs ${asked ? 'text-warn' : 'text-muted'}`}>{t(fr, en)}</p>
+  if (!chip) return warn('Aucune puce Intel n’est visible par RustNVR : donnez-lui accès à /dev/dri (Docker : devices, LXC Proxmox : dev0), sinon le calcul reste sur le processeur.', 'No Intel chip is visible to RustNVR: give it access to /dev/dri (Docker: devices, Proxmox LXC: dev0), otherwise computing stays on the processor.')
+  if (!chip.usable) return warn(`RustNVR voit la puce Intel (${chip.pci_id}) mais n’a pas le droit de l’ouvrir : ajoutez-le au groupe render (Docker : group_add).`, `RustNVR sees the Intel chip (${chip.pci_id}) but may not open it: add it to the render group (Docker: group_add).`)
+  if (chip.branch === null && chip.driver === 'missing') return warn(`Puce Intel ${chip.pci_id} inconnue du pilote d’Intel (antérieure à 2015, ou plus récente que cette version de RustNVR) : le calcul reste sur le processeur.`, `Intel chip ${chip.pci_id} unknown to Intel’s driver (older than 2015, or newer than this version of RustNVR): computing stays on the processor.`)
+  if (!chip.opencl_loader) return warn('Il manque le chargeur OpenCL sur cette machine : apt install ocl-icd-libopencl1 (déjà là avec FFmpeg en général).', 'The OpenCL loader is missing on this machine: apt install ocl-icd-libopencl1 (usually there with FFmpeg).')
+  const generation = chip.branch === 'legacy' ? t('6e à 11e génération', '6th to 11th generation') : chip.branch === 'current' ? t('12e génération et plus', '12th generation and later') : ''
+  const from = chip.driver === 'system' ? t('pilote d’Intel de la machine', 'Intel driver of the machine') : chip.driver === 'downloaded' ? t('pilote d’Intel téléchargé par RustNVR', 'Intel driver downloaded by RustNVR') : t('pilote d’Intel à télécharger', 'Intel driver to download')
+  return <p className="text-xs text-muted">{t('Puce Intel ', 'Intel chip ')}{chip.pci_id}{generation ? ` (${generation})` : ''} · {from}</p>
+}
+
 function ModelPicker({ models, current, disabled, onDownloaded, onUse }: { models: AiModel[]; current: string; disabled: boolean; onDownloaded: (m: AiModel) => void; onUse: (path: string) => void }) {
   // The model in use, if it is one of the list; the lightest otherwise.
   const [id, setId] = useState(() => models.find((m) => m.path === current)?.id ?? models[0]?.id ?? '')
@@ -545,9 +744,25 @@ export function AiSettings() {
             <span className="block text-xs text-muted">{v.onnx_available ? t('Modèle YOLOX exécuté par RustNVR, sans autre programme (≈ 40 à 400 ms par image selon le modèle).', 'YOLOX model run by RustNVR, no other program (≈ 40 to 400 ms per picture depending on the model).') : t('Absente de cette version de RustNVR (compilée sans la fonction « onnx »).', 'Missing from this build of RustNVR (compiled without the « onnx » feature).')}</span>
           </span>
         </label>
+        {v.edgetpu_available !== undefined && (
+          <label className={`flex items-start gap-2 ${v.edgetpu_available ? '' : 'opacity-50'}`}>
+            <input
+              type="radio"
+              name="ai-kind"
+              className="mt-1 accent-accent"
+              disabled={!v.edgetpu_available}
+              checked={form.kind === 'edgetpu'}
+              onChange={() => setForm({ ...form, kind: 'edgetpu', coralModel: form.coralModel.trim() || downloadedModel(v.edgetpu_models ?? []) })}
+            />
+            <span>
+              {t('Google Coral (Edge TPU)', 'Google Coral (Edge TPU)')}
+              <span className="block text-xs text-muted">{v.edgetpu_available ? t('Modèle SSD exécuté par le Coral USB ou PCIe branché sur le serveur (≈ 10 ms par image, processeur libre), sans autre programme.', 'SSD model run by the USB or PCIe Coral plugged into the server (≈ 10 ms per picture, processor left free), no other program.') : t('Absente de cette version de RustNVR (compilée sans la fonction « edgetpu »).', 'Missing from this build of RustNVR (compiled without the « edgetpu » feature).')}</span>
+            </span>
+          </label>
+        )}
         <label className="flex items-start gap-2">
           <input type="radio" name="ai-kind" className="mt-1 accent-accent" checked={form.kind === 'http'} onChange={() => set('kind', 'http')} />
-          <span>CodeProject.AI / DeepStack<span className="block text-xs text-muted">{t('Serveur de reconnaissance installé à part, interrogé par HTTP.', 'Recognition server installed separately, queried over HTTP.')}</span></span>
+          <span>CodeProject.AI / DeepStack<span className="block text-xs text-muted">{t('Serveur de reconnaissance installé à part, interrogé par HTTP. Plus mis à jour depuis décembre 2024 (DeepStack depuis 2022) : gardé pour ceux qui l’utilisent, l’intégrée est conseillée.', 'Recognition server installed separately, queried over HTTP. No longer updated since December 2024 (DeepStack since 2022): kept for those who use it, the built-in one is advised.')}</span></span>
         </label>
       </fieldset>
 
@@ -555,6 +770,7 @@ export function AiSettings() {
 
       {form.kind === 'onnx' && (
         <div className="space-y-3">
+          <ComputeChoice v={v} device={form.device} disabled={disabled} onChange={(d) => set('device', d)} onDownloaded={(m) => setSaved(m.id === 'cuda' ? { ...v, cuda: m } : { ...v, openvino: m })} />
           <ModelPicker
             models={v.models}
             current={form.model.trim()}
@@ -567,6 +783,25 @@ export function AiSettings() {
             <input className={inputCls} value={form.model} disabled={disabled} placeholder={v.models[0]?.path ?? '/var/lib/rustnvr/models/yolox_nano.onnx'} onChange={(e) => set('model', e.target.value)} />
             <span className="mt-1 block text-xs text-muted">
               {t('Rempli par « Télécharger » ci-dessus, ou le chemin d’un autre modèle YOLOX au format ONNX (yolox_tiny…, licence Apache-2.0) : voir docs/AI.md.', 'Filled in by « Download » above, or the path of another YOLOX model in ONNX format (yolox_tiny…, Apache-2.0 licence): see docs/AI.md.')}
+            </span>
+          </label>
+        </div>
+      )}
+      {form.kind === 'edgetpu' && (
+        <div className="space-y-3">
+          <CoralPanel v={v} device={form.coralDevice} disabled={disabled} onDevice={(d) => set('coralDevice', d)} />
+          <ModelPicker
+            models={v.edgetpu_models ?? []}
+            current={form.coralModel.trim()}
+            disabled={disabled}
+            onDownloaded={(m) => setSaved({ ...v, edgetpu_models: (v.edgetpu_models ?? []).map((x) => (x.id === m.id ? m : x)) })}
+            onUse={(path) => set('coralModel', path)}
+          />
+          <label className="block max-w-xl text-sm">
+            {t('Fichier du modèle (sur le serveur)', 'Model file (on the server)')}
+            <input className={inputCls} value={form.coralModel} disabled={disabled} placeholder={v.edgetpu_models?.[0]?.path ?? '/var/lib/rustnvr/models/ssdlite_mobiledet_coco_qat_postprocess_edgetpu.tflite'} onChange={(e) => set('coralModel', e.target.value)} />
+            <span className="mt-1 block text-xs text-muted">
+              {t('Rempli par « Télécharger » ci-dessus, ou le chemin d’un autre modèle SSD compilé pour l’Edge TPU (fichier _edgetpu.tflite, sorties TFLite_Detection_PostProcess) : voir docs/AI.md.', 'Filled in by « Download » above, or the path of another SSD model compiled for the Edge TPU (_edgetpu.tflite file, TFLite_Detection_PostProcess outputs): see docs/AI.md.')}
             </span>
           </label>
         </div>

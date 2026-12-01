@@ -332,6 +332,7 @@ impl Runner {
                 Ok(p) => p,
                 Err(e) => return Session::Failed(e),
             };
+        let _usage = rustnvr_core::usage::process(&self.camera, process.child.id());
         let mut detector = Detector::new(w as usize, h as usize, self.options.fps, &self.settings);
         let len = w as usize * h as usize;
         if !self.settings.no_picture_check

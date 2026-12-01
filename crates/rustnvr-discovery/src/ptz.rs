@@ -50,6 +50,23 @@ fn duration(d: Duration) -> String {
     format!("PT{}S", d.as_secs().max(1))
 }
 
+/// `name` as it was written, when the camera read our UTF-8 as Latin-1 and
+/// gives it back encoded once more (an EZVIZ: « é » comes back as « Ã© »).
+/// Left as it is unless all its characters are Latin-1, some are not ASCII,
+/// and their bytes make valid UTF-8 (« Été » stays « Été »).
+fn unmangle(name: &str) -> String {
+    let bytes: Option<Vec<u8>> = name
+        .chars()
+        .map(|c| u8::try_from(u32::from(c)).ok())
+        .collect();
+    match bytes {
+        Some(bytes) if !name.is_ascii() => {
+            String::from_utf8(bytes).unwrap_or_else(|_| name.to_owned())
+        }
+        _ => name.to_owned(),
+    }
+}
+
 /// The presets of a `GetPresetsResponse`.
 fn presets_of(body: &Element) -> Vec<Preset> {
     let mut found = Vec::new();
@@ -58,7 +75,7 @@ fn presets_of(body: &Element) -> Vec<Preset> {
         .into_iter()
         .filter_map(|p| {
             let token = p.attr("token")?.to_owned();
-            let name = p.text_at(&["Name"]).unwrap_or(&token).to_owned();
+            let name = unmangle(p.text_at(&["Name"]).unwrap_or(&token));
             Some(Preset { token, name })
         })
         .collect()
@@ -213,6 +230,15 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn names_written_back_twice_are_repaired() {
+        // What the jardin EZVIZ returns for « éssaie -1 ».
+        assert_eq!(unmangle("\u{c3}\u{a9}ssaie -1"), "éssaie -1");
+        for kept in ["2", "Default", "Été", "Entrée", "预置点1", "Ã"] {
+            assert_eq!(unmangle(kept), kept);
+        }
+    }
 
     fn soap(body: &str) -> String {
         format!(

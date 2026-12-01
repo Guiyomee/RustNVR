@@ -202,8 +202,9 @@ install -d -m 0755 "$BIN" "$SHARE"
 install -d -m 0750 "$ETC" "$VAR" "$VAR/recordings" "$VAR/data"
 if [ "$ROOT" = / ]; then
     chown rustnvr:rustnvr "$ETC" "$VAR" "$VAR/recordings" "$VAR/data"
-    # The graphics card (H.264 conversions on VAAPI), when the machine has one.
-    for group in render video; do
+    # The graphics card (H.264 conversions on VAAPI), when the machine has
+    # one; a Google Coral (plugdev: USB, by the udev rule below; apex: PCIe).
+    for group in render video plugdev apex; do
         getent group "$group" >/dev/null && usermod -a -G "$group" rustnvr
     done
 fi
@@ -233,6 +234,39 @@ if [ -f "$SRC/lib/libonnxruntime.so" ]; then
         [ -f "$SRC/$f" ] && install -m 0644 "$SRC/$f" "$SHARE/$f"
     done
 fi
+# Google Coral (object recognition on an Edge TPU), when the archive has it:
+# TensorFlow Lite and libedgetpu next to ONNX Runtime; libedgetpu needs
+# libusb-1.0.
+for lib in libtensorflowlite_c.so libedgetpu.so.1; do
+    [ -f "$SRC/lib/$lib" ] || continue
+    install -d -m 0755 "$ROOT/usr/local/lib/rustnvr"
+    install -m 0644 "$SRC/lib/$lib" "$ROOT/usr/local/lib/rustnvr/$lib.new"
+    mv -f "$ROOT/usr/local/lib/rustnvr/$lib.new" "$ROOT/usr/local/lib/rustnvr/$lib"
+done
+for f in LICENSE-tensorflow ThirdPartyNotices-tensorflow-lite.txt LICENSE-libedgetpu; do
+    [ -f "$SRC/$f" ] && install -m 0644 "$SRC/$f" "$SHARE/$f"
+done
+if [ "$ROOT" = / ] && [ -f "$SRC/lib/libedgetpu.so.1" ] && ! ldconfig -p 2>/dev/null | grep -q 'libusb-1\.0\.so\.0'; then
+    if command -v apt-get >/dev/null; then
+        say "Installation de libusb (Google Coral USB)"
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libusb-1.0-0 >/dev/null \
+            || warn "libusb-1.0-0 non installé : le Coral USB ne pourra pas servir (apt install libusb-1.0-0)"
+    else
+        warn "libusb-1.0 absent : nécessaire au Coral USB"
+    fi
+fi
+# The udev rule of the Coral USB (group plugdev), on a machine with udev; in
+# a container (LXC, Docker), the rule goes on the host instead.
+if [ "$ROOT" = / ] && [ -f "$SRC/60-rustnvr-coral.rules" ] && [ -d /etc/udev/rules.d ] \
+    && ! { command -v systemd-detect-virt >/dev/null && systemd-detect-virt --container --quiet; }; then
+    getent group plugdev >/dev/null || groupadd --system plugdev
+    id rustnvr >/dev/null 2>&1 && usermod -a -G plugdev rustnvr
+    install -m 0644 "$SRC/60-rustnvr-coral.rules" /etc/udev/rules.d/60-rustnvr-coral.rules
+    if command -v udevadm >/dev/null; then
+        udevadm control --reload-rules 2>/dev/null || true
+        udevadm trigger --subsystem-match=usb 2>/dev/null || true
+    fi
+fi
 # This script, for the next updates.
 install -m 0755 "$SRC/install.sh" "$BIN/rustnvr-update"
 # Also reachable from /usr/bin: `pct enter` / `pct exec` (Proxmox) and some
@@ -257,7 +291,8 @@ done
 # must see /dev (PrivateDevices=yes hides it); the rest of the hardening
 # stays. Checked again at each update: a device added later is picked up.
 DROPIN=$UNIT.d/devices.conf
-if compgen -G "$ROOT/dev/dri/renderD*" >/dev/null || compgen -G "$ROOT/dev/video*" >/dev/null; then
+if compgen -G "$ROOT/dev/dri/renderD*" >/dev/null || compgen -G "$ROOT/dev/nvidia[0-9]*" >/dev/null \
+    || compgen -G "$ROOT/dev/video*" >/dev/null; then
     install -d -m 0755 "$UNIT.d"
     printf '%s\n' "# Written by install.sh: a graphics card or a webcam is present." \
         "[Service]" "PrivateDevices=no" > "$DROPIN"

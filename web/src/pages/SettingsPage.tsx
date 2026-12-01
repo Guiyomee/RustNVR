@@ -10,6 +10,7 @@ import { RestreamSettings } from '../components/settings/RestreamSettings'
 import { LogsViewer } from '../components/settings/LogsViewer'
 import { MqttSettings } from '../components/settings/MqttSettings'
 import { StorageSettings } from '../components/settings/StorageSettings'
+import { UsageStats } from '../components/settings/UsageStats'
 import { UsersSettings } from '../components/settings/UsersSettings'
 import { WebhooksSettings } from '../components/settings/WebhooksSettings'
 import { PageHeader } from '../components/ui/Card'
@@ -39,6 +40,7 @@ type Category =
   | 'users'
   | 'audit'
   | 'logs'
+  | 'usage'
   | 'system'
 
 const CATEGORIES: { key: Category; label: string }[] = [
@@ -56,6 +58,7 @@ const CATEGORIES: { key: Category; label: string }[] = [
   { key: 'users', label: t('Utilisateurs', 'Users') },
   { key: 'audit', label: t('Activité des comptes', 'Account activity') },
   { key: 'logs', label: t('Journaux', 'Logs') },
+  { key: 'usage', label: t('Statistiques', 'Statistics') },
   { key: 'system', label: t('Système', 'System') },
 ]
 
@@ -285,6 +288,12 @@ function Section({ category }: { category: Category }) {
       return (
         <SettingsSection title={t('Activité des comptes', 'Account activity')} description={t('Qui s’est connecté, depuis quelle adresse, et qui a modifié quoi.', 'Who signed in, from which address, and who changed what.')} available={cap('audit')}>
           <AuditLog />
+        </SettingsSection>
+      )
+    case 'usage':
+      return (
+        <SettingsSection title={t('Statistiques', 'Statistics')} description={t('Ce que consomment RustNVR et chaque caméra au fil du temps : processeur, mémoire, puce graphique, débit et reconnaissance d’objets, avec les pics.', 'What RustNVR and each camera use over time: processor, memory, graphics chip, bit rate and object recognition, with the peaks.')} available={cap('usage')}>
+          <UsageStats />
         </SettingsSection>
       )
     case 'logs':

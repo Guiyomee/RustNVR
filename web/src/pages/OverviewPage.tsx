@@ -68,14 +68,18 @@ function oldOrder(): string[] {
  */
 function useCameraOrder(cameras: Camera[], canChange: boolean) {
   const demo = useIsDemo()
-  const saved = useAsync((signal) => (demo ? Promise.resolve({ cameras: [] as string[] }) : getCameraOrder(signal)), [demo])
+  const saved = useAsync((signal) => (demo ? Promise.resolve({ cameras: [] as string[], hidden: [] as string[] }) : getCameraOrder(signal)), [demo])
   const [pending, setPending] = useState<string[] | null>(null)
+  const [pendingHidden, setPendingHidden] = useState<string[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const serverKey = cameras.map((c) => c.id).join('/')
   // The server's list changed (saved order, camera added): it is the truth again.
   useEffect(() => {
     if (!demo) setPending(null)
   }, [serverKey, demo])
+  useEffect(() => {
+    if (!demo) setPendingHidden(null)
+  }, [saved.data, demo])
   const save = (ids: string[]) => {
     setPending(ids)
     setError(null)
@@ -97,7 +101,19 @@ function useCameraOrder(cameras: Camera[], canChange: boolean) {
     if (saved.data.cameras.length === 0) save(old)
   }, [saved.data, canChange, demo])
   const custom = pending ? pending.length > 0 : (saved.data?.cameras.length ?? 0) > 0
-  return { shown: pending ? ordered(cameras, pending) : cameras, custom, save, error }
+  const hidden = pendingHidden ?? saved.data?.hidden ?? []
+  // Hides or shows `id` on the overview, for every device and account.
+  const toggleHidden = (id: string) => {
+    const next = hidden.includes(id) ? hidden.filter((x) => x !== id) : [...hidden, id]
+    setPendingHidden(next)
+    setError(null)
+    if (demo) return
+    setCameraOrder(pending ?? saved.data?.cameras ?? [], next).then(saved.reload, (e: unknown) => {
+      setPendingHidden(null)
+      setError(describeError(e))
+    })
+  }
+  return { shown: pending ? ordered(cameras, pending) : cameras, custom, save, error, hidden, toggleHidden }
 }
 
 /** `cameras` in the chosen order; cameras not placed yet keep their default order, at the end. */
@@ -181,7 +197,11 @@ export function OverviewPage() {
   const error = useLive((s) => s.error)
   const storage = useStorage()
   const order = useCameraOrder(cameras, !viewer)
-  const enabled = order.shown.filter((c) => c.enabled)
+  const [showHidden, setShowHidden] = useState(false)
+  const hiddenCount = order.shown.filter((c) => c.enabled && order.hidden.includes(c.id)).length
+  // Cameras hidden from the overview (a second lens that only zooms…) still
+  // record and stay in Playback, Videos, Events and the wall.
+  const enabled = order.shown.filter((c) => c.enabled && (showHidden || !order.hidden.includes(c.id)))
   // Rows only change when cameras are added/renamed, not on every live update.
   const rowsKey = JSON.stringify(enabled.map((c) => [c.id, c.name]))
   const rows = useMemo(() => (JSON.parse(rowsKey) as [string, string][]).map(([id, label]) => ({ id, label })), [rowsKey])
@@ -230,7 +250,20 @@ export function OverviewPage() {
             {phone ? (
               <PhoneCameras cameras={enabled} />
             ) : (
-              <CameraGrid cameras={enabled} columns={columns} onReorder={viewer ? undefined : (ids) => order.save([...ids, ...order.shown.filter((c) => !c.enabled).map((c) => c.id)])} />
+              <CameraGrid
+                cameras={enabled}
+                columns={columns}
+                onReorder={viewer ? undefined : (ids) => order.save([...ids, ...order.shown.filter((c) => !enabled.includes(c)).map((c) => c.id)])}
+                hidden={order.hidden}
+                onToggleHidden={viewer ? undefined : order.toggleHidden}
+              />
+            )}
+            {hiddenCount > 0 && (
+              <button type="button" className="self-start text-xs text-muted hover:text-fg hover:underline" onClick={() => setShowHidden(!showHidden)}>
+                {showHidden
+                  ? t('Cacher de nouveau les caméras masquées', 'Hide the hidden cameras again')
+                  : t(`${hiddenCount} caméra${hiddenCount > 1 ? 's' : ''} masquée${hiddenCount > 1 ? 's' : ''} · les afficher`, `${hiddenCount} hidden camera${hiddenCount > 1 ? 's' : ''} · show`)}
+              </button>
             )}
           </>
         )}

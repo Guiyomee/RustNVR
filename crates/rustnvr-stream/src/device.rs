@@ -173,7 +173,7 @@ impl Supervisor {
         session: u64,
         cancel: &CancellationToken,
     ) -> Option<String> {
-        let mut cmd = Command::new(&self.config.ffmpeg);
+        let mut cmd = Command::from(rustnvr_core::child::command(&self.config.ffmpeg));
         cmd.args(&command.args)
             .envs(command.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
@@ -184,6 +184,7 @@ impl Supervisor {
             Ok(c) => c,
             Err(e) => return Some(format!("FFmpeg ne démarre pas : {e}")),
         };
+        let _usage = rustnvr_core::usage::process(&self.config.camera, child.id());
         let Some(mut stdout) = child.stdout.take() else {
             return Some("FFmpeg sans sortie".into());
         };

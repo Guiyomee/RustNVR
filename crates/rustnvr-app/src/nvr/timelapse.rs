@@ -295,11 +295,11 @@ async fn convert(
     use tokio::io::AsyncReadExt as _;
     // Below the recording: `nice` when the system has it.
     let mut cmd = if Path::new("/usr/bin/nice").exists() {
-        let mut c = Command::new("/usr/bin/nice");
+        let mut c = Command::from(rustnvr_core::child::command("/usr/bin/nice"));
         c.args(["-n", "19"]).arg(ffmpeg);
         c
     } else {
-        Command::new(ffmpeg)
+        Command::from(rustnvr_core::child::command(ffmpeg))
     };
     cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"])
         .args(["-f", "concat", "-safe", "0", "-skip_frame", "nokey", "-i"])

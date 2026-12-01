@@ -423,6 +423,7 @@ pub fn spawn_mqtt(
         ptz_announced: HashSet::new(),
         ptz_moves_announced: HashSet::new(),
         persons: HashSet::new(),
+        person_counts: HashMap::new(),
         dropped: 0,
     };
     MqttHandle {
@@ -653,6 +654,9 @@ struct Client {
     announced: HashSet<CameraId>,
     /// Cameras whose « person » sensor is ON.
     persons: HashSet<CameraId>,
+    /// Persons on the last picture analysed of the ongoing event, per camera
+    /// (absent: 0), as published on `person_count`.
+    person_counts: HashMap<CameraId, usize>,
     /// Topic levels of the presence lines announced, per camera.
     presence_labels: HashMap<CameraId, Vec<String>>,
     /// Cameras whose PTZ preset selector is announced.
@@ -716,6 +720,9 @@ impl Client {
             let on = self.persons.contains(&c.id);
             let topic = self.topics.camera(&c.id, "person");
             self.publish(topic, true, on_off(on));
+            let count = self.person_counts.get(&c.id).copied().unwrap_or(0);
+            let topic = self.topics.camera(&c.id, "person_count");
+            self.publish(topic, true, count.to_string());
         }
         self.publish_presence(c);
         self.publish_ptz(c);
@@ -839,6 +846,7 @@ impl Client {
             "notifications",
             "night",
             "person",
+            "person_count",
         ] {
             let topic = self.topics.camera(id, what);
             self.publish(topic, true, Vec::new());
@@ -850,6 +858,21 @@ impl Client {
     /// ongoing; a person recognized after the end of its event gives a
     /// short ON then OFF (enough to trigger automations).
     fn update_person(&mut self, e: &DetectionEvent) {
+        // How many: on the last picture analysed, 0 once the event ended.
+        let count = if e.end_ms.is_none() {
+            e.objects.iter().filter(|o| o.label == "person").count()
+        } else {
+            0
+        };
+        if self.person_counts.get(&e.camera).copied().unwrap_or(0) != count {
+            if count == 0 {
+                self.person_counts.remove(&e.camera);
+            } else {
+                self.person_counts.insert(e.camera.clone(), count);
+            }
+            let topic = self.topics.camera(&e.camera, "person_count");
+            self.publish(topic, true, count.to_string());
+        }
         let person = e.objects.iter().any(|o| o.label == "person");
         let on = self.persons.contains(&e.camera);
         let topic = self.topics.camera(&e.camera, "person");

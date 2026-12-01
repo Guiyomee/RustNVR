@@ -7,7 +7,8 @@ use crate::{ai_store, mqtt_store};
 use bytes::Bytes;
 use rustnvr_api::{
     AiModelView, AiProbeInput, AiProbeResult, AiTestObject, AiTestResult, AiView, ControlError,
-    LiveSettings, MqttInput, MqttView, NvrControl as _, SettingsInput, SettingsView,
+    IntelChipView, LiveSettings, MqttInput, MqttView, NvidiaCardView, NvrControl as _,
+    SettingsInput, SettingsView,
 };
 use rustnvr_core::config::{
     AiConfig, Config, HwAccelMode, MANAGED_SETTINGS_FILE, ManagedSettings, MotionConfig,
@@ -49,7 +50,7 @@ pub(super) struct MqttRuntime {
 
 /// Whether `ffmpeg -version` runs.
 pub(super) async fn ffmpeg_works(ffmpeg: &str) -> bool {
-    let run = tokio::process::Command::new(ffmpeg)
+    let run = tokio::process::Command::from(rustnvr_core::child::command(ffmpeg))
         .arg("-version")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -100,6 +101,9 @@ pub(super) async fn run_events(
     let mut ongoing: HashMap<CameraId, DetectionEvent> = HashMap::new();
     // Motion started outside the schedule of its camera: ignored to its end.
     let mut off_schedule: std::collections::HashSet<CameraId> = Default::default();
+    // Events of cameras with `objects_required`, not announced until the
+    // recognition finds an object in them (removed if it never does).
+    let mut silent: std::collections::HashSet<i64> = Default::default();
     // Manual events: their timers end them here.
     let (end_tx, mut ends) = mpsc::channel::<(CameraId, i64)>(16);
     let mut open_manual: HashMap<i64, CameraId> = HashMap::new();
@@ -136,7 +140,11 @@ pub(super) async fn run_events(
                         match db.start_event(&camera, EventKind::Motion, start_ms, score, &zones).await {
                             Ok(e) => {
                                 info!(%camera, id = e.id, zones = ?e.zones, "motion started");
-                                announce(&e);
+                                if objects_required(&shared, &camera).await {
+                                    silent.insert(e.id);
+                                } else {
+                                    announce(&e);
+                                }
                                 tokio::spawn(take_thumbnail(shared.clone(), db.clone(), e.clone(), thumb_tx.clone()));
                                 ongoing.insert(camera, e);
                             }
@@ -149,7 +157,9 @@ pub(super) async fn run_events(
                             if let Err(err) = db.update_event(e).await {
                                 warn!(%camera, error = %err, "cannot update motion event");
                             }
-                            announce(e);
+                            if !silent.contains(&e.id) {
+                                announce(e);
+                            }
                         }
                     }
                     MotionUpdate::Ended { camera, end_ms, score, zones } => {
@@ -167,6 +177,14 @@ pub(super) async fn run_events(
                             e.zones = zones;
                             if let Err(err) = db.update_event(&e).await {
                                 warn!(%camera, error = %err, "cannot update motion event");
+                            }
+                            if silent.remove(&e.id) {
+                                // Nothing recognized in it: not an event.
+                                match db.delete_event(e.id).await {
+                                    Ok(_) => info!(%camera, id = e.id, "motion without any object recognized: no event"),
+                                    Err(err) => warn!(%camera, id = e.id, error = %err, "cannot remove motion without objects"),
+                                }
+                                continue;
                             }
                             info!(%camera, id = e.id, duration_s = (end_ms - e.start_ms) / 1000, score = format!("{:.3}", e.score), "motion ended");
                             announce(&e);
@@ -237,7 +255,14 @@ pub(super) async fn run_events(
                     None => db.event(id).await.ok().flatten(),
                 };
                 if let Some(e) = current {
-                    announce(&e);
+                    // An event held back shows up with its first object.
+                    if silent.contains(&e.id) && !e.objects.is_empty() {
+                        silent.remove(&e.id);
+                        info!(%camera, id = e.id, "object recognized: the event is announced");
+                    }
+                    if !silent.contains(&e.id) {
+                        announce(&e);
+                    }
                 }
             }
         }
@@ -247,6 +272,13 @@ pub(super) async fn run_events(
     for id in open_manual.into_keys() {
         end_manual(&db, id, now, &announce).await;
     }
+}
+
+/// Whether motion on `camera` makes an event only once the recognition
+/// finds an object in it: its `objects_required`, with the recognition
+/// running (without it, every motion is an event as usual).
+async fn objects_required(shared: &Shared, camera: &CameraId) -> bool {
+    shared.ai().is_some() && camera_settings(shared, camera).await.objects_required
 }
 
 /// Ends manual event `id` at `end_ms` (read back: its thumbnail and objects
@@ -471,10 +503,11 @@ async fn crossing(
             return;
         };
         let started = std::time::Instant::now();
-        match ai
+        let analysed = ai
             .analyze(&jpeg, night_vision(&shared, &camera).await)
-            .await
-        {
+            .await;
+        rustnvr_core::usage::ai_analysis(&camera, started.elapsed());
+        match analysed {
             Ok(objects) => {
                 let seen: Vec<DetectedObject> = objects
                     .iter()
@@ -800,7 +833,9 @@ async fn recognize(
         picture += 1;
         let night = night_vision(shared, &event.camera).await;
         let started = std::time::Instant::now();
-        let found = match ai.analyze(&jpeg, night).await {
+        let analysed = ai.analyze(&jpeg, night).await;
+        rustnvr_core::usage::ai_analysis(&event.camera, started.elapsed());
+        let found = match analysed {
             Ok(found) => found,
             Err(e) => {
                 // Do not insist with a provider that does not answer.
@@ -974,6 +1009,7 @@ pub(super) async fn set_motion(
         same.mute_notifications = settings.mute_notifications;
         same.timelapse = settings.timelapse;
         same.camera_photo = settings.camera_photo;
+        same.objects_required = settings.objects_required;
         same != settings
     });
     state.motion.insert(id.clone(), settings);
@@ -1750,11 +1786,245 @@ pub(super) fn place(
         .collect()
 }
 
+/// Whether the settings let the Intel graphics chip compute (`auto`).
+#[cfg_attr(not(feature = "onnx"), allow(dead_code))]
+fn wants_chip(settings: &AiConfig) -> bool {
+    matches!(
+        settings.provider,
+        Some(rustnvr_core::config::AiProviderConfig::Onnx {
+            device: rustnvr_core::config::OnnxDevice::Auto,
+            ..
+        })
+    )
+}
+
+/// Where the OpenCL driver of the Intel chip comes from.
+#[cfg(feature = "onnx")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IntelDriver {
+    /// Installed on the machine (`/etc/OpenCL/vendors/intel*.icd`).
+    System,
+    /// Downloaded by RustNVR; `true` when this process runs with it.
+    Downloaded(bool),
+    /// None; the branch to download for the chip, when one is known.
+    Missing(Option<rustnvr_ai::intel_driver::Branch>),
+}
+
+/// The driver the Intel chip would compute with.
+#[cfg(feature = "onnx")]
+fn intel_driver(data_dir: &std::path::Path) -> IntelDriver {
+    use rustnvr_ai::intel_driver as d;
+    if d::system_driver() {
+        return IntelDriver::System;
+    }
+    let needed = d::chip().and_then(|c| c.branch());
+    match d::installed(data_dir) {
+        // A driver of the other branch (the disk moved to another machine)
+        // does not count.
+        Some(i) if needed.is_none_or(|n| n == i.branch) => {
+            IntelDriver::Downloaded(std::env::var_os(d::RESTARTED_ENV).is_some())
+        }
+        _ => IntelDriver::Missing(needed),
+    }
+}
+
+/// The branch of a downloaded driver older than the one this RustNVR
+/// downloads (an update to offer), when it is the one in use.
+#[cfg(feature = "onnx")]
+fn intel_driver_update(data_dir: &std::path::Path) -> Option<rustnvr_ai::intel_driver::Branch> {
+    use rustnvr_ai::intel_driver as d;
+    if d::system_driver() {
+        return None;
+    }
+    let needed = d::chip().and_then(|c| c.branch());
+    d::installed(data_dir)
+        .filter(|i| !i.current && needed.is_none_or(|n| n == i.branch))
+        .map(|i| i.branch)
+}
+
+/// Restarts RustNVR once with the Intel driver it downloaded, when the
+/// settings ask for the chip: a program finds libraries only through the
+/// environment it starts with. Called at launch, before anything else
+/// starts; returns only when there is nothing to do or the restart failed.
+#[cfg(all(feature = "onnx", unix))]
+pub fn restart_with_intel_driver(config: &rustnvr_core::config::Config) {
+    use std::os::unix::process::CommandExt as _;
+    let data_dir = config.storage.data_dir();
+    if !wants_chip(&config.ai)
+        || cuda_ready(&data_dir).is_some()
+        || rustnvr_ai::openvino::installed(&data_dir).is_none()
+        || intel_driver(&data_dir) != IntelDriver::Downloaded(false)
+    {
+        return;
+    }
+    let env = match rustnvr_ai::intel_driver::environment(&data_dir) {
+        Ok(Some(env)) => env,
+        Ok(None) => return,
+        Err(e) => {
+            warn!(error = %e, "cannot prepare the Intel driver: recognition runs on the processor");
+            return;
+        }
+    };
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(e) => {
+            warn!(error = %e, "cannot restart with the Intel driver: recognition runs on the processor");
+            return;
+        }
+    };
+    info!(
+        driver = %rustnvr_ai::intel_driver::dir(&data_dir).display(),
+        "restarting with the Intel OpenCL driver downloaded for the graphics chip"
+    );
+    let e = std::process::Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .envs(env)
+        .exec();
+    warn!(error = %e, "cannot restart with the Intel driver: recognition runs on the processor");
+}
+
+/// Without the built-in recognition: nothing to restart for.
+#[cfg(not(all(feature = "onnx", unix)))]
+pub fn restart_with_intel_driver(_config: &rustnvr_core::config::Config) {}
+
+/// Asks the built-in recognition for the Intel graphics chip when the
+/// settings want it and OpenVINO and a driver are ready, else for the
+/// processor. `false`: the chip waits for a restart of RustNVR (another
+/// library is loaded, the driver was just downloaded) or cannot be used.
+#[cfg(feature = "onnx")]
+pub(super) fn choose_device(settings: &AiConfig, data_dir: &std::path::Path) -> bool {
+    if !wants_chip(settings) {
+        rustnvr_ai::set_accelerator(None);
+        return true;
+    }
+    // An NVIDIA card first (as Frigate), once its package is downloaded.
+    if let Some(library) = cuda_ready(data_dir) {
+        let taken = rustnvr_ai::set_accelerator(Some(rustnvr_ai::Accelerator {
+            library,
+            provider: rustnvr_ai::Provider::Cuda,
+        }));
+        if !taken {
+            warn!("the NVIDIA card is taken into account at the next start of RustNVR");
+        }
+        return taken;
+    }
+    let processor = |why: &str| {
+        info!("object recognition on the processor: {why}");
+        rustnvr_ai::set_accelerator(None);
+        false
+    };
+    let Some(library) = rustnvr_ai::openvino::installed(data_dir) else {
+        // `auto` without OpenVINO: the processor, as asked.
+        rustnvr_ai::set_accelerator(None);
+        return true;
+    };
+    // Asking OpenVINO without a chip or a driver would only log its error
+    // at every model.
+    if !rustnvr_ai::intel_driver::chip().is_some_and(|c| c.usable) {
+        return processor("no Intel graphics chip is visible to RustNVR (/dev/dri)");
+    }
+    match intel_driver(data_dir) {
+        IntelDriver::System | IntelDriver::Downloaded(true) => {}
+        IntelDriver::Downloaded(false) => {
+            return processor("the Intel chip's driver is used from the next start of RustNVR");
+        }
+        IntelDriver::Missing(_) => {
+            return processor("the OpenCL driver of the Intel chip is missing");
+        }
+    }
+    let taken = rustnvr_ai::set_accelerator(Some(rustnvr_ai::Accelerator {
+        library,
+        provider: rustnvr_ai::Provider::OpenVino {
+            device: "GPU".to_owned(),
+            cache_dir: rustnvr_ai::openvino::dir(data_dir).join("cache"),
+        },
+    }));
+    if !taken {
+        warn!("the Intel graphics chip is taken into account at the next start of RustNVR");
+    }
+    taken
+}
+
+#[cfg(not(feature = "onnx"))]
+pub(super) fn choose_device(_settings: &AiConfig, _data_dir: &std::path::Path) -> bool {
+    true
+}
+
+/// The CUDA build of ONNX Runtime, when it is downloaded and an NVIDIA card
+/// with its driver is visible (a package left from another machine, or a
+/// card not passed to the container, is not used). Logged once when the
+/// package is there but the card is not.
+#[cfg(all(feature = "onnx", target_arch = "x86_64"))]
+fn cuda_ready(data_dir: &std::path::Path) -> Option<PathBuf> {
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let library = rustnvr_ai::cuda::installed(data_dir)?;
+    match rustnvr_ai::cuda::card() {
+        Some(card) if card.usable && card.driver => Some(library),
+        card => {
+            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                let why = match card {
+                    None => "no NVIDIA card is visible to RustNVR (/dev/nvidia*)",
+                    Some(c) if !c.usable => "the NVIDIA card's devices are not passed to RustNVR",
+                    Some(_) => "the NVIDIA driver (libcuda.so.1) is not found",
+                };
+                info!("CUDA is downloaded but not used: {why}");
+            }
+            None
+        }
+    }
+}
+
+#[cfg(not(all(feature = "onnx", target_arch = "x86_64")))]
+fn cuda_ready(_data_dir: &std::path::Path) -> Option<PathBuf> {
+    None
+}
+
+/// The ONNX Runtime library loaded, once a model was.
+#[cfg(feature = "onnx")]
+fn loaded_ai_library() -> Option<PathBuf> {
+    rustnvr_ai::loaded_library()
+}
+
+#[cfg(not(feature = "onnx"))]
+fn loaded_ai_library() -> Option<PathBuf> {
+    None
+}
+
+/// The CUDA package as the interface shows it, the NVIDIA card seen, and
+/// whether an older package is installed.
+#[cfg(all(feature = "onnx", target_arch = "x86_64"))]
+fn cuda_view(shared: &Shared) -> (Option<AiModelView>, Option<NvidiaCardView>, bool) {
+    use rustnvr_ai::cuda as c;
+    let installed = c::installed(&shared.data_dir).is_some();
+    let current = c::current(&shared.data_dir);
+    let view = AiModelView {
+        id: c::PACKAGES[0].id.to_owned(),
+        name: c::NAME.to_owned(),
+        bytes: if installed && current { 0 } else { c::BYTES },
+        license: c::LICENSE.to_owned(),
+        hint: c::HINT.to_owned(),
+        downloaded: installed && current,
+        path: c::dir(&shared.data_dir).display().to_string(),
+    };
+    let card = c::card().map(|card| NvidiaCardView {
+        usable: card.usable,
+        driver: card.driver,
+    });
+    (Some(view), card, installed && !current)
+}
+
+#[cfg(not(all(feature = "onnx", target_arch = "x86_64")))]
+fn cuda_view(_shared: &Shared) -> (Option<AiModelView>, Option<NvidiaCardView>, bool) {
+    (None, None, false)
+}
+
 /// Starts object recognition from `[ai]`; returns it, or why it is not running.
 pub(super) fn start_ai(
     settings: &AiConfig,
     detection_ready: bool,
+    data_dir: &std::path::Path,
 ) -> (Option<rustnvr_ai::Analyzer>, Option<String>) {
+    choose_device(settings, data_dir);
     match rustnvr_ai::Analyzer::from_config(settings, |n| std::env::var(n).ok()) {
         Ok(Some(a)) if detection_ready => {
             info!(
@@ -1784,10 +2054,27 @@ pub(super) fn ai_view(shared: &Arc<Shared>) -> AiView {
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let health = shared.ai().map(|a| a.health()).unwrap_or_default();
+    let (openvino, intel_chip, intel_restart, openvino_update) = openvino_view(shared, &settings);
+    let (cuda, nvidia_card, cuda_update) = cuda_view(shared);
+    // The NVIDIA card goes first: waiting for it, or for the Intel chip
+    // when there is no card to use.
+    let device_restart_needed = match cuda_ready(&shared.data_dir) {
+        Some(library) => {
+            wants_chip(&settings) && loaded_ai_library().is_some_and(|loaded| loaded != library)
+        }
+        None => intel_restart,
+    };
     AiView {
         settings,
         active: shared.ai().map(|a| a.provider().to_owned()),
         device: shared.ai().and_then(|a| a.device()),
+        openvino,
+        intel_chip,
+        device_restart_needed,
+        openvino_update,
+        cuda,
+        nvidia_card,
+        cuda_update,
         error,
         failures: health.failures,
         failure: health.error,
@@ -1802,7 +2089,108 @@ pub(super) fn ai_view(shared: &Arc<Shared>) -> AiView {
             .iter()
             .map(|m| model_view(shared, m, None))
             .collect(),
+        edgetpu_available: cfg!(feature = "edgetpu"),
+        edgetpu_models: rustnvr_ai::models::EDGETPU_MODELS
+            .iter()
+            .map(|m| model_view(shared, m, None))
+            .collect(),
+        edgetpu_runtime: edgetpu_runtime().ok(),
+        edgetpu_runtime_error: edgetpu_runtime().err(),
+        corals: super::coral::scan(std::path::Path::new("/sys"), std::path::Path::new("/dev")),
     }
+}
+
+/// The OpenVINO package as the interface shows it (with the Intel driver
+/// still to download, if any), the Intel chip seen, and whether the chip
+/// asked for waits for a restart. Only on x86-64 with the built-in
+/// recognition (Intel publishes no other build).
+#[cfg(all(feature = "onnx", target_arch = "x86_64"))]
+fn openvino_view(
+    shared: &Shared,
+    settings: &AiConfig,
+) -> (Option<AiModelView>, Option<IntelChipView>, bool, bool) {
+    use rustnvr_ai::intel_driver as d;
+    let installed = rustnvr_ai::openvino::installed(&shared.data_dir);
+    let driver = intel_driver(&shared.data_dir);
+    let m = &rustnvr_ai::openvino::RUNTIME;
+    let current = rustnvr_ai::openvino::current(&shared.data_dir);
+    let driver_update = intel_driver_update(&shared.data_dir);
+    let driver_bytes = match (driver, driver_update) {
+        (IntelDriver::Missing(Some(branch)), _) | (_, Some(branch)) => branch.bytes(),
+        _ => 0,
+    };
+    // Downloaded by an older RustNVR: it works, a newer one is offered.
+    let update = installed.is_some() && (!current || driver_update.is_some());
+    let mut hint = m.hint.to_owned();
+    let mut license = m.license.to_owned();
+    if driver_bytes > 0 {
+        hint.push_str(" Le pilote de calcul d'Intel, absent de cette machine, est téléchargé avec (paquets officiels d'Intel sur GitHub, rangés dans le dossier de données).");
+        license.push_str(", ");
+        license.push_str(d::LICENSE);
+    }
+    let view = AiModelView {
+        id: m.id.to_owned(),
+        name: m.name.to_owned(),
+        bytes: if installed.is_some() && current {
+            0
+        } else {
+            m.bytes
+        } + driver_bytes,
+        license,
+        hint,
+        downloaded: installed.is_some() && current && driver_bytes == 0,
+        path: rustnvr_ai::openvino::dir(&shared.data_dir)
+            .display()
+            .to_string(),
+    };
+    let chip = d::chip().map(|c| IntelChipView {
+        pci_id: format!("8086:{:04x}", c.device_id),
+        branch: c.branch().map(|b| b.as_str().to_owned()),
+        usable: c.usable,
+        driver: match driver {
+            IntelDriver::System => "system",
+            IntelDriver::Downloaded(_) => "downloaded",
+            IntelDriver::Missing(_) => "missing",
+        }
+        .to_owned(),
+        opencl_loader: d::opencl_loader(),
+    });
+    // The chip is in use once its library is the one loaded and the
+    // process runs with its driver; before any model is loaded, only the
+    // driver waits.
+    let restart = wants_chip(settings)
+        && installed.is_some()
+        && (driver == IntelDriver::Downloaded(false)
+            || rustnvr_ai::loaded_library().is_some_and(|loaded| Some(loaded) != installed));
+    (Some(view), chip, restart, update)
+}
+
+#[cfg(not(all(feature = "onnx", target_arch = "x86_64")))]
+fn openvino_view(
+    _shared: &Shared,
+    _settings: &AiConfig,
+) -> (Option<AiModelView>, Option<IntelChipView>, bool, bool) {
+    (None, None, false, false)
+}
+
+/// TensorFlow Lite and libedgetpu as loaded, or why they are not.
+#[cfg(feature = "edgetpu")]
+fn edgetpu_runtime() -> Result<String, String> {
+    rustnvr_ai::edgetpu::runtime()
+}
+
+#[cfg(not(feature = "edgetpu"))]
+fn edgetpu_runtime() -> Result<String, String> {
+    Err("RustNVR compilé sans la fonction « edgetpu »".to_owned())
+}
+
+/// Whether `settings` use a device only one user may open (a Coral): the
+/// analyzer in place must release it before the new one opens it.
+fn exclusive(settings: &AiConfig) -> bool {
+    matches!(
+        settings.provider,
+        Some(rustnvr_core::config::AiProviderConfig::Edgetpu { .. })
+    )
 }
 
 /// Directory of the downloaded models.
@@ -1836,6 +2224,79 @@ pub(super) async fn ai_download_model(
     id: &str,
 ) -> Result<AiModelView, ControlError> {
     static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    #[cfg(all(feature = "onnx", target_arch = "x86_64"))]
+    if id == rustnvr_ai::openvino::RUNTIME.id {
+        let _guard = ONE_AT_A_TIME.lock().await;
+        let started = std::time::Instant::now();
+        let data_dir = &shared.data_dir;
+        let mut done = Ok(());
+        if rustnvr_ai::openvino::installed(data_dir).is_none()
+            || !rustnvr_ai::openvino::current(data_dir)
+        {
+            done = rustnvr_ai::openvino::install(data_dir).await.map(|library| {
+                info!(library = %library.display(), ms = started.elapsed().as_millis() as u64, "OpenVINO ready");
+            });
+        }
+        let driver = match (intel_driver(data_dir), intel_driver_update(data_dir)) {
+            (IntelDriver::Missing(Some(branch)), _) | (_, Some(branch)) => Some(branch),
+            _ => None,
+        };
+        if done.is_ok()
+            && let Some(branch) = driver
+        {
+            done = rustnvr_ai::intel_driver::install(data_dir, branch)
+                .await
+                .map(|()| {
+                    info!(
+                        branch = branch.as_str(),
+                        ms = started.elapsed().as_millis() as u64,
+                        "Intel OpenCL driver ready, used from the next start"
+                    );
+                });
+        }
+        if let Err(e) = done {
+            warn!(error = %e, "download of OpenVINO or of the Intel driver failed");
+            return Err(ControlError::Internal(e));
+        }
+        let settings = shared
+            .ai_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+            .clone();
+        // Taken at once when no model is loaded yet.
+        choose_device(&settings, data_dir);
+        return openvino_view(shared, &settings)
+            .0
+            .ok_or_else(|| ControlError::Internal("OpenVINO".into()));
+    }
+    #[cfg(all(feature = "onnx", target_arch = "x86_64"))]
+    if id == rustnvr_ai::cuda::PACKAGES[0].id {
+        let _guard = ONE_AT_A_TIME.lock().await;
+        let started = std::time::Instant::now();
+        let data_dir = &shared.data_dir;
+        if rustnvr_ai::cuda::installed(data_dir).is_none() || !rustnvr_ai::cuda::current(data_dir) {
+            match rustnvr_ai::cuda::install(data_dir).await {
+                Ok(library) => {
+                    info!(library = %library.display(), ms = started.elapsed().as_millis() as u64, "CUDA ready");
+                }
+                Err(e) => {
+                    warn!(error = %e, "download of CUDA failed");
+                    return Err(ControlError::Internal(e));
+                }
+            }
+        }
+        let settings = shared
+            .ai_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+            .clone();
+        choose_device(&settings, data_dir);
+        return cuda_view(shared)
+            .0
+            .ok_or_else(|| ControlError::Internal("CUDA".into()));
+    }
     let model = rustnvr_ai::models::find(id)
         .ok_or_else(|| ControlError::NotFound(format!("aucun modèle {id:?}")))?;
     let _guard = ONE_AT_A_TIME.lock().await;
@@ -1865,19 +2326,60 @@ pub(super) async fn set_ai(shared: &Arc<Shared>, settings: AiConfig) -> Result<(
         ControlError::Internal("no configuration file to store settings next to".into())
     })?;
     let ready = shared.database.is_some() && shared.ffmpeg_ok;
-    // Loading a model takes a moment: off the async runtime.
-    let candidate = settings.clone();
-    let (analyzer, error) = tokio::task::spawn_blocking(move || start_ai(&candidate, ready))
-        .await
-        .map_err(|e| ControlError::Internal(e.to_string()))?;
-    if settings.provider.is_some()
-        && let Some(e) = &error
-    {
-        return Err(ControlError::Invalid(e.clone()));
+    // A Coral can be opened by one user only: the analyzer in place lets
+    // the pictures it has finish and releases it first.
+    let previous = shared
+        .ai_settings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .0
+        .clone();
+    let released = exclusive(&settings) && exclusive(&previous);
+    if released {
+        let old = shared.ai.write().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(old) = old {
+            old.close().await;
+        }
     }
-    ai_store::save(&path, &settings)
-        .map_err(|e| ControlError::Internal(format!("cannot write {}: {e}", path.display())))?;
-    *shared.ai.write().unwrap_or_else(|e| e.into_inner()) = analyzer;
+    // Loading a model takes a moment: off the async runtime.
+    let data_dir = shared.data_dir.clone();
+    let start = |candidate: AiConfig| {
+        let data_dir = data_dir.clone();
+        async move {
+            tokio::task::spawn_blocking(move || start_ai(&candidate, ready, &data_dir))
+                .await
+                .map_err(|e| ControlError::Internal(e.to_string()))
+        }
+    };
+    let (analyzer, error) = start(settings.clone()).await?;
+    let failed = match (&error, settings.provider.is_some()) {
+        (Some(e), true) => Some(ControlError::Invalid(e.clone())),
+        _ => ai_store::save(&path, &settings)
+            .err()
+            .map(|e| ControlError::Internal(format!("cannot write {}: {e}", path.display()))),
+    };
+    if let Some(failed) = failed {
+        if let Some(new) = analyzer {
+            new.close().await;
+        }
+        if released {
+            // Back to the analyzer in place before.
+            let (back, _) = start(previous).await?;
+            *shared.ai.write().unwrap_or_else(|e| e.into_inner()) = back;
+        }
+        return Err(failed);
+    }
+    let replaced = std::mem::replace(
+        &mut *shared.ai.write().unwrap_or_else(|e| e.into_inner()),
+        analyzer,
+    );
+    // A Coral replaced by another provider is released once its pictures
+    // are done; other analyzers stop with the last event using them.
+    if let Some(old) = replaced
+        && exclusive(&previous)
+    {
+        tokio::spawn(async move { old.close().await });
+    }
     *shared.ai_settings.lock().unwrap_or_else(|e| e.into_inner()) = (settings, error);
     if let Some(api) = shared.api.get() {
         api.set_ai_provider(shared.ai().map(|a| a.provider().to_owned()));

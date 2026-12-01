@@ -105,6 +105,76 @@ fn segment_from_row(r: &SqliteRow) -> Result<SegmentRecord, DbError> {
     })
 }
 
+/// A mean and a peak over a minute (or over several, once grouped).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MeanPeak {
+    /// Mean of the samples.
+    pub mean: f64,
+    /// Highest sample.
+    pub peak: f64,
+}
+
+/// Resource use over one minute, for the statistics page.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UsageMinute {
+    /// Start of the minute (ms since the Unix epoch).
+    pub minute_ms: i64,
+    /// `""`: the whole server; otherwise a camera id.
+    pub scope: String,
+    /// Processor, in percent of one core (RustNVR and its FFmpeg for the
+    /// server; the processes and threads of the camera otherwise).
+    pub cpu: Option<MeanPeak>,
+    /// Memory in bytes (same scopes).
+    pub mem: Option<MeanPeak>,
+    /// Bit rate received from the camera(s), kbit/s.
+    pub kbps: Option<MeanPeak>,
+    /// Busy share of the graphics chip, percent (server only).
+    pub gpu: Option<MeanPeak>,
+    /// Processor of the whole machine, percent of all cores (server only).
+    pub host_cpu: Option<MeanPeak>,
+    /// Memory in use on the machine, bytes (server only).
+    pub host_mem: Option<MeanPeak>,
+    /// Analyses of the object recognition during the minute.
+    pub ai_count: u32,
+    /// Their total time, milliseconds.
+    pub ai_ms: f64,
+}
+
+impl UsageMinute {
+    /// The measures in the order of the columns of `usage_minutes`.
+    fn measures(&self) -> [Option<MeanPeak>; 6] {
+        [
+            self.cpu,
+            self.mem,
+            self.kbps,
+            self.gpu,
+            self.host_cpu,
+            self.host_mem,
+        ]
+    }
+}
+
+fn usage_from_row(r: &SqliteRow) -> Result<UsageMinute, DbError> {
+    let pair = |name: &str| -> Result<Option<MeanPeak>, DbError> {
+        let mean: Option<f64> = r.try_get(format!("{name}_mean").as_str())?;
+        let peak: Option<f64> = r.try_get(format!("{name}_peak").as_str())?;
+        Ok(mean.zip(peak).map(|(mean, peak)| MeanPeak { mean, peak }))
+    };
+    let count: i64 = r.try_get("ai_count")?;
+    Ok(UsageMinute {
+        minute_ms: r.try_get("minute_ms")?,
+        scope: r.try_get("scope")?,
+        cpu: pair("cpu")?,
+        mem: pair("mem")?,
+        kbps: pair("kbps")?,
+        gpu: pair("gpu")?,
+        host_cpu: pair("host_cpu")?,
+        host_mem: pair("host_mem")?,
+        ai_count: u32::try_from(count).unwrap_or(0),
+        ai_ms: r.try_get("ai_ms")?,
+    })
+}
+
 /// A bookmark on the timeline: a moment of a camera with a note.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bookmark {
@@ -1212,6 +1282,32 @@ impl Database {
         Ok(())
     }
 
+    /// Cameras left out of the overview.
+    pub async fn overview_hidden(&self) -> Result<Vec<String>, DbError> {
+        sqlx::query("SELECT camera FROM overview_hidden ORDER BY camera")
+            .fetch_all(&self.pool)
+            .await?
+            .iter()
+            .map(|r| r.try_get("camera").map_err(DbError::from))
+            .collect()
+    }
+
+    /// Replaces the cameras left out of the overview.
+    pub async fn set_overview_hidden(&self, cameras: &[String]) -> Result<(), DbError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM overview_hidden")
+            .execute(&mut *tx)
+            .await?;
+        for camera in cameras {
+            sqlx::query("INSERT OR IGNORE INTO overview_hidden (camera) VALUES (?)")
+                .bind(camera)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Settings of the video wall (JSON, as the API writes them), if chosen.
     pub async fn wall_settings(&self) -> Result<Option<String>, DbError> {
         Ok(
@@ -1417,6 +1513,45 @@ impl Database {
         Ok(removed)
     }
 
+    /// Stores the resource use of one minute (a row per scope; a minute
+    /// stored again replaces the earlier one).
+    pub async fn insert_usage(&self, rows: &[UsageMinute]) -> Result<(), DbError> {
+        const SQL: &str = "INSERT OR REPLACE INTO usage_minutes (minute_ms, scope,              cpu_mean, cpu_peak, mem_mean, mem_peak, kbps_mean, kbps_peak, gpu_mean, gpu_peak,              host_cpu_mean, host_cpu_peak, host_mem_mean, host_mem_peak, ai_count, ai_ms)              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        let mut tx = self.pool.begin().await?;
+        for row in rows {
+            let mut q = sqlx::query(SQL).bind(row.minute_ms).bind(&row.scope);
+            for m in row.measures() {
+                q = q.bind(m.map(|m| m.mean)).bind(m.map(|m| m.peak));
+            }
+            q.bind(i64::from(row.ai_count))
+                .bind(row.ai_ms)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// The minutes of resource use from `from_ms` on, oldest first.
+    pub async fn usage_since(&self, from_ms: i64) -> Result<Vec<UsageMinute>, DbError> {
+        let rows = sqlx::query(
+            "SELECT * FROM usage_minutes WHERE minute_ms >= ? ORDER BY minute_ms, scope",
+        )
+        .bind(from_ms)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(usage_from_row).collect()
+    }
+
+    /// Forgets the resource use of the minutes before `before_ms`.
+    pub async fn delete_usage_before(&self, before_ms: i64) -> Result<u64, DbError> {
+        Ok(sqlx::query("DELETE FROM usage_minutes WHERE minute_ms < ?")
+            .bind(before_ms)
+            .execute(&self.pool)
+            .await?
+            .rows_affected())
+    }
+
     /// Closes the connections (pending writes are flushed).
     pub async fn close(&self) {
         self.pool.close().await;
@@ -1427,6 +1562,49 @@ impl Database {
 mod tests {
     use super::*;
     use rustnvr_core::MotionZone;
+
+    #[tokio::test]
+    async fn usage_minutes_round_trip() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let db = Database::open(dir.path()).await.expect("open");
+        let mp = |mean, peak| Some(MeanPeak { mean, peak });
+        let server = UsageMinute {
+            minute_ms: 60_000,
+            scope: String::new(),
+            cpu: mp(12.5, 40.0),
+            mem: mp(5e8, 6e8),
+            gpu: mp(3.0, 9.0),
+            host_cpu: mp(20.0, 55.0),
+            host_mem: mp(1e9, 1.2e9),
+            ..UsageMinute::default()
+        };
+        let garage = UsageMinute {
+            minute_ms: 60_000,
+            scope: "garage".into(),
+            cpu: mp(2.0, 4.5),
+            kbps: mp(2048.0, 3000.0),
+            ai_count: 3,
+            ai_ms: 540.0,
+            ..UsageMinute::default()
+        };
+        db.insert_usage(&[server.clone(), garage.clone()])
+            .await
+            .expect("insert");
+        // The same minute again replaces it.
+        let later = UsageMinute {
+            minute_ms: 120_000,
+            ..garage.clone()
+        };
+        db.insert_usage(std::slice::from_ref(&later))
+            .await
+            .expect("insert");
+        assert_eq!(
+            db.usage_since(0).await.expect("read"),
+            [server, garage, later.clone()]
+        );
+        assert_eq!(db.delete_usage_before(120_000).await.expect("purge"), 2);
+        assert_eq!(db.usage_since(0).await.expect("read"), [later]);
+    }
 
     fn cam(id: &str) -> CameraId {
         CameraId::new(id).expect("id")
@@ -1928,6 +2106,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn overview_hidden_round_trip() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let db = Database::open(dir.path()).await.expect("open");
+        assert!(db.overview_hidden().await.expect("empty").is_empty());
+        let hidden = vec!["trackmix-zoom".to_owned(), "cave".to_owned()];
+        db.set_overview_hidden(&hidden).await.expect("set");
+        assert_eq!(
+            db.overview_hidden().await.expect("read"),
+            ["cave", "trackmix-zoom"]
+        );
+        db.set_overview_hidden(&[]).await.expect("clear");
+        assert!(db.overview_hidden().await.expect("read").is_empty());
+    }
+
+    #[tokio::test]
     async fn camera_order_round_trip() {
         let dir = tempfile::tempdir().expect("tmp");
         let db = Database::open(dir.path()).await.expect("open");
@@ -2131,6 +2324,8 @@ mod tests {
             camera_photo: false,
             camera_photo_width: 1920,
             no_picture_check: false,
+            ignore_specks: false,
+            objects_required: false,
         };
         db.set_motion_settings(&cam("a"), &s).await.expect("set");
         db.set_motion_settings(&cam("a"), &s).await.expect("upsert");

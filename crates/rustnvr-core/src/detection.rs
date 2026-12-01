@@ -77,6 +77,18 @@ pub struct MotionSettings {
     /// example). Written only when set.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_picture_check: bool,
+    /// Motion counts only in patches of touching changed pixels large
+    /// enough (about 0.1 % of the picture): scattered specks (raindrops,
+    /// snowflakes, insects lit by the infrared, leaves) are left out.
+    /// Written only when set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ignore_specks: bool,
+    /// With the object recognition running, motion in which it recognizes
+    /// nothing makes no event: no notification, nothing in the events, and
+    /// the event is removed when it ends (recording still starts at once).
+    /// Written only when set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub objects_required: bool,
 }
 
 /// Widths offered for the camera photo (0: the camera's own size).
@@ -146,6 +158,8 @@ impl Default for MotionSettings {
             camera_photo: false,
             camera_photo_width: 1920,
             no_picture_check: false,
+            ignore_specks: false,
+            objects_required: false,
         }
     }
 }
@@ -425,6 +439,8 @@ mod tests {
             camera_photo: false,
             camera_photo_width: 1920,
             no_picture_check: false,
+            ignore_specks: false,
+            objects_required: false,
         };
         let object = |label: &str, bbox: [f32; 4]| DetectedObject {
             label: label.into(),
@@ -570,6 +586,8 @@ camera_photo = true",
             camera_photo: false,
             camera_photo_width: 1920,
             no_picture_check: false,
+            ignore_specks: false,
+            objects_required: false,
         };
         assert_eq!(bad.problems().len(), 5, "{:?}", bad.problems());
     }

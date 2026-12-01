@@ -8,6 +8,12 @@
 //! next): an event takes its place by its start, at the end, at the head or
 //! in the middle of a journey. When two journeys could take it (two people
 //! at once), it joins none: a wrong journey is worse than none.
+//!
+//! A camera in the middle may only see motion (the person from behind, far
+//! or at night): an event without objects bridges the last camera of a
+//! journey to the next one where the object is recognized again, when the
+//! arrows and their delays join all three, and when it is the only such
+//! event (`Linker::bridge`).
 
 use super::Shared;
 use rustnvr_core::CameraId;
@@ -26,6 +32,8 @@ const CLOSE_EVERY: Duration = Duration::from_secs(5);
 const LONGEST_STEP_MS: i64 = 3600 * 1000;
 /// Events placed are remembered up to this many.
 const REMEMBERED: usize = 2000;
+/// Events without objects kept as possible bridges, at most.
+const BRIDGES: usize = 200;
 
 /// A journey being followed (one event or more).
 #[derive(Debug)]
@@ -105,6 +113,9 @@ pub(super) enum Action {
 pub(super) struct Linker {
     open: Vec<Open>,
     placed: HashSet<i64>,
+    /// Recent events without objects on cameras of the arrows: they may
+    /// join two cameras where the object was recognized.
+    motion: Vec<JourneyStep>,
 }
 
 impl Linker {
@@ -123,9 +134,15 @@ impl Linker {
                 }
             }
         }
-        if e.objects.is_empty() || self.placed.contains(&e.id) {
+        if e.objects.is_empty() {
+            self.remember_motion(e, settings, now_ms);
             return Vec::new();
         }
+        if self.placed.contains(&e.id) {
+            return Vec::new();
+        }
+        // It got objects: no longer a bridge.
+        self.motion.retain(|m| m.event != e.id);
         if self.placed.len() > REMEMBERED {
             self.placed.clear();
         }
@@ -148,6 +165,11 @@ impl Linker {
             .filter(|(_, open)| open.labels.iter().any(|l| labels.contains(l)))
             .filter_map(|(i, open)| Some((i, open.place(&step, settings, now_ms)?)))
             .collect();
+        if candidates.is_empty()
+            && let Some(actions) = self.bridge(&step, &labels, settings, now_ms)
+        {
+            return actions;
+        }
         let [(i, at)] = candidates[..] else {
             if candidates.len() > 1 {
                 debug!(camera = %e.camera, id = e.id, journeys = candidates.len(), "event fits several journeys: joins none");
@@ -175,6 +197,88 @@ impl Linker {
             },
             Action::Announce(open.update(settings, false)),
         ]
+    }
+
+    /// Keeps (or updates) `e`, an event without objects, as a possible
+    /// bridge between two cameras.
+    fn remember_motion(&mut self, e: &DetectionEvent, settings: &JourneySettings, now_ms: i64) {
+        if !settings.involves(e.camera.as_str()) || self.placed.contains(&e.id) {
+            return;
+        }
+        let longest = settings.longest_from(e.camera.as_str());
+        self.motion.retain(|m| {
+            m.event != e.id && now_ms <= m.end_ms.unwrap_or(m.start_ms + LONGEST_STEP_MS) + longest
+        });
+        self.motion.push(JourneyStep {
+            event: e.id,
+            camera: e.camera.clone(),
+            start_ms: e.start_ms,
+            end_ms: e.end_ms,
+        });
+        if self.motion.len() > BRIDGES {
+            self.motion.remove(0);
+        }
+    }
+
+    /// `step` (an object no journey takes as it is) after the last camera of
+    /// a journey, through one event without objects that arrows join to
+    /// both; `None` unless there is exactly one such way.
+    fn bridge(
+        &mut self,
+        step: &JourneyStep,
+        labels: &[String],
+        settings: &JourneySettings,
+        now_ms: i64,
+    ) -> Option<Vec<Action>> {
+        let mut ways = Vec::new();
+        for (i, open) in self.open.iter().enumerate() {
+            if !open.labels.iter().any(|l| labels.contains(l)) {
+                continue;
+            }
+            let Some(last) = open.steps.last() else {
+                continue;
+            };
+            if last.start_ms > step.start_ms {
+                continue;
+            }
+            for (j, m) in self.motion.iter().enumerate() {
+                let fits = m.camera != last.camera
+                    && m.camera != step.camera
+                    && !open.steps.iter().any(|s| s.camera == m.camera)
+                    && m.start_ms >= last.start_ms
+                    && m.start_ms <= step.start_ms
+                    && follows(settings, last, &m.camera, m.start_ms, now_ms)
+                    && follows(settings, m, &step.camera, step.start_ms, now_ms);
+                if fits {
+                    ways.push((i, j));
+                }
+            }
+        }
+        let [(i, j)] = ways[..] else {
+            if ways.len() > 1 {
+                debug!(camera = %step.camera, id = step.event, ways = ways.len(), "several motions could join the journey: none taken");
+            }
+            return None;
+        };
+        let middle = self.motion.remove(j);
+        self.placed.insert(middle.event);
+        let open = &mut self.open[i];
+        let mut events: Vec<i64> = if open.steps.len() == 1 {
+            open.steps.iter().map(|s| s.event).collect()
+        } else {
+            Vec::new()
+        };
+        events.extend([middle.event, step.event]);
+        open.steps.push(middle);
+        open.steps.push(step.clone());
+        open.labels.retain(|l| labels.contains(l));
+        Some(vec![
+            Action::Store {
+                events,
+                journey: open.id,
+            },
+            Action::Announce(open.update(settings, false)),
+        ])
     }
 
     /// Closes the journeys that can no longer grow; those of two cameras or
@@ -308,6 +412,74 @@ mod tests {
 
     fn cameras(u: &JourneyUpdate) -> Vec<&str> {
         u.steps.iter().map(|s| s.camera.as_str()).collect()
+    }
+
+    /// Sonnette → Garage → Jardin, as at the maintainer's: no arrow from the
+    /// sonnette to the jardin.
+    fn row() -> JourneySettings {
+        JourneySettings {
+            links: vec![link("sonnette", "garage"), link("garage", "jardin")],
+        }
+    }
+
+    fn motion(id: i64, camera: &str, start_s: i64, end_s: Option<i64>) -> DetectionEvent {
+        DetectionEvent {
+            objects: Vec::new(),
+            ..event(id, camera, start_s, end_s, "person")
+        }
+    }
+
+    #[test]
+    fn a_camera_that_only_saw_motion_joins_the_journey() {
+        let s = row();
+        let mut l = Linker::default();
+        assert!(
+            l.event(&event(1, "sonnette", 0, Some(6), "person"), &s, 6_000)
+                .is_empty()
+        );
+        // The garage sees someone pass, the AI recognizes nobody.
+        assert!(
+            l.event(&motion(2, "garage", 10, None), &s, 10_000)
+                .is_empty()
+        );
+        assert!(
+            l.event(&motion(2, "garage", 10, Some(14)), &s, 14_000)
+                .is_empty()
+        );
+        let a = l.event(&event(3, "jardin", 20, None, "person"), &s, 21_000);
+        assert_eq!(
+            a[0],
+            Action::Store {
+                events: vec![1, 2, 3],
+                journey: 1
+            }
+        );
+        let Action::Announce(u) = &a[1] else {
+            panic!("announce expected");
+        };
+        assert_eq!(cameras(u), ["sonnette", "garage", "jardin"]);
+    }
+
+    #[test]
+    fn motion_too_late_or_twice_does_not_bridge() {
+        let s = row();
+        // The garage moved 50 s after the sonnette: past the 30 s arrow.
+        let mut l = Linker::default();
+        l.event(&event(1, "sonnette", 0, Some(6), "person"), &s, 6_000);
+        l.event(&motion(2, "garage", 56, Some(58)), &s, 58_000);
+        assert!(
+            l.event(&event(3, "jardin", 60, None, "person"), &s, 61_000)
+                .is_empty()
+        );
+        // Two motions on the garage could join them: none is taken.
+        let mut l = Linker::default();
+        l.event(&event(1, "sonnette", 0, Some(6), "person"), &s, 6_000);
+        l.event(&motion(2, "garage", 8, Some(9)), &s, 9_000);
+        l.event(&motion(3, "garage", 11, Some(12)), &s, 12_000);
+        assert!(
+            l.event(&event(4, "jardin", 15, None, "person"), &s, 16_000)
+                .is_empty()
+        );
     }
 
     #[test]

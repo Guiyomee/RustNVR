@@ -111,7 +111,11 @@ impl Transcoders {
         let out = tap.clone();
         tokio::spawn(async move {
             tracing::info!(stream = %key, "starting live H.264 conversion");
-            match supervise(&source, &out, &settings, &shutdown).await {
+            let camera = key
+                .split('/')
+                .next()
+                .and_then(|c| rustnvr_core::CameraId::new(c).ok());
+            match supervise(&source, &out, &settings, camera.as_ref(), &shutdown).await {
                 Ok(()) => {
                     tracing::info!(stream = %key, "live H.264 conversion stopped (no viewer)")
                 }
@@ -140,13 +144,14 @@ async fn supervise(
     source: &LiveTap,
     out: &LiveTap,
     settings: &LiveSettings,
+    camera: Option<&rustnvr_core::CameraId>,
     shutdown: &CancellationToken,
 ) -> Result<(), String> {
     let mut settings = settings.clone();
     let mut session = 0;
     loop {
         session += 1;
-        match run_ffmpeg(source, out, &settings, session, shutdown).await {
+        match run_ffmpeg(source, out, &settings, camera, session, shutdown).await {
             Ok(Exit::Idle | Exit::Shutdown) => return Ok(()),
             Ok(Exit::SourceChanged) => continue,
             // On the graphics card: once more on the processor.
@@ -216,10 +221,11 @@ async fn run_ffmpeg(
     source: &LiveTap,
     out: &LiveTap,
     settings: &LiveSettings,
+    camera: Option<&rustnvr_core::CameraId>,
     session: u64,
     shutdown: &CancellationToken,
 ) -> Result<Exit, String> {
-    let mut command = Command::new(&settings.ffmpeg);
+    let mut command = Command::from(rustnvr_core::child::command(&settings.ffmpeg));
     if let Some(hw) = &settings.hw {
         hw.apply_env(&mut command);
     }
@@ -241,6 +247,7 @@ async fn run_ffmpeg(
     else {
         return Err("transcode: FFmpeg pipes unavailable".to_owned());
     };
+    let _usage = camera.and_then(|c| rustnvr_core::usage::process(c, child.id()));
 
     // Keep FFmpeg's last error lines: the cause is often before the final
     // summary (« Nothing was written into output file… »).
@@ -325,9 +332,17 @@ async fn feed(source: LiveTap, mut stdin: ChildStdin, audio: SharedAudio) -> std
     let (backlog, mut rx) = source.subscribe();
     let mut muxer: Option<LiveMuxer> = None;
     let mut first_pts: Option<(i64, u32)> = None;
+    let mut skip_rasl = false;
     for frame in backlog {
-        if let Some(exit) =
-            write_frame(&mut stdin, &mut muxer, &mut first_pts, &audio, frame).await?
+        if let Some(exit) = write_frame(
+            &mut stdin,
+            &mut muxer,
+            &mut first_pts,
+            &mut skip_rasl,
+            &audio,
+            frame,
+        )
+        .await?
         {
             return Ok(exit);
         }
@@ -335,8 +350,15 @@ async fn feed(source: LiveTap, mut stdin: ChildStdin, audio: SharedAudio) -> std
     loop {
         match rx.recv().await {
             Ok(frame) => {
-                if let Some(exit) =
-                    write_frame(&mut stdin, &mut muxer, &mut first_pts, &audio, frame).await?
+                if let Some(exit) = write_frame(
+                    &mut stdin,
+                    &mut muxer,
+                    &mut first_pts,
+                    &mut skip_rasl,
+                    &audio,
+                    frame,
+                )
+                .await?
                 {
                     return Ok(exit);
                 }
@@ -352,6 +374,7 @@ async fn write_frame(
     stdin: &mut ChildStdin,
     muxer: &mut Option<LiveMuxer>,
     first_pts: &mut Option<(i64, u32)>,
+    skip_rasl: &mut bool,
     audio: &SharedAudio,
     frame: VideoFrame,
 ) -> std::io::Result<Option<Exit>> {
@@ -363,9 +386,20 @@ async fn write_frame(
             }
             stdin.write_all(&fmp4::init_segment(&frame.params)).await?;
             *first_pts = Some((frame.pts, frame.params.clock_rate.max(1)));
+            *skip_rasl = frame.params.codec == VideoCodec::H265;
             muxer.insert(LiveMuxer::tolerant(&frame))
         }
     };
+    // H.265 from a CRA picture: the RASL pictures right after it refer to
+    // pictures before it, which FFmpeg never got. The processor's decoder
+    // drops them; a graphics card's (VAAPI) stops FFmpeg (« Could not find
+    // ref with POC 0 »). Left out, until the first picture that is not one.
+    if *skip_rasl && !frame.is_key {
+        if h265_is_rasl(&frame.data) {
+            return Ok(None);
+        }
+        *skip_rasl = false;
+    }
     if let (Some(fa), Some((pts, rate))) = (&frame.audio, *first_pts) {
         let start =
             i64::try_from(i128::from(pts) * i128::from(fa.params.clock_rate) / i128::from(rate))
@@ -395,6 +429,25 @@ async fn write_frame(
         }
         Push::Reset(_) => Ok(Some(Exit::SourceChanged)),
     }
+}
+
+/// True if a length-prefixed H.265 access unit holds a RASL picture (NAL
+/// unit types 8 and 9), which may refer to pictures before the CRA it
+/// follows.
+fn h265_is_rasl(mut data: &[u8]) -> bool {
+    while data.len() > 4 {
+        let len = u32::from_be_bytes([data[0], data[1], data[2], data[3]]) as usize;
+        let Some(nal) = data.get(4..4 + len) else {
+            return false;
+        };
+        if let Some(&header) = nal.first()
+            && matches!((header >> 1) & 0x3f, 8 | 9)
+        {
+            return true;
+        }
+        data = &data[4 + len..];
+    }
+    false
 }
 
 /// The bypassed sound up to `pts` (90 kHz), for a converted picture.
@@ -620,6 +673,24 @@ fn h264_has_idr(mut data: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rasl_pictures_are_told_apart() {
+        let au = |types: &[u8]| -> Vec<u8> {
+            let mut out = Vec::new();
+            for &t in types {
+                out.extend_from_slice(&3u32.to_be_bytes());
+                out.extend_from_slice(&[t << 1, 1, 0xaa]);
+            }
+            out
+        };
+        assert!(h265_is_rasl(&au(&[9]))); // RASL_R
+        assert!(h265_is_rasl(&au(&[39, 8]))); // SEI + RASL_N
+        assert!(!h265_is_rasl(&au(&[21]))); // CRA
+        assert!(!h265_is_rasl(&au(&[1]))); // TRAIL_R
+        assert!(!h265_is_rasl(&au(&[7]))); // RADL_R: decodable
+        assert!(!h265_is_rasl(&[0, 0, 0, 9, 1])); // truncated
+    }
     use rustnvr_recorder::fmp4::SampleMeta;
 
     #[test]

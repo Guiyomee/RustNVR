@@ -149,14 +149,15 @@ fn usb_args(usb: &UsbConfig) -> Vec<String> {
 /// The preview of a webcam: FFmpeg reads it (a minute at most) and stops
 /// when the viewer leaves (its output breaks).
 fn usb_preview(state: &ApiState, usb: &UsbConfig) -> Result<Response, ApiError> {
-    let mut child = tokio::process::Command::new(&state.live_settings().ffmpeg)
-        .args(usb_args(usb))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| ApiError::unavailable(format!("FFmpeg ne démarre pas : {e}")))?;
+    let mut child =
+        tokio::process::Command::from(rustnvr_core::child::command(&state.live_settings().ffmpeg))
+            .args(usb_args(usb))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| ApiError::unavailable(format!("FFmpeg ne démarre pas : {e}")))?;
     let Some(stdout) = child.stdout.take() else {
         return Err(ApiError::internal("FFmpeg sans sortie"));
     };
@@ -257,14 +258,15 @@ pub(crate) async fn preview(
     let mut session = rustnvr_stream::probe::play(&target, &opts)
         .await
         .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "probe_failed", e.summary()))?;
-    let mut child = tokio::process::Command::new(&state.live_settings().ffmpeg)
-        .args(ffmpeg_args())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| ApiError::unavailable(format!("FFmpeg ne démarre pas : {e}")))?;
+    let mut child =
+        tokio::process::Command::from(rustnvr_core::child::command(&state.live_settings().ffmpeg))
+            .args(ffmpeg_args())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| ApiError::unavailable(format!("FFmpeg ne démarre pas : {e}")))?;
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return Err(ApiError::internal("FFmpeg sans entrée ni sortie"));
     };
