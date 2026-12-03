@@ -872,9 +872,9 @@ dependencies = [
  "cfg-if",
  "crossbeam-utils",
  "hashbrown 0.14.5",
- "lock_api 0.4.14",
+ "lock_api",
  "once_cell",
- "parking_lot_core 0.9.12",
+ "parking_lot_core",
 ]
 
 [[package]]
@@ -1178,7 +1178,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1378,8 +1378,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d930c203dd0b6ff06e0201a4a2fe9149b43c684fd4420555b26d21b1a02956f"
 dependencies = [
  "futures-core",
- "lock_api 0.4.14",
- "parking_lot 0.12.5",
+ "lock_api",
+ "parking_lot",
 ]
 
 [[package]]
@@ -2193,15 +2193,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lock_api"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65d91b22da179613dcf4d6ec8349563f52a363f6849e03b00dd0a185ec4a59af"
-dependencies = [
- "scopeguard",
-]
-
-[[package]]
 name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2559,7 +2550,7 @@ dependencies = [
  "hyper",
  "itertools 0.15.0",
  "md-5 0.11.0",
- "parking_lot 0.12.5",
+ "parking_lot",
  "percent-encoding",
  "quick-xml 0.41.0",
  "rand 0.10.3",
@@ -2713,18 +2704,8 @@ version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
 dependencies = [
- "lock_api 0.4.14",
- "parking_lot_core 0.9.12",
-]
-
-[[package]]
-name = "parking_lot"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9cf937ca4e1d0b7578784559063422fc39ae7c5a00f02471f2614d5486fd226"
-dependencies = [
- "lock_api 0.5.0",
- "parking_lot_core 0.10.0",
+ "lock_api",
+ "parking_lot_core",
 ]
 
 [[package]]
@@ -2735,19 +2716,7 @@ checksum = "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"
 dependencies = [
  "cfg-if",
  "libc",
- "redox_syscall 0.5.18",
- "smallvec",
- "windows-link",
-]
-
-[[package]]
-name = "parking_lot_core"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9cfff060068cc18aa7815010fcaf80c68c7fb9e85fc7f5c0f9bf142c21d19826"
-dependencies = [
- "libc",
- "redox_syscall 0.9.5",
+ "redox_syscall",
  "smallvec",
  "windows-link",
 ]
@@ -3109,7 +3078,7 @@ dependencies = [
  "once_cell",
  "socket2 0.6.5",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3283,15 +3252,6 @@ name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
-dependencies = [
- "bitflags",
-]
-
-[[package]]
-name = "redox_syscall"
-version = "0.9.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "580c875845b41ecb1564ad1ae4703044cef774145e3d7a94dc2b3fa7c97868fd"
 dependencies = [
  "bitflags",
 ]
@@ -3618,7 +3578,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3685,7 +3645,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3719,7 +3679,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-ai"
-version = "2026.12.1-rc.1"
+version = "2026.12.1-rc.2"
 dependencies = [
  "flate2",
  "jiff",
@@ -3742,7 +3702,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-api"
-version = "2026.12.1-rc.1"
+version = "2026.12.1-rc.2"
 dependencies = [
  "argon2",
  "axum",
@@ -3784,7 +3744,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-app"
-version = "2026.12.1-rc.1"
+version = "2026.12.1-rc.2"
 dependencies = [
  "anyhow",
  "argon2",
@@ -3819,7 +3779,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-core"
-version = "2026.12.1-rc.1"
+version = "2026.12.1-rc.2"
 dependencies = [
  "bytes",
  "percent-encoding",
@@ -3833,7 +3793,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-discovery"
-version = "2026.12.1-rc.1"
+version = "2026.12.1-rc.2"
 dependencies = [
  "base64 0.23.1",
  "futures",
@@ -3851,7 +3811,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-motion"
-version = "2026.12.1-rc.1"
+version = "2026.12.1-rc.2"
 dependencies = [
  "bytes",
  "rustnvr-core",
@@ -3865,7 +3825,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-mqtt"
-version = "2026.12.1-rc.1"
+version = "2026.12.1-rc.2"
 dependencies = [
  "rumqttc",
  "rustls",
@@ -3879,7 +3839,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-recorder"
-version = "2026.12.1-rc.1"
+version = "2026.12.1-rc.2"
 dependencies = [
  "bytes",
  "jiff",
@@ -3892,7 +3852,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-remote"
-version = "2026.12.1-rc.1"
+version = "2026.12.1-rc.2"
 dependencies = [
  "object_store",
  "russh",
@@ -3906,7 +3866,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-restream"
-version = "2026.12.1-rc.1"
+version = "2026.12.1-rc.2"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -3923,7 +3883,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-storage"
-version = "2026.12.1-rc.1"
+version = "2026.12.1-rc.2"
 dependencies = [
  "rustnvr-core",
  "serde_json",
@@ -3936,7 +3896,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-stream"
-version = "2026.12.1-rc.1"
+version = "2026.12.1-rc.2"
 dependencies = [
  "bytes",
  "futures",
@@ -3953,7 +3913,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-testkit"
-version = "2026.12.1-rc.1"
+version = "2026.12.1-rc.2"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -3964,14 +3924,14 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-tflite"
-version = "2026.12.1-rc.1"
+version = "2026.12.1-rc.2"
 dependencies = [
  "libloading",
 ]
 
 [[package]]
 name = "rustnvr-webrtc"
-version = "2026.12.1-rc.1"
+version = "2026.12.1-rc.2"
 dependencies = [
  "bytes",
  "rustnvr-core",
@@ -4376,7 +4336,7 @@ version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 dependencies = [
- "lock_api 0.4.14",
+ "lock_api",
 ]
 
 [[package]]
@@ -4792,10 +4752,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5159,9 +5119,9 @@ dependencies = [
 
 [[package]]
 name = "tract-core"
-version = "0.23.10"
+version = "0.23.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5690191b7344a995507bed7523aeea052f907aa1316c0500540eec801e824a1c"
+checksum = "8799a9ad4034395973948b8cffc4c4d1248fc96dd2b408679eaccd15f6d7d944"
 dependencies = [
  "anyhow",
  "anymap3",
@@ -5189,9 +5149,9 @@ dependencies = [
 
 [[package]]
 name = "tract-data"
-version = "0.23.10"
+version = "0.23.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5feff0e09b8cf92be4932457bda1b2156e348bbaf8311753da7f9b102c4af0b3"
+checksum = "6b04003230c4a1b22e7ad8c185583f8a15331b460d501a64d2480e31fd6939c9"
 dependencies = [
  "anyhow",
  "downcast-rs",
@@ -5208,25 +5168,25 @@ dependencies = [
  "nom-language",
  "num-integer",
  "num-traits",
- "parking_lot 0.13.0",
+ "parking_lot",
  "smallvec",
  "string-interner",
 ]
 
 [[package]]
 name = "tract-extra"
-version = "0.23.10"
+version = "0.23.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da9b3105cbc51d3a24e6b640e18c7d6cdedebeef5b9435a74518e7658ee93578"
+checksum = "6fc2c03c37e38cca8a2d1726941ab06a72c334d8381b2181ae029d113e13ad2d"
 dependencies = [
  "tract-nnef",
 ]
 
 [[package]]
 name = "tract-hir"
-version = "0.23.10"
+version = "0.23.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a84e8187c517f1a641dcd1b764f1dca2b6b8d39d4c78b2743e1b69874e65b735"
+checksum = "02ebc78950b54e7c565eb77fe8cbee951672cba4dcf43b0e6c0ed91e0410c002"
 dependencies = [
  "derive-new",
  "log",
@@ -5235,9 +5195,9 @@ dependencies = [
 
 [[package]]
 name = "tract-linalg"
-version = "0.23.10"
+version = "0.23.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88d389398bb62713b4dd4fc92c3a36ae1552faf522e17b1ae3f636537893a55c"
+checksum = "5fd17d8527b69a6f2c17ccd027dd84329770099e2cb46746459ee42e42806972"
 dependencies = [
  "byteorder",
  "cc",
@@ -5259,9 +5219,9 @@ dependencies = [
 
 [[package]]
 name = "tract-nnef"
-version = "0.23.10"
+version = "0.23.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "def0bced596beb4318148cac90de95dc9953089bb1df86ce2ef4c733ee450773"
+checksum = "fdec7117f248d8243fecba656c3f6b60283c9012eb932d1fcc40e009789cad89"
 dependencies = [
  "byteorder",
  "erased-serde",
@@ -5278,9 +5238,9 @@ dependencies = [
 
 [[package]]
 name = "tract-onnx"
-version = "0.23.10"
+version = "0.23.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "994cd1cb5ea6747ac82707e39ae9588784f6794f96a4a86d137e71ebc49e2689"
+checksum = "16baa7c8d80bfd43cff4b287eedce660186e151b8d523694d42d10d79fc84613"
 dependencies = [
  "bytes",
  "derive-new",
@@ -5302,9 +5262,9 @@ dependencies = [
 
 [[package]]
 name = "tract-onnx-opl"
-version = "0.23.10"
+version = "0.23.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee1b86a41af0b03fa2bb6d50c86d79ec363ba12e8c76fb0bff1d899d584bf310"
+checksum = "8ff2e6a8daf63905ab610851dc67b68011cbb96dd5cfae4d7e1acefc52877bf0"
 dependencies = [
  "getrandom 0.4.3",
  "log",
@@ -5317,9 +5277,9 @@ dependencies = [
 
 [[package]]
 name = "tract-transformers"
-version = "0.23.10"
+version = "0.23.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77f24c7b447fb64b64e90b2e8194d33f729efe9022ac9136c10ed2e70abb6de0"
+checksum = "1ef0cd445fa1255e04b390c713a4b7730d5e84a7e911fb24988e4324297d595d"
 dependencies = [
  "float-ord",
  "rayon",
@@ -5665,7 +5625,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

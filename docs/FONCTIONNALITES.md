@@ -146,7 +146,9 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   véhicule reconnu va dans l'événement, l'API, MQTT et les webhooks
   (`{plaque}`), et se cherche dans Événements. Essayée sur 89 photos de
   plaques françaises (86 lectures, toutes justes sauf deux incomplètes ;
-  146 ms par image avec ONNX Runtime) ; ⚠ pas encore sur de vraies caméras.
+  146 ms par image avec ONNX Runtime) ; vue lue sur une vraie caméra chez un
+  utilisateur (issue GitHub #23) ; ⚠ nuit et taux de lecture pas encore
+  relevés.
 - Stockage S3 (Amazon, MinIO, Backblaze, Wasabi…) et SFTP : les segments
   sont écrits dans un dossier d'attente local puis envoyés un par un
   (reprise automatique après une coupure, rien n'est perdu au redémarrage) ;

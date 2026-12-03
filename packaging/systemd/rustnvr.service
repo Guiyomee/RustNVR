@@ -24,6 +24,11 @@ KillSignal=SIGTERM
 TimeoutStopSec=30
 Restart=on-failure
 RestartSec=5
+# Short of memory, the kernel may kill one FFmpeg (a time-lapse, a clip, a
+# conversion): only that job fails. The default (stop) stopped all of
+# RustNVR, so the recording too, five times in four days on a 2 GB LXC.
+# RustNVR itself killed still restarts (Restart=on-failure).
+OOMPolicy=continue
 
 # Hardening. The system (/usr, /boot, /etc) is read-only, /etc/rustnvr apart
 # (settings saved from the interface); recordings may go to any mounted share

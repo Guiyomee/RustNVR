@@ -284,11 +284,6 @@ struct JourneyInput {
     banner: String,
 }
 
-/// The filter graph of a journey video of notifications.
-fn journey_graph(inputs: &[(&str, i64, i64, bool)], banners: bool) -> String {
-    rustnvr_api::journeys::video_graph(inputs, JOURNEY_SIZE, 15, banners)
-}
-
 async fn convert_journey(
     ffmpeg: &str,
     work: &Path,
@@ -296,78 +291,33 @@ async fn convert_journey(
     out: &Path,
     banners: bool,
 ) -> Result<(), String> {
-    let mut cmd = Command::from(rustnvr_core::child::command(ffmpeg));
-    // In the work folder: the banners are read from `t<i>.txt` there.
-    cmd.current_dir(work)
-        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"]);
-    for (i, input) in inputs.iter().enumerate() {
-        let list: String = std::iter::once("ffconcat version 1.0\n".to_owned())
-            .chain(
-                input
-                    .cut
-                    .files
-                    .iter()
-                    .map(|f| format!("file {}\n", quote(f))),
-            )
-            .collect();
-        let list_path = work.join(format!("l{i}.txt"));
-        tokio::fs::write(&list_path, list)
-            .await
-            .map_err(|e| e.to_string())?;
-        tokio::fs::write(work.join(format!("t{i}.txt")), &input.banner)
-            .await
-            .map_err(|e| e.to_string())?;
-        cmd.args(["-f", "concat", "-safe", "0", "-i"])
-            .arg(&list_path);
-    }
-    // The concat demuxer takes its streams from the first file of a list.
-    let firsts: Vec<Option<PathBuf>> = inputs
+    let parts: Vec<rustnvr_api::journeys::VideoPart> = inputs
         .iter()
-        .map(|i| i.cut.files.first().cloned())
+        .map(|i| rustnvr_api::journeys::VideoPart {
+            files: i.cut.files.clone(),
+            offset_ms: i.cut.offset_ms,
+            length_ms: i.cut.length_ms,
+            masks: i.masks.clone(),
+            banner: i.banner.clone(),
+        })
         .collect();
-    let audio = tokio::task::spawn_blocking(move || {
-        firsts
-            .iter()
-            .map(|f| f.as_deref().is_some_and(rustnvr_recorder::scan::has_audio))
-            .collect::<Vec<bool>>()
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    let parts: Vec<(&str, i64, i64, bool)> = inputs
-        .iter()
-        .zip(&audio)
-        .map(|(i, a)| (i.masks.as_str(), i.cut.offset_ms, i.cut.length_ms, *a))
-        .collect();
-    cmd.args(["-filter_complex", &journey_graph(&parts, banners)])
-        .args(["-map", "[out]"]);
-    if audio.contains(&true) {
-        cmd.args(["-map", "[aout]", "-c:a", "aac", "-b:a", "64k"]);
-    } else {
-        cmd.arg("-an");
-    }
-    cmd.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "30"])
-        .args(["-movflags", "+faststart", "-f", "mp4"])
-        .arg(out)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let output = tokio::time::timeout(CONVERT_TIMEOUT, cmd.output())
+    let format = rustnvr_api::journeys::VideoFormat {
+        size: JOURNEY_SIZE,
+        fps: 15,
+        crf: 30,
+    };
+    rustnvr_api::journeys::make_video(ffmpeg, work, &parts, out, format, banners, CONVERT_TIMEOUT)
         .await
-        .map_err(|_| "conversion trop longue".to_owned())?
-        .map_err(|e| format!("FFmpeg n'a pas pu être lancé : {e}"))?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let detail = String::from_utf8_lossy(&output.stderr);
-    Err(detail
-        .lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("échec de FFmpeg")
-        .chars()
-        .take(160)
-        .collect())
+        .map_err(|detail| {
+            detail
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("échec de FFmpeg")
+                .chars()
+                .take(160)
+                .collect()
+        })
 }
 
 /// `'…'` quoting for an FFmpeg concat list.
@@ -581,19 +531,6 @@ mod tests {
         let parts = journey_parts(&long);
         assert_eq!(parts.len(), 3);
         assert!(parts.iter().all(|p| p.to_ms - p.from_ms == 20_000));
-        let g = journey_graph(
-            &[("drawbox=x=0", 1_500, 8_000, false), ("", 0, 2_000, false)],
-            true,
-        );
-        assert!(
-            g.starts_with(
-                "[0:v:0]trim=start=1.500:duration=8.000,setpts=PTS-STARTPTS,drawbox=x=0,scale=960:540"
-            ),
-            "{g}"
-        );
-        assert!(g.contains("textfile=t1.txt"), "{g}");
-        assert!(g.ends_with("[v0][v1]concat=n=2:v=1:a=0[out]"), "{g}");
-        assert!(!journey_graph(&[("", 0, 1_000, false)], false).contains("drawtext"));
     }
 
     /// Two cameras of different sizes made by FFmpeg (skipped without it),

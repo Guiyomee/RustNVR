@@ -1,5 +1,5 @@
 import { RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { describeError } from '../../api/client'
 import { getUsage } from '../../api/endpoints'
 import { useIsDemo, useLive } from '../../data/DataContext'
@@ -50,12 +50,20 @@ export function UsageStats() {
   const [view, setView] = useState<UsageView | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [measure, setMeasure] = useState<Measure>('cpu')
+  // Only the answer for the period shown counts: one asked for before a
+  // change of period may come back after it.
+  const latest = useRef(0)
   const load = useCallback(() => {
     if (demo) return
     setError(null)
+    const ask = ++latest.current
     getUsage(period)
-      .then(setView)
-      .catch((e: unknown) => setError(describeError(e)))
+      .then((v) => {
+        if (ask === latest.current) setView(v)
+      })
+      .catch((e: unknown) => {
+        if (ask === latest.current) setError(describeError(e))
+      })
   }, [demo, period])
   useEffect(() => {
     load()
@@ -80,6 +88,9 @@ export function UsageStats() {
           ]}
           value={period}
           onChange={(p) => {
+            // The period shown chosen again: nothing changes (clearing the
+            // chart then waited a minute for the next refresh).
+            if (p === period) return
             setPeriod(p)
             setView(null)
           }}

@@ -58,73 +58,193 @@ pub fn video_periods(
     out
 }
 
-/// The FFmpeg filter graph of a journey video: each input `i` (a concat
-/// list) cut to `(offset, length)` with `trim` (several concat inputs cannot
+/// One camera of a journey video: its recordings (`files`, played one after
+/// the other), the part kept (`offset_ms`, `length_ms` from their start), the
+/// privacy masks (FFmpeg filters, may be empty) and its banner.
+pub struct VideoPart {
+    /// Recordings of the camera, in order.
+    pub files: Vec<std::path::PathBuf>,
+    /// Start of the part, from the start of the first file.
+    pub offset_ms: i64,
+    /// Length of the part.
+    pub length_ms: i64,
+    /// Privacy masks as FFmpeg filters (`rustnvr_motion::mask_filters`).
+    pub masks: String,
+    /// « camera · time », written at the top left.
+    pub banner: String,
+}
+
+/// How a journey video is encoded: every camera brought to `size` at `fps`,
+/// H.264 at quality `crf`.
+#[derive(Clone, Copy)]
+pub struct VideoFormat {
+    /// Width and height.
+    pub size: (u32, u32),
+    /// Pictures per second.
+    pub fps: u32,
+    /// x264 quality (lower: better and larger).
+    pub crf: u8,
+}
+
+/// The FFmpeg filter graph of one camera of a journey video (its concat list
+/// as input 0): cut to `(offset, length)` with `trim` (a concat input cannot
 /// seek), masked (`masks`, may be empty), brought to `size` at `fps`, with
-/// the banner of text file `t<i>.txt` (current folder) when `banners`, then
-/// the inputs one after the other, as `[out]`. With sound (the last field of
-/// a part: its recordings have an audio track) on one part at least, the
-/// sounds follow too, as `[aout]` (48 kHz mono): the camera's own, cut the
-/// same way, or silence as long as its picture for a part without sound.
-pub fn video_graph(
-    parts: &[(&str, i64, i64, bool)],
-    (w, h): (u32, u32),
-    fps: u32,
+/// the banner of text file `t<index>.txt` (current folder) when `banners`, as
+/// `[out]`. With `sound` (one camera of the journey at least has sound), its
+/// sound as `[aout]` (48 kHz mono) cut the same way when `audio`, else
+/// silence as long as its picture, so that every part has the same streams.
+pub fn part_graph(
+    index: usize,
+    (masks, offset_ms, length_ms): (&str, i64, i64),
+    (audio, sound): (bool, bool),
+    format: VideoFormat,
     banners: bool,
 ) -> String {
     let seconds = |ms: i64| format!("{}.{:03}", ms / 1000, ms % 1000);
-    let font = h / 21;
-    let mut graph = String::new();
-    let sound = parts.iter().any(|p| p.3);
-    for (i, (masks, offset_ms, length_ms, audio)) in parts.iter().enumerate() {
-        let mut f = vec![format!(
-            "trim=start={}:duration={},setpts=PTS-STARTPTS",
-            seconds(*offset_ms),
-            seconds(*length_ms)
-        )];
-        if !masks.is_empty() {
-            f.push((*masks).to_owned());
-        }
+    let (w, h) = format.size;
+    let mut f = vec![format!(
+        "trim=start={}:duration={},setpts=PTS-STARTPTS",
+        seconds(offset_ms),
+        seconds(length_ms)
+    )];
+    if !masks.is_empty() {
+        f.push(masks.to_owned());
+    }
+    f.push(format!(
+        "scale={w}:{h}:force_original_aspect_ratio=decrease,\
+         pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={},format=yuv420p",
+        format.fps
+    ));
+    if banners {
         f.push(format!(
-            "scale={w}:{h}:force_original_aspect_ratio=decrease,\
-             pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p"
+            "drawtext=textfile=t{index}.txt:fontcolor=white:fontsize={}:\
+             box=1:boxcolor=black@0.55:boxborderw=8:x=16:y=16",
+            h / 21
         ));
-        if banners {
-            f.push(format!(
-                "drawtext=textfile=t{i}.txt:fontcolor=white:fontsize={font}:\
-                 box=1:boxcolor=black@0.55:boxborderw=8:x=16:y=16"
+    }
+    let mut graph = format!("[0:v:0]{}[out]", f.join(","));
+    if sound {
+        let length = seconds(length_ms);
+        if audio {
+            graph.push_str(&format!(
+                ";[0:a:0]atrim=start={}:duration={length},asetpts=PTS-STARTPTS,\
+                 aresample=48000,aformat=sample_fmts=fltp:channel_layouts=mono,\
+                 apad=whole_dur={length}[aout]",
+                seconds(offset_ms)
+            ));
+        } else {
+            graph.push_str(&format!(
+                ";anullsrc=r=48000:cl=mono,atrim=duration={length},\
+                 aformat=sample_fmts=fltp:channel_layouts=mono[aout]"
             ));
         }
-        graph.push_str(&format!("[{i}:v:0]{}[v{i}];", f.join(",")));
-        if sound {
-            let length = seconds(*length_ms);
-            if *audio {
-                graph.push_str(&format!(
-                    "[{i}:a:0]atrim=start={}:duration={length},asetpts=PTS-STARTPTS,\
-                     aresample=48000,aformat=sample_fmts=fltp:channel_layouts=mono,\
-                     apad=whole_dur={length}[a{i}];",
-                    seconds(*offset_ms)
-                ));
-            } else {
-                graph.push_str(&format!(
-                    "anullsrc=r=48000:cl=mono,atrim=duration={length},\
-                     aformat=sample_fmts=fltp:channel_layouts=mono[a{i}];"
-                ));
-            }
-        }
-    }
-    for i in 0..parts.len() {
-        graph.push_str(&format!("[v{i}]"));
-        if sound {
-            graph.push_str(&format!("[a{i}]"));
-        }
-    }
-    if sound {
-        graph.push_str(&format!("concat=n={}:v=1:a=1[out][aout]", parts.len()));
-    } else {
-        graph.push_str(&format!("concat=n={}:v=1:a=0[out]", parts.len()));
     }
     graph
+}
+
+/// Makes the video of a journey in `out`: its cameras one after the other.
+/// Each camera is converted alone (one FFmpeg at a time, in `work`), then
+/// the parts are joined without converting again. One FFmpeg reading every
+/// camera at once kept the pictures of the next cameras waiting in memory:
+/// 1.3 to 1.7 GB, killed for lack of memory in a 2 GB LXC (2026-12-02); one
+/// camera at a time stays at the memory of one (≈ 220 MB with a 2560×1920
+/// camera). Err: FFmpeg's error output, or why it did not run.
+pub async fn make_video(
+    ffmpeg: &str,
+    work: &std::path::Path,
+    parts: &[VideoPart],
+    out: &std::path::Path,
+    format: VideoFormat,
+    banners: bool,
+    timeout: std::time::Duration,
+) -> Result<(), String> {
+    use std::process::Stdio;
+    let deadline = tokio::time::Instant::now() + timeout;
+    let run = |mut cmd: tokio::process::Command| async move {
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let output = tokio::time::timeout_at(deadline, cmd.output())
+            .await
+            .map_err(|_| "conversion trop longue, abandonnée".to_owned())?
+            .map_err(|e| format!("FFmpeg n'a pas pu être lancé : {e}"))?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&output.stderr).into_owned())
+        }
+    };
+    // The concat demuxer takes its streams from the first file of a list.
+    let firsts: Vec<Option<std::path::PathBuf>> =
+        parts.iter().map(|p| p.files.first().cloned()).collect();
+    let audio = tokio::task::spawn_blocking(move || {
+        firsts
+            .iter()
+            .map(|f| f.as_deref().is_some_and(rustnvr_recorder::scan::has_audio))
+            .collect::<Vec<bool>>()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let sound = audio.contains(&true);
+    let mut joined = String::from("ffconcat version 1.0\n");
+    for (i, (part, audio)) in parts.iter().zip(&audio).enumerate() {
+        let list: String = std::iter::once("ffconcat version 1.0\n".to_owned())
+            .chain(
+                part.files
+                    .iter()
+                    .map(|f| format!("file {}\n", concat_quote(f))),
+            )
+            .collect();
+        let list_path = work.join(format!("l{i}.txt"));
+        tokio::fs::write(&list_path, list)
+            .await
+            .map_err(|e| e.to_string())?;
+        tokio::fs::write(work.join(format!("t{i}.txt")), &part.banner)
+            .await
+            .map_err(|e| e.to_string())?;
+        let graph = part_graph(
+            i,
+            (&part.masks, part.offset_ms, part.length_ms),
+            (*audio, sound),
+            format,
+            banners,
+        );
+        let mut cmd = tokio::process::Command::from(rustnvr_core::child::command(ffmpeg));
+        // In the work folder: the banner is read from `t<i>.txt` there.
+        cmd.current_dir(work)
+            .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"])
+            .args(["-f", "concat", "-safe", "0", "-i"])
+            .arg(&list_path)
+            .args(["-filter_complex", &graph, "-map", "[out]"]);
+        if sound {
+            cmd.args(["-map", "[aout]", "-c:a", "aac", "-b:a", "64k"]);
+        } else {
+            cmd.arg("-an");
+        }
+        cmd.args(["-c:v", "libx264", "-preset", "veryfast"])
+            .args(["-crf", &format.crf.to_string(), "-f", "mp4"])
+            .arg(work.join(format!("p{i}.mp4")));
+        run(cmd).await?;
+        joined.push_str(&format!("file p{i}.mp4\n"));
+    }
+    let joined_path = work.join("parts.txt");
+    tokio::fs::write(&joined_path, joined)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut cmd = tokio::process::Command::from(rustnvr_core::child::command(ffmpeg));
+    cmd.current_dir(work)
+        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"])
+        .args(["-f", "concat", "-safe", "0", "-i"])
+        .arg(&joined_path)
+        .args(["-c", "copy", "-movflags", "+faststart", "-f", "mp4"])
+        .arg(out);
+    run(cmd).await
+}
+
+/// `'…'` quoting for an FFmpeg concat list.
+fn concat_quote(path: &std::path::Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
 }
 
 /// Local `HH:MM:SS` of a moment, for the banners of a journey video.
@@ -347,10 +467,16 @@ mod tests {
         let periods = video_periods(&long, 2_000, 2_000, 20_000, 60_000);
         assert_eq!(periods.len(), 3);
         assert!(periods.iter().all(|(_, from, to)| to - from == 20_000));
-        let g = video_graph(
-            &[("drawbox=x=0", 1_500, 8_000, false), ("", 0, 2_000, false)],
-            (1280, 720),
-            25,
+        let format = VideoFormat {
+            size: (1280, 720),
+            fps: 25,
+            crf: 23,
+        };
+        let g = part_graph(
+            1,
+            ("drawbox=x=0", 1_500, 8_000),
+            (false, false),
+            format,
             true,
         );
         assert!(
@@ -360,28 +486,21 @@ mod tests {
             "{g}"
         );
         assert!(g.contains("fps=25") && g.contains("textfile=t1.txt"), "{g}");
-        assert!(g.ends_with("[v0][v1]concat=n=2:v=1:a=0[out]"), "{g}");
-        assert!(!video_graph(&[("", 0, 1_000, false)], (960, 540), 15, false).contains("drawtext"));
-        // Sound on one camera: its sound, then silence as long as the other.
-        let g = video_graph(
-            &[("", 1_500, 8_000, true), ("", 0, 2_000, false)],
-            (1280, 720),
-            25,
-            false,
-        );
+        assert!(g.ends_with("[out]") && !g.contains("aout"), "{g}");
+        assert!(!part_graph(0, ("", 0, 1_000), (false, false), format, false).contains("drawtext"));
+        // Sound on one camera of the journey: its own, cut the same way…
+        let g = part_graph(0, ("", 1_500, 8_000), (true, true), format, false);
         assert!(
             g.contains("[0:a:0]atrim=start=1.500:duration=8.000,asetpts=PTS-STARTPTS"),
             "{g}"
         );
-        assert!(g.contains("apad=whole_dur=8.000[a0]"), "{g}");
+        assert!(g.ends_with("apad=whole_dur=8.000[aout]"), "{g}");
+        // … and silence as long as its picture for a camera without.
+        let g = part_graph(1, ("", 0, 2_000), (false, true), format, false);
         assert!(
             g.contains("anullsrc=r=48000:cl=mono,atrim=duration=2.000"),
             "{g}"
         );
-        assert!(!g.contains("[1:a:0]"), "{g}");
-        assert!(
-            g.ends_with("[v0][a0][v1][a1]concat=n=2:v=1:a=1[out][aout]"),
-            "{g}"
-        );
+        assert!(!g.contains("[0:a:0]"), "{g}");
     }
 }

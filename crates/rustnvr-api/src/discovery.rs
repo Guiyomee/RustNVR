@@ -187,7 +187,7 @@ pub(crate) struct FoundStream {
 }
 
 /// `POST /discovery/streams` answer.
-#[derive(Serialize)]
+#[derive(Serialize, Debug)]
 pub(crate) struct StreamsResult {
     /// Found through ONVIF (otherwise: usual paths of the makers).
     onvif: bool,
@@ -350,6 +350,13 @@ pub(crate) async fn streams(
             }));
         }
         Err(OnvifError::Unauthorized) => {
+            // ONVIF often has its own accounts, or is off, on recorders
+            // (a Dahua NVR, forum HACF 02/12) while RTSP takes the same
+            // login: try the usual RTSP paths before giving up.
+            let guessed = guess_streams(&input, input.rtsp_port.unwrap_or(554)).await;
+            if !guessed.streams.is_empty() {
+                return Ok(Json(guessed));
+            }
             return Ok(Json(StreamsResult {
                 onvif: true,
                 manufacturer: None,
@@ -371,6 +378,53 @@ pub(crate) async fn streams(
 mod tests {
     use super::*;
     use std::net::Ipv4Addr;
+
+    /// A recorder whose ONVIF refuses the login (its own accounts, or
+    /// off) while RTSP takes it, as Anthony86's Dahua NVR (forum HACF,
+    /// 02/12): the usual RTSP paths are tried instead of giving up.
+    #[tokio::test]
+    async fn an_onvif_refusal_still_tries_rtsp() {
+        use rustnvr_testkit::{Fixture, MockRtspServer, MockServerConfig};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let onvif = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let onvif_port = onvif.local_addr().expect("addr").port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = onvif.accept().await {
+                let mut buf = [0u8; 8192];
+                let _ = s.read(&mut buf).await;
+                let _ = s
+                    .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+            }
+        });
+        let rtsp = MockRtspServer::start(MockServerConfig::new(Fixture::h264()))
+            .await
+            .expect("rtsp");
+        let input = StreamsInput {
+            address: "127.0.0.1".to_owned(),
+            xaddr: Some(format!(
+                "http://127.0.0.1:{onvif_port}/onvif/device_service"
+            )),
+            rtsp_port: Some(rtsp.addr().port()),
+            server: Some("Dahua Rtsp Server/3.0".to_owned()),
+            username: Some("admin".to_owned()),
+            password: Some(Secret::new("secret")),
+        };
+        let Ok(Json(found)) = streams(Json(input)).await else {
+            panic!("no answer");
+        };
+        assert!(found.error.is_none(), "{found:?}");
+        assert!(!found.onvif);
+        assert!(
+            found.streams[0]
+                .url
+                .ends_with("/cam/realmonitor?channel=1&subtype=0"),
+            "{found:?}"
+        );
+        rtsp.stop().await;
+    }
 
     #[test]
     fn port_of_the_onvif_service() {

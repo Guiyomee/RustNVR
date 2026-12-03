@@ -43,7 +43,32 @@ précautions) sont sur la page de chaque
   flèches, relie les deux caméras où la personne a été vue (Sonnette →
   Garage → Jardin).
 
+### Changements
+- **Apps Home Assistant** : l'ancienne copie de « RustNVR Proxy » n'est plus
+  dans ce dépôt. Si vous aviez ajouté `https://github.com/Guiyomee/RustNVR`
+  au magasin d'apps de Home Assistant, remplacez-le par
+  `https://github.com/Guiyomee/RustNVR-HomeAssistant`, qui contient « RustNVR »
+  et « RustNVR Proxy » (la version 1.2.0 le signalait déjà).
+
 ### Corrections
+- **Retours des testeurs de la bêta** :
+  - **Accueil** : quand toutes les caméras sont masquées (une seule caméra
+    masquée, par exemple), l'accueil le dit et propose de les afficher, au
+    lieu de « Aucune caméra activée » ; le bouton « N caméras masquées » est
+    maintenant dans la barre au-dessus des vignettes, bien visible ;
+  - **Statistiques** : recliquer sur la période déjà choisie ne laisse plus
+    le graphique sur « Chargement… ».
+- **Recherche de caméras** : quand ONVIF refuse le mot de passe (fréquent
+  sur les enregistreurs Dahua, où ONVIF a ses propres comptes), les adresses
+  RTSP habituelles sont quand même essayées ; les sonnettes Doorbird sont
+  reconnues (`/mpeg/media.amp`). D'après un retour du forum HACF.
+- **RustNVR ne s'arrête plus par manque de mémoire après un trajet** : la
+  vidéo d'un trajet (notification, export) ouvrait toutes ses caméras dans
+  un seul FFmpeg, qui gardait en mémoire les images des suivantes (jusqu'à
+  1,7 Go, tué dans un conteneur de 2 Go) ; chaque caméra est maintenant
+  convertie seule, puis les morceaux sont recollés (≈ 220 Mo au plus). Et
+  si le système tue un FFmpeg (clip, time-lapse, conversion), seul ce
+  travail échoue : le service ne s'arrête plus en entier (`OOMPolicy=continue`).
 - **Lecture : choisir une date** affiche de nouveau la vidéo du jour (le
   dernier enregistrement de la journée) ; il fallait passer par un
   événement.
