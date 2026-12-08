@@ -35,6 +35,8 @@ export interface Capabilities {
   usage?: boolean
   /** USB webcams (V4L2) can be added as cameras (`usb` in the camera input, `/devices/video` lists them). */
   usb_cameras?: boolean
+  /** Stop and restart from Paramètres → Système (`/system/power`, `/system/restart`, `/system/stop`). */
+  power?: boolean
   /** Port of the RTSP republication (`rtsp://host:port/<camera>`, `/<camera>/sub`), while it is served. */
   restream_port?: number | null
   /** The republication only listens on the server itself (127.0.0.1). */
@@ -42,6 +44,13 @@ export interface Capabilities {
 }
 
 export type CapabilityKey = Exclude<keyof Capabilities, 'api_version' | 'restream_port' | 'restream_local_only'>
+
+/** `GET /system/power`: what runs RustNVR, and why a button cannot be used (null: it can). */
+export interface PowerInfo {
+  manager: 'systemd' | 'home_assistant' | 'docker' | 'none'
+  restart_unavailable: string | null
+  stop_unavailable: string | null
+}
 
 export interface SystemInfo {
   version: string
@@ -609,8 +618,10 @@ export interface Destination {
   used_by: string[]
   /** Only filled by GET /storage. */
   recordings_bytes: number | null
-  /** Days until its disk is full at its own write rate (GET /storage, ≥ 1 h of recordings, not S3/SFTP). */
+  /** Days until its disk is full at its own write rate (GET /storage, ≥ 1 h of recordings, a camera recording to it, not S3/SFTP; null when steady). */
   estimated_days_until_full?: number | null
+  /** Its retention frees the space as fast as it is written (GET /storage). */
+  steady?: boolean
 }
 
 export interface DestinationInput {
@@ -689,6 +700,8 @@ export interface Storage {
   days: DayStorage[]
   fill_rate_bytes_per_day: number | null
   estimated_days_until_full: number | null
+  /** The retention of the local disk frees the space as fast as it is written. */
+  steady: boolean
   retention_configured: boolean
   computed_at_ms: number
 }

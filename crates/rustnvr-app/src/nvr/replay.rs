@@ -179,9 +179,10 @@ pub(super) async fn replay(
         let (r, c, d, f) = (root.clone(), camera.clone(), day.clone(), file.clone());
         let jpeg = blocking(move || captures::read(&r, &c, &d, &f)).await?;
         let started = std::time::Instant::now();
-        // A kept picture is from the past: the night follows the hours.
+        // The confidence threshold of the picture's own time and night
+        // vision (the hours when it was not noted), as when it was taken.
         let mut found = ai
-            .analyze(&jpeg, None)
+            .analyze_as_of(&jpeg, capture.at_ms, capture.night_vision)
             .await
             .map_err(|e| ControlError::Internal(format!("reconnaissance : {e}")))?;
         // On the kept picture itself (the sub stream's): fewer plates are
@@ -235,6 +236,7 @@ mod tests {
             line: line.map(str::to_owned),
             provider: "onnx".into(),
             ms: 1,
+            night_vision: None,
             found: Vec::new(),
             kept: Vec::new(),
         };

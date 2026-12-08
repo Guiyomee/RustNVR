@@ -459,7 +459,11 @@ fn tls_config(ca_file: Option<&Path>) -> Result<ClientConfig, String> {
     if roots.is_empty() {
         return Err("TLS : aucun certificat d'autorité utilisable".to_owned());
     }
-    ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    // rustls 0.23.48 deprecates `ring` (no post-quantum key exchange); kept
+    // as is until moving to `aws-lc-rs`, a change of its own.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    ClientConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())
         .map(|b| b.with_root_certificates(roots).with_no_client_auth())

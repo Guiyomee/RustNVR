@@ -238,6 +238,10 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   (Debian, Proxmox) : un service root séparé télécharge, vérifie et installe
   la version demandée ; sous Docker, les commandes à lancer (⚠ unité
   systemd pas encore essayée sur un vrai LXC).
+- Redémarrer ou arrêter RustNVR depuis Paramètres → Système (2026.12.01,
+  issue #31) : arrêt propre, relance par systemd ou Docker ; arrêt grisé
+  sous Docker, les deux dans Home Assistant (test d'intégration ; ⚠ pas
+  encore sur un vrai LXC ni un vrai Docker).
 - ARM 64 bits (2026.11.11) : archive `linux-aarch64` compilée en croisé
   depuis Debian 12 par `release.sh` (mise à jour d'un Raspberry Pi 4 sous
   Raspberry Pi OS 13 essayée, ONNX Runtime compris), image Docker

@@ -158,6 +158,11 @@ fn inside(x: f32, y: f32, poly: &[[f32; 2]]) -> bool {
 }
 
 impl Detector {
+    /// Width and height of the analysed pictures.
+    pub fn size(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+
     /// Detector for `width`×`height` grey pictures analysed `fps` times per second.
     pub fn new(width: usize, height: usize, fps: u32, settings: &MotionSettings) -> Self {
         let mut zones: Vec<Zone> = settings

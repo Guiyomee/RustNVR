@@ -48,7 +48,7 @@ function Snapshot({ camera, stamp }: { camera: Camera; stamp: number }) {
       </div>
     )
   }
-  return <img src={snapshotUrl(camera.id, stamp)} alt={t(`Image actuelle de ${camera.name}`, `Current picture of ${camera.name}`)} className="h-full w-full object-cover" onError={() => setFailed(stamp)} />
+  return <img src={snapshotUrl(camera.id, stamp)} alt={t(`Image actuelle de ${camera.name}`, `Current picture of ${camera.name}`)} className="h-full w-full object-fill" onError={() => setFailed(stamp)} />
 }
 
 
@@ -161,6 +161,9 @@ export function MotionPanel({ camera }: { camera: Camera }) {
   const ai = useCapability('ai') === true
   const aiView = useAsync(() => (ai && !demo ? getAi() : Promise.resolve(null)), [ai, demo])
   const offered = offeredObjects(aiView.data ?? null)
+  // The editors show the whole picture, whatever its shape (5120×1552 dual
+  // lens, 4:3 doorbell): zones are fractions of the full picture.
+  const aspect = camera.width && camera.height ? camera.width / camera.height : 16 / 9
   const loaded = useAsync(() => (demo || !available ? Promise.resolve(DEFAULTS) : getMotion(camera.id)), [camera.id, demo, available])
   const [draft, setDraft] = useState<MotionSettings | null>(null)
   const [busy, setBusy] = useState(false)
@@ -315,6 +318,7 @@ export function MotionPanel({ camera }: { camera: Camera }) {
           onChange={(zones) => edit({ zones })}
           objects={s.objects && s.objects.length > 0 ? s.objects : offered}
           disabled={reason !== null}
+          aspect={aspect}
           background={demo ? <CameraPlayer camera={camera} active={false} /> : snapshots ? <Snapshot camera={camera} stamp={shot} /> : null}
         />
         {s.zones.length > 0 && (
@@ -342,6 +346,7 @@ export function MotionPanel({ camera }: { camera: Camera }) {
           onChange={(lines) => edit({ lines })}
           objects={offered}
           disabled={reason !== null}
+          aspect={aspect}
           background={demo ? <CameraPlayer camera={camera} active={false} /> : snapshots ? <Snapshot camera={camera} stamp={shot} /> : null}
         />
       </div>
@@ -352,6 +357,7 @@ export function MotionPanel({ camera }: { camera: Camera }) {
           masks={s.masks ?? []}
           onChange={(masks) => edit({ masks })}
           disabled={reason !== null}
+          aspect={aspect}
           background={demo ? <CameraPlayer camera={camera} active={false} /> : snapshots ? <Snapshot camera={camera} stamp={shot} /> : null}
         />
       </div>

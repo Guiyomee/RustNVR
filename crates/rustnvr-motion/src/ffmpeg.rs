@@ -9,7 +9,9 @@ use rustnvr_stream::LiveTap;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::{
+    AsyncBufReadExt as _, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, BufReader,
+};
 use tokio::process::{Child, ChildStderr, ChildStdin, Command};
 use tokio::sync::Semaphore;
 use tokio::sync::broadcast::error::RecvError;
@@ -216,11 +218,17 @@ pub enum FeedEnd {
 
 /// Writes the frames of `source` as fragmented MP4, starting with the init
 /// segment of `first` (a key frame, written too), until the stream changes.
+///
+/// From `renew_at` on, it stops before the next key frame with
+/// `Restart("renewed")`: FFmpeg's MP4 reader keeps a little state for every
+/// frame it reads (about 2.7 MB per hour of video), so a long-running
+/// process is replaced by a fresh one, which starts at that key frame.
 pub async fn feed(
     first: VideoFrame,
     backlog: Vec<VideoFrame>,
     mut rx: tokio::sync::broadcast::Receiver<VideoFrame>,
-    stdin: &mut ChildStdin,
+    stdin: &mut (impl AsyncWrite + Unpin),
+    renew_at: tokio::time::Instant,
 ) -> std::io::Result<FeedEnd> {
     stdin.write_all(&fmp4::init_segment(&first.params)).await?;
     let mut muxer = LiveMuxer::tolerant(&first);
@@ -232,6 +240,9 @@ pub async fn feed(
     loop {
         match rx.recv().await {
             Ok(f) => {
+                if f.is_key && tokio::time::Instant::now() >= renew_at {
+                    return Ok(FeedEnd::Restart("renewed"));
+                }
                 if !push(stdin, &mut muxer, f).await? {
                     return Ok(FeedEnd::Restart("stream changed"));
                 }
@@ -244,7 +255,7 @@ pub async fn feed(
 
 /// Muxes and writes one frame; false if the stream changed.
 async fn push(
-    stdin: &mut ChildStdin,
+    stdin: &mut (impl AsyncWrite + Unpin),
     muxer: &mut LiveMuxer,
     f: VideoFrame,
 ) -> std::io::Result<bool> {
@@ -497,6 +508,60 @@ fn last_jpeg(data: &[u8]) -> Option<&[u8]> {
 mod tests {
     use super::*;
     use rustnvr_core::VideoCodec;
+
+    fn frame(seq: u64, is_key: bool) -> VideoFrame {
+        VideoFrame {
+            session: 1,
+            seq,
+            params: Arc::new(VideoParams {
+                codec: VideoCodec::H264,
+                rfc6381_codec: "avc1.42C01E".into(),
+                width: 320,
+                height: 240,
+                clock_rate: 90_000,
+                sample_entry: Bytes::from_static(&[0, 0, 0, 8, b'a', b'v', b'c', b'1']),
+            }),
+            pts: seq as i64 * 3600,
+            is_key,
+            wall_time: std::time::SystemTime::now(),
+            loss: 0,
+            audio: None,
+            data: Bytes::from(vec![0; 10]),
+        }
+    }
+
+    #[tokio::test]
+    async fn feeding_is_renewed_at_a_key_frame_only() {
+        let (tx, rx) = tokio::sync::broadcast::channel(16);
+        // Already due: the non-key frames still go through, the key frame ends it.
+        for seq in 1..4 {
+            tx.send(frame(seq, false)).expect("send");
+        }
+        tx.send(frame(4, true)).expect("send");
+        let mut out = Vec::new();
+        let end = feed(
+            frame(0, true),
+            Vec::new(),
+            rx,
+            &mut out,
+            tokio::time::Instant::now(),
+        )
+        .await
+        .expect("feed");
+        assert!(matches!(end, FeedEnd::Restart("renewed")));
+        assert!(!out.is_empty());
+
+        // Not due: the key frame is fed and the end of the tap closes it.
+        let (tx, rx) = tokio::sync::broadcast::channel(16);
+        tx.send(frame(1, false)).expect("send");
+        tx.send(frame(2, true)).expect("send");
+        drop(tx);
+        let later = tokio::time::Instant::now() + Duration::from_secs(3600);
+        let end = feed(frame(0, true), Vec::new(), rx, &mut Vec::new(), later)
+            .await
+            .expect("feed");
+        assert!(matches!(end, FeedEnd::Closed));
+    }
 
     #[test]
     fn draws_one_box_per_object() {

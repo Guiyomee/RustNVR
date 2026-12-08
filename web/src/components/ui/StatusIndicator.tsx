@@ -12,14 +12,6 @@ export const toneText: Record<Tone, string> = {
   neutral: 'text-muted',
 }
 
-const toneDot: Record<Tone, string> = {
-  ok: 'bg-ok',
-  warn: 'bg-warn',
-  err: 'bg-err',
-  info: 'bg-info',
-  neutral: 'bg-muted',
-}
-
 export const cameraStatusInfo: Record<CameraStatus, { tone: Tone; label: string }> = {
   online: { tone: 'ok', label: t('En ligne', 'Online') },
   connecting: { tone: 'warn', label: t('Connexion…', 'Connecting…') },
@@ -38,18 +30,6 @@ const icons: Record<CameraStatus, typeof CircleCheck> = {
   stopped: CirclePause,
   disabled: CircleOff,
   paused: CirclePause,
-}
-
-/** A dot (or icon) plus a label: state is never conveyed by color alone. */
-export function StatusDot({ tone, label, pulse = false }: { tone: Tone; label: string; pulse?: boolean }) {
-  return (
-    <span className="inline-flex items-center gap-1.5 text-xs">
-      <span className={`relative inline-flex size-2 rounded-full ${toneDot[tone]}`} aria-hidden>
-        {pulse && <span className={`absolute inset-0 animate-ping rounded-full opacity-60 ${toneDot[tone]}`} />}
-      </span>
-      <span className={toneText[tone]}>{label}</span>
-    </span>
-  )
 }
 
 export function CameraStatusBadge({ status, demo = false }: { status: CameraStatus; demo?: boolean }) {

@@ -8,6 +8,11 @@ précautions) sont sur la page de chaque
 ## Non publiée
 
 ### Nouveautés
+- **Redémarrer ou arrêter RustNVR depuis l'interface** : Paramètres →
+  Système (administrateurs). Les enregistrements en cours se terminent
+  proprement ; systemd ou Docker relance RustNVR après un redémarrage.
+  « Arrêter » n'est proposé que hors Docker (le conteneur repartirait) ; dans
+  Home Assistant, l'app se gère depuis Home Assistant.
 - **Moins de faux mouvements la nuit**, deux cases dans l'onglet Détection
   de chaque caméra :
   - « **Ignorer les petites taches** (pluie, neige, insectes, feuilles) » :
@@ -51,6 +56,79 @@ précautions) sont sur la page de chaque
   et « RustNVR Proxy » (la version 1.2.0 le signalait déjà).
 
 ### Corrections
+- **Vidéo des trajets avec une caméra qui annonce un micro sans son** :
+  quand une caméra (ici un EZVIZ) déclare une piste son mais n'envoie
+  jamais de son, la vidéo d'un trajet qui passait aussi par une caméra avec
+  du son attendait ce son en gardant toutes les images en mémoire (1,5 Go
+  en quelques secondes) et était arrêtée faute de mémoire : la notification
+  partait sans vidéo, et l'export d'un trajet pouvait échouer de même.
+  Cette caméra est maintenant traitée comme sans son (silence).
+- **La détection de mouvement ne grossit plus avec le temps** : le FFmpeg
+  qui lit l'image de chaque caméra gardait un peu de mémoire pour chaque
+  image lue (≈ 2,7 Mo par heure et par caméra : 18 Mo au départ, 72 Mo
+  après 20 h). Il est désormais remplacé par un neuf toutes les heures, sur
+  une image clé, sans trou dans la détection ni réapprentissage du fond.
+- **≈ 100 Mo de mémoire en moins avec l'IA sur la puce Intel ou une carte
+  NVIDIA** : ONNX Runtime gardait une seconde copie des poids du modèle,
+  préparée pour ses propres calculs sur le processeur, qui ne servait pas
+  quand la puce fait le travail (YOLOX-m avec OpenVINO : 417 → 313 Mo,
+  même vitesse).
+- **Une caméra en pause n'est plus « hors ligne »** : la barre du haut
+  passait à « Dégradé · 3 / 5 caméras » dès qu'on mettait une caméra en
+  pause ; elle dit maintenant « Opérationnel · 3 / 3 caméras · 2 en pause »,
+  et « Dégradé » reste pour les vraies pannes. Dans Caméras, son
+  enregistrement dit « En pause » au lieu de « Interrompu ».
+- **Le stockage ne parcourt plus tout le NAS chaque minute** : la barre du
+  haut demande les chiffres du stockage toutes les minutes, et le serveur
+  mesurait alors chaque fichier vidéo (≈ 5 s pour 90 000 fichiers sur un
+  NAS, disques réveillés) ; il les lit maintenant dans l'index des
+  enregistrements. Sans base de données, les chiffres sont gardés 5 min.
+- **Trajets : une caméra supprimée ne bloque plus la page** : les flèches
+  vers une caméra supprimée faisaient refuser chaque enregistrement des
+  trajets (« caméra inconnue ») ; elles ne sont plus affichées.
+- **Stockage : « plein dans N j » tient compte de la conservation** : un
+  disque dont la conservation libère la place au rythme où il se remplit est
+  dit « stable » au lieu d'annoncer une date (le NAS gardé 20 jours affichait
+  « plein dans ≈ 9 j ») ; un disque où aucune caméra n'enregistre n'a plus
+  d'estimation.
+- **Export et protection, jours de changement d'heure** : la fin d'un
+  extrait est bornée à 23:59:59 du jour choisi, même les jours de 23 ou
+  25 heures.
+- **Son dans un format non pris en charge : le journal le dit** : quand
+  « Enregistrer le son » est coché mais que la caméra envoie son son dans un
+  format que RustNVR n'enregistre pas encore (G.726, ADPCM… sur certaines
+  V380), le journal nomme ce format au lieu de faire comme si la caméra
+  n'avait pas de son ; la vidéo s'enregistre toujours, sans le son.
+- **« Analyser de nouveau » garde le seuil de l'image** : le rejeu de l'IA
+  sur une image gardée appliquait le seuil de confiance de l'heure du rejeu,
+  et le seuil de nuit dès que la vision de nuit de la caméra n'était pas
+  connue ; une voiture vue à 51 % de nuit par une caméra filmant en couleur
+  pouvait disparaître au rejeu. Il prend maintenant l'heure de l'image et
+  l'état de la vision de nuit noté avec elle (images gardées à partir de
+  cette version ; les plus anciennes suivent les heures de nuit).
+- **Enregistrement continu malgré un NVR qui recule son horloge** : quand
+  l'horodatage d'une image recule un peu (2 s au plus), comme le font
+  certains NVR Dahua qui relaient une caméra d'une autre marque, l'image est
+  recalée au lieu de couper le fichier ; avant, jusqu'à 2 s de vidéo étaient
+  perdues à chaque fois. Un recul plus grand coupe toujours le fichier, et
+  le journal donne maintenant sa valeur (`step_ms`).
+- **Direct H.265 converti sur la puce graphique** : quand la puce n'arrive
+  pas à décoder un flux H.265 (« Could not find ref with POC 0 »), c'est le
+  processeur qui décode et la puce qui garde l'encodage, la partie lourde ;
+  avant, toute la conversion repartait sur le processeur.
+- **Zones de détection, lignes de passage et masques sur toute l'image** :
+  sur une caméra qui n'est pas en 16:9 (double objectif très large comme la
+  Reolink Duo 2V, sonnette en 4:3), l'éditeur coupait les côtés ou le haut
+  et le bas de l'image. Il montre maintenant l'image entière. Les zones déjà
+  dessinées sur ces caméras apparaissent là où la détection les a toujours
+  appliquées : un coup d'œil pour les vérifier.
+- **Son du direct** : le bouton du son marche aussi sur le mur d'images et
+  les vignettes de l'accueil ; avant, il ramenait au mur ou ouvrait la
+  caméra au lieu d'activer le son. Le bouton est aussi plus grand, plus
+  facile à toucher sur une tablette.
+- **Refus d'un reverse proxy** : quand un proxy ou un pare-feu placé devant
+  RustNVR refuse une requête (souvent une suppression, méthode DELETE),
+  l'interface le dit au lieu d'un simple « Erreur HTTP 403 ».
 - **Retours des testeurs de la bêta** :
   - **Accueil** : quand toutes les caméras sont masquées (une seule caméra
     masquée, par exemple), l'accueil le dit et propose de les afficher, au

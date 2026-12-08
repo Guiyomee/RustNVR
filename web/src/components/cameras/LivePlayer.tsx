@@ -242,12 +242,19 @@ export function LivePlayer({
       {status.kind === 'playing' && hasAudio && (
         <button
           type="button"
-          onClick={() => setMuted((m) => !m)}
+          // The player often sits in a clickable tile (wall, overview): the
+          // sound button must not also open or close it.
+          onClick={(e) => {
+            e.stopPropagation()
+            setMuted((m) => !m)
+          }}
+          onKeyDown={(e) => e.stopPropagation()}
           aria-label={muted ? t('Activer le son du direct', 'Turn live sound on') : t('Couper le son du direct', 'Mute live sound')}
           title={muted ? t('Activer le son', 'Turn sound on') : t('Couper le son', 'Mute')}
-          className="absolute right-2 bottom-2 rounded bg-black/60 p-1.5 text-white hover:bg-black/80"
+          // About 44 px, easy to hit with a finger; above the wall's clock.
+          className="absolute right-3 bottom-8 rounded-lg bg-black/60 p-2.5 text-white hover:bg-black/80"
         >
-          {muted ? <VolumeX className="size-4" /> : <Volume2 className="size-4" />}
+          {muted ? <VolumeX className="size-6" /> : <Volume2 className="size-6" />}
         </button>
       )}
       {/* No « Live » badge: an online camera is obviously live, and the top

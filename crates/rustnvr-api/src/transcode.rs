@@ -46,6 +46,9 @@ pub struct LiveSettings {
     /// Graphics card for the conversions: filled by the server from the test
     /// of `live.hwaccel` (a value given here is ignored).
     pub hw: Option<crate::hwaccel::HwEncoder>,
+    /// With `hw`: the card decodes too (else the processor decodes and the
+    /// card only encodes).
+    pub decode_on_card: bool,
 }
 
 impl From<&LiveConfig> for LiveSettings {
@@ -55,6 +58,7 @@ impl From<&LiveConfig> for LiveSettings {
             ffmpeg: c.ffmpeg.clone(),
             max_bitrate_kbps: c.max_bitrate_kbps,
             hw: None,
+            decode_on_card: true,
         }
     }
 }
@@ -80,11 +84,21 @@ type Running = HashMap<String, (LiveTap, watch::Receiver<Option<String>>)>;
 #[derive(Default)]
 pub(crate) struct Transcoders {
     running: Mutex<Running>,
+    /// Streams whose decoding failed on the graphics card: the processor
+    /// decodes them from then on (until RustNVR restarts).
+    cpu_decode: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Transcoders {
     fn running(&self) -> std::sync::MutexGuard<'_, Running> {
         self.running.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn decode_failed(&self, key: &str) -> bool {
+        self.cpu_decode
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(key)
     }
 
     /// Returns the conversion of `source`, starting it if needed.
@@ -109,13 +123,32 @@ impl Transcoders {
 
         let this = self.clone();
         let out = tap.clone();
+        let mut settings = settings;
+        if self.decode_failed(&key) {
+            settings.decode_on_card = false;
+        }
         tokio::spawn(async move {
             tracing::info!(stream = %key, "starting live H.264 conversion");
             let camera = key
                 .split('/')
                 .next()
                 .and_then(|c| rustnvr_core::CameraId::new(c).ok());
-            match supervise(&source, &out, &settings, camera.as_ref(), &shutdown).await {
+            let remember = || {
+                this.cpu_decode
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(key.clone());
+            };
+            match supervise(
+                &source,
+                &out,
+                &settings,
+                camera.as_ref(),
+                &shutdown,
+                remember,
+            )
+            .await
+            {
                 Ok(()) => {
                     tracing::info!(stream = %key, "live H.264 conversion stopped (no viewer)")
                 }
@@ -146,6 +179,7 @@ async fn supervise(
     settings: &LiveSettings,
     camera: Option<&rustnvr_core::CameraId>,
     shutdown: &CancellationToken,
+    decode_failed: impl Fn(),
 ) -> Result<(), String> {
     let mut settings = settings.clone();
     let mut session = 0;
@@ -154,6 +188,13 @@ async fn supervise(
         match run_ffmpeg(source, out, &settings, camera, session, shutdown).await {
             Ok(Exit::Idle | Exit::Shutdown) => return Ok(()),
             Ok(Exit::SourceChanged) => continue,
+            // The card decoding and encoding: the processor decodes, the
+            // card still encodes.
+            Err(reason) if settings.hw.is_some() && settings.decode_on_card => {
+                tracing::warn!(%reason, "live conversion failed on the graphics card: decoded by the processor, still encoded by the card");
+                settings.decode_on_card = false;
+                decode_failed();
+            }
             // On the graphics card: once more on the processor.
             Err(reason) if settings.hw.is_some() => {
                 tracing::warn!(%reason, "live conversion failed on the graphics card: redone on the processor");
@@ -169,7 +210,11 @@ fn ffmpeg_args(s: &LiveSettings) -> Vec<String> {
     let buf = format!("{}k", 2 * s.max_bitrate_kbps);
     let hw = s.hw.as_ref();
     let encoder = crate::hwaccel::live_encoder_args(hw, &rate, &buf);
-    let input = crate::hwaccel::input_args(hw);
+    let input = if s.decode_on_card {
+        crate::hwaccel::input_args(hw)
+    } else {
+        crate::hwaccel::encoder_only_input_args(hw)
+    };
     [
         "-hide_banner",
         "-nostats",
@@ -733,6 +778,20 @@ mod tests {
         );
         // Same output format as on the processor.
         assert!(text.ends_with("-flush_packets 1 pipe:1"), "{text}");
+
+        // The card's decoder gave up: the processor decodes, the card
+        // still encodes.
+        let encode_only = LiveSettings {
+            decode_on_card: false,
+            ..card
+        };
+        let text = ffmpeg_args(&encode_only).join(" ");
+        assert!(!text.contains("-hwaccel"), "{text}");
+        assert!(text.contains("-filter_hw_device va"), "{text}");
+        assert!(
+            text.contains("-vf format=nv12,hwupload -c:v h264_vaapi"),
+            "{text}"
+        );
     }
 
     fn h264_params() -> VideoParams {

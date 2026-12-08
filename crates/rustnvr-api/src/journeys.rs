@@ -258,9 +258,12 @@ pub fn clock(ms: i64) -> String {
         .unwrap_or_default()
 }
 
-/// `GET /journeys/settings`: the arrows between cameras.
+/// `GET /journeys/settings`: the arrows between cameras, without those of
+/// a camera deleted since (they would make every save of the page refused).
 pub(crate) async fn settings(State(state): State<Arc<ApiState>>) -> Json<JourneySettings> {
-    Json(state.journeys())
+    let cameras = state.cameras();
+    let ids: Vec<&str> = cameras.iter().map(|c| c.id.as_str()).collect();
+    Json(state.journeys().without_missing(&ids))
 }
 
 /// `PUT /journeys/settings` (administrators): replaces the arrows.

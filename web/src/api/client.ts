@@ -95,7 +95,16 @@ async function apiRequest<T>(method: string, path: string, body: unknown, timeou
       code = body.error.code
       message = body.error.message
     } catch {
-      // Not a JSON error body (proxy, old server…): keep the generic message.
+      // Not a JSON error body: RustNVR always explains a refusal, so a bare
+      // 403 / 405 comes from something in front of it (reverse proxy, web
+      // application firewall blocking PUT or DELETE). Other statuses keep
+      // the generic message.
+      if (response.status === 403 || response.status === 405) {
+        message = t(
+          `Refusé avant d'arriver à RustNVR (HTTP ${response.status}) : un reverse proxy ou un pare-feu devant lui bloque cette requête (souvent les méthodes PUT ou DELETE).`,
+          `Refused before reaching RustNVR (HTTP ${response.status}): a reverse proxy or firewall in front of it blocks this request (often the PUT or DELETE methods).`,
+        )
+      }
     }
     throw new ApiError('http', message, response.status, code)
   }

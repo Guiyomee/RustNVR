@@ -128,15 +128,41 @@ pub(crate) fn select_video_stream(session: &Session<Described>) -> Result<usize,
 /// Index of the audio stream to record: AAC (kept as is) first, else G.711
 /// (converted to Opus).
 pub(crate) fn select_audio_stream(session: &Session<Described>) -> Option<usize> {
-    let streams = session.streams();
-    streams
+    audio_choice(&tracks(session))
+}
+
+/// Media and encoding name of each stream of `session`.
+fn tracks(session: &Session<Described>) -> Vec<(&str, &str)> {
+    session
+        .streams()
         .iter()
-        .position(|s| s.media() == "audio" && s.encoding_name() == "mpeg4-generic")
+        .map(|s| (s.media(), s.encoding_name()))
+        .collect()
+}
+
+/// Index of the audio track to record among `(media, encoding)` tracks.
+fn audio_choice(tracks: &[(&str, &str)]) -> Option<usize> {
+    tracks
+        .iter()
+        .position(|&(m, e)| m == "audio" && e == "mpeg4-generic")
         .or_else(|| {
-            streams.iter().position(|s| {
-                s.media() == "audio" && Law::from_encoding(s.encoding_name()).is_some()
-            })
+            tracks
+                .iter()
+                .position(|&(m, e)| m == "audio" && Law::from_encoding(e).is_some())
         })
+}
+
+/// Encodings of the audio tracks offered when none can be recorded (G.726,
+/// ADPCM…): empty when there is no audio track at all, or one is usable.
+fn unsupported_audio(tracks: &[(&str, &str)]) -> Vec<String> {
+    if audio_choice(tracks).is_some() {
+        return Vec::new();
+    }
+    tracks
+        .iter()
+        .filter(|(m, _)| *m == "audio")
+        .map(|(_, e)| (*e).to_owned())
+        .collect()
 }
 
 /// Most audio frames kept while waiting for the next video frame (≈ 16 s of
@@ -195,6 +221,13 @@ impl RtspSession {
         let session = describe(target, opts, group).await?;
         let index = select_video_stream(&session)?;
         let audio = if opts.audio {
+            let unsupported = unsupported_audio(&tracks(&session));
+            if !unsupported.is_empty() {
+                tracing::warn!(
+                    formats = %unsupported.join(", "),
+                    "the camera's sound is in a format RustNVR does not record (only AAC and G.711): recording without sound"
+                );
+            }
             select_audio_stream(&session)
         } else {
             None
@@ -580,7 +613,7 @@ fn h265_has_irap(mut data: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::h265_has_irap;
+    use super::{audio_choice, h265_has_irap, unsupported_audio};
 
     fn au(nal_types: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
@@ -600,5 +633,21 @@ mod tests {
         assert!(!h265_has_irap(&au(&[9, 8]))); // RASL
         // Truncated length prefix.
         assert!(!h265_has_irap(&[0, 0, 0, 9, 21 << 1]));
+    }
+
+    #[test]
+    fn an_unsupported_sound_format_is_named() {
+        let video = ("video", "h264");
+        // AAC first, else G.711.
+        let aac = [video, ("audio", "pcmu"), ("audio", "mpeg4-generic")];
+        assert_eq!(audio_choice(&aac), Some(2));
+        assert_eq!(audio_choice(&[video, ("audio", "pcma")]), Some(1));
+        assert!(unsupported_audio(&aac).is_empty());
+        // A V380 in G.726: no track to record, and its format is named.
+        let g726 = [video, ("audio", "g726-32")];
+        assert_eq!(audio_choice(&g726), None);
+        assert_eq!(unsupported_audio(&g726), ["g726-32"]);
+        // No audio track at all: nothing to name.
+        assert!(unsupported_audio(&[video]).is_empty());
     }
 }

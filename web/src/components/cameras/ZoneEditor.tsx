@@ -21,8 +21,11 @@ export function ZoneEditor({
   onChange,
   disabled = false,
   objects = [],
+  aspect = 16 / 9,
 }: {
   background: ReactNode
+  /** Width / height of the camera picture: the editor shows it whole. */
+  aspect?: number
   zones: MotionZone[]
   onChange: (zones: MotionZone[]) => void
   disabled?: boolean
@@ -41,14 +44,15 @@ export function ZoneEditor({
   }
   const update = (i: number, fn: (z: MotionZone) => MotionZone) => onChange(zones.map((z, k) => (k === i ? fn(z) : z)))
   const current = zones[selected] as MotionZone | undefined
+  const H = 1000 / aspect
 
   return (
     <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_280px]">
-      <div className="relative aspect-video overflow-hidden rounded-md border border-line bg-bg-2">
+      <div className="relative overflow-hidden rounded-md border border-line bg-bg-2" style={{ aspectRatio: aspect }}>
         <div className="absolute inset-0">{background}</div>
         <svg
           ref={svgRef}
-          viewBox="0 0 1000 562.5"
+          viewBox={`0 0 1000 ${H}`}
           preserveAspectRatio="none"
           className={`absolute inset-0 h-full w-full touch-none ${current && !disabled ? 'cursor-crosshair' : ''}`}
           role="application"
@@ -68,7 +72,7 @@ export function ZoneEditor({
         >
           {zones.map((z, i) => {
             const color = COLORS[i % COLORS.length]
-            const pts = z.points.map(([x, y]) => `${x * 1000},${y * 562.5}`).join(' ')
+            const pts = z.points.map(([x, y]) => `${x * 1000},${y * H}`).join(' ')
             return (
               <g key={i} opacity={i === selected ? 1 : 0.55}>
                 {z.points.length >= 3 && <polygon points={pts} fill={color} fillOpacity={0.18} stroke={color} strokeWidth={3} />}
@@ -77,7 +81,7 @@ export function ZoneEditor({
                   <circle
                     key={k}
                     cx={x * 1000}
-                    cy={y * 562.5}
+                    cy={y * H}
                     r={i === selected ? 10 : 7}
                     fill={color}
                     stroke="#0b1220"

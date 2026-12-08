@@ -444,6 +444,9 @@ les réglages actuels et montre, image par image, ce qui change : « Avant :
 rien · Maintenant : Personne 78 % ». Pour choisir un modèle (nano, tiny, s,
 ou un fichier YOLOX plus gros), un score minimal ou des zones sur ses propres
 images, sans attendre de nouveaux événements. 200 images au plus par rejeu.
+Le seuil de confiance appliqué est celui de l'image : jour ou nuit selon son
+heure et, avec « la vision de nuit de la caméra », l'état noté avec l'image
+(les images gardées avant la 2026.12.01 suivent les heures de nuit).
 Avec « Lire les plaques », la plaque de chaque véhicule trouvé est lue aussi
 (« Voiture 64 % (AB123CD) ») ; sur l'image gardée elle-même, celle du flux
 secondaire, donc moins souvent qu'en direct, qui lit les plaques sur une image

@@ -168,6 +168,9 @@ pub fn server_config(cert: &Path, key: &Path) -> Result<(Arc<ServerConfig>, Stri
     let print = fingerprint(first);
     let key = PrivateKeyDer::from_pem_file(key)
         .map_err(|e| format!("web.tls_key {}: {e}", key.display()))?;
+    // rustls 0.23.48 deprecates `ring` (no post-quantum key exchange); kept
+    // as is until moving the server to `aws-lc-rs`, a change of its own.
+    #[allow(deprecated)]
     let mut config =
         ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .with_safe_default_protocol_versions()

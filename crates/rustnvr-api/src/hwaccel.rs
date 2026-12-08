@@ -93,6 +93,23 @@ pub(crate) fn input_args(hw: Option<&HwEncoder>) -> Vec<String> {
     }
 }
 
+/// Input arguments when only the card's encoder is used: the processor
+/// decodes (some camera streams make the card's decoder give up, « Could not
+/// find ref with POC 0 », where the processor's decoder carries on), the
+/// card still encodes, which is the heavy part.
+pub(crate) fn encoder_only_input_args(hw: Option<&HwEncoder>) -> Vec<String> {
+    match hw {
+        Some(hw) if hw.api == HwApi::Vaapi => vec![
+            "-init_hw_device".to_owned(),
+            format!("vaapi=va:{}", hw.device.as_deref().unwrap_or_default()),
+            "-filter_hw_device".to_owned(),
+            "va".to_owned(),
+        ],
+        // NVENC takes pictures from memory; no card decoder: nothing to add.
+        _ => Vec::new(),
+    }
+}
+
 /// Filter chain: `filters` (processor), then what the card's encoder needs:
 /// 8-bit 4:2:0 pictures (10-bit H.265 cameras), uploaded for VAAPI. `None`:
 /// no filter needed.
@@ -530,6 +547,13 @@ mod tests {
             "-init_hw_device vaapi=va:/dev/dri/renderD128 -hwaccel vaapi -hwaccel_device va -filter_hw_device va"
         );
         assert_eq!(input_args(Some(&nvenc())).join(" "), "-hwaccel cuda");
+        // The processor decodes, the card encodes: no -hwaccel any more.
+        let only = encoder_only_input_args(Some(&vaapi())).join(" ");
+        assert!(only.starts_with("-init_hw_device vaapi=va:"), "{only}");
+        assert!(only.ends_with("-filter_hw_device va"), "{only}");
+        assert!(!only.contains("-hwaccel"), "{only}");
+        assert!(encoder_only_input_args(Some(&nvenc())).is_empty());
+        assert!(encoder_only_input_args(None).is_empty());
         assert_eq!(filter_chain(None, ""), None);
         assert_eq!(
             filter_chain(None, "scale=640:-2").as_deref(),

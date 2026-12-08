@@ -49,6 +49,7 @@ import type {
   Recording,
   Storage,
   SystemInfo,
+  PowerInfo,
   Timelapse,
   UpdateStatus,
   Webhook,
@@ -57,6 +58,9 @@ import type {
 
 export const getCapabilities = () => apiGet<Capabilities>('/capabilities')
 export const getSystem = () => apiGet<SystemInfo>('/system')
+export const getPower = () => apiGet<PowerInfo>('/system/power')
+export const restartServer = () => apiSend<null>('POST', '/system/restart', {})
+export const stopServer = () => apiSend<null>('POST', '/system/stop', {})
 export const getCameras = () => apiGet<Camera[]>('/cameras')
 // Camera management (only when capabilities.camera_management is true).
 export const createCamera = (input: CameraInput) => apiSend<Camera>('POST', '/cameras', input, 20_000)

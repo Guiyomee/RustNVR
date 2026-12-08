@@ -168,9 +168,26 @@ async fn add_edit_test_and_delete_a_camera_from_the_api() {
     assert_eq!(status, 200, "{report}");
     assert_eq!(report["video"]["codec"], "h264");
 
+    // An arrow between the two cameras, for the journeys.
+    let arrows = r#"{"links":[{"from":"nouvelle","to":"fixe"}]}"#;
+    let (status, body) = http(addr, "PUT", "/api/v1/journeys/settings", Some(arrows)).await;
+    assert_eq!(status, 200, "{body}");
+
     // Delete.
     let (status, _) = http(addr, "DELETE", "/api/v1/cameras/nouvelle", None).await;
     assert_eq!(status, 204);
+    // Its arrow is no longer shown, so the journeys page can be saved again.
+    let (status, journeys) = http(addr, "GET", "/api/v1/journeys/settings", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(journeys["links"], serde_json::json!([]), "{journeys}");
+    let (status, body) = http(
+        addr,
+        "PUT",
+        "/api/v1/journeys/settings",
+        Some(&journeys.to_string()),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
     let (status, _) = http(addr, "GET", "/api/v1/cameras/nouvelle", None).await;
     assert_eq!(status, 404);
     assert!(
@@ -908,4 +925,65 @@ async fn onvif_camera_record_and_restart() {
     let (status, _) = http(addr, "POST", "/api/v1/cameras/fixe/reboot", Some("{}")).await;
     assert_eq!(status, 400);
     nvr.shutdown().await;
+}
+
+/// « Redémarrer » / « Arrêter » of Paramètres → Système: the API says what
+/// this installation allows, and an allowed request reaches the program.
+#[tokio::test]
+async fn restart_and_stop_from_the_interface() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            r#"
+            [storage]
+            recordings_dir = "{rec}"
+            [metrics]
+            log_interval_seconds = 0
+            [web]
+            listen = "127.0.0.1:0"
+            static_dir = "/nonexistent-rustnvr-web"
+            "#,
+            rec = dir.path().join("rec").display()
+        ),
+    )
+    .unwrap();
+    let config = Config::load_with_env(&config_path, |_| None).unwrap();
+    let nvr = Nvr::start(&config, event_bus(64)).await.unwrap();
+    let addr = nvr.web_addr().unwrap();
+
+    let (status, caps) = http(addr, "GET", "/api/v1/capabilities", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(caps["power"], true);
+    let (status, power) = http(addr, "GET", "/api/v1/system/power", None).await;
+    assert_eq!(status, 200, "{power}");
+    // The answer depends on where the test runs (container, systemd, shell).
+    let asked = nvr.power_request();
+    let (path, expected) = if power["restart_unavailable"].is_null() {
+        (
+            "/api/v1/system/restart",
+            rustnvr_api::power::PowerAction::Restart,
+        )
+    } else {
+        assert!(power["stop_unavailable"].is_null(), "{power}");
+        ("/api/v1/system/stop", rustnvr_api::power::PowerAction::Stop)
+    };
+    // What cannot be undone here is refused, and asks nothing.
+    for (field, refused) in [
+        ("restart_unavailable", "/api/v1/system/restart"),
+        ("stop_unavailable", "/api/v1/system/stop"),
+    ] {
+        if power[field].is_string() {
+            let (status, body) = http(addr, "POST", refused, Some("{}")).await;
+            assert_eq!(status, 400, "{body}");
+        }
+    }
+    let (status, body) = http(addr, "POST", path, Some("{}")).await;
+    assert_eq!(status, 202, "{body}");
+    let got = tokio::time::timeout(Duration::from_secs(5), asked)
+        .await
+        .expect("the program hears the request");
+    assert_eq!(got, expected);
+    assert!(nvr.shutdown().await);
 }

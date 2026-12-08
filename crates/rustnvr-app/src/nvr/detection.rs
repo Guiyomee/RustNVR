@@ -502,10 +502,9 @@ async fn crossing(
             debug!(%camera, line, "crossing not checked: no picture");
             return;
         };
+        let night = night_vision(&shared, &camera).await;
         let started = std::time::Instant::now();
-        let analysed = ai
-            .analyze(&jpeg, night_vision(&shared, &camera).await)
-            .await;
+        let analysed = ai.analyze(&jpeg, night).await;
         rustnvr_core::usage::ai_analysis(&camera, started.elapsed());
         match analysed {
             Ok(objects) => {
@@ -525,6 +524,7 @@ async fn crossing(
                         line: Some(line.clone()),
                         provider: ai.provider().to_owned(),
                         ms: started.elapsed().as_millis() as u64,
+                        night_vision: night,
                         found: objects,
                         kept: seen.iter().map(|o| o.label.clone()).collect(),
                     },
@@ -856,6 +856,7 @@ async fn recognize(
                 line: None,
                 provider: ai.provider().to_owned(),
                 ms,
+                night_vision: night,
                 found,
                 kept: objects.iter().map(|o| o.label.clone()).collect(),
             },
@@ -1692,6 +1693,7 @@ pub(super) async fn set_settings(
             ffmpeg: shared.ffmpeg.clone(),
             max_bitrate_kbps: next.live_max_bitrate_kbps,
             hw: None,
+            decode_on_card: true,
         });
         api.set_low_space_percent(next.low_space_percent);
         api.set_default_destination(next.default_destination.clone());

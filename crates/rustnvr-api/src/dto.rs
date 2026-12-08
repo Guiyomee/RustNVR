@@ -62,6 +62,9 @@ pub struct CapabilitiesDto {
     /// USB webcams (V4L2) can be added as cameras (`usb` in the camera
     /// input, `/devices/video` lists them): Linux only.
     pub usb_cameras: bool,
+    /// Stop and restart from the interface (`/system/power`,
+    /// `/system/restart`, `/system/stop`).
+    pub power: bool,
     /// The activity log of the accounts (`GET /audit`) is kept.
     pub audit: bool,
     /// Resource use over time is kept (`GET /usage`, 7 days).
@@ -567,8 +570,12 @@ pub struct DestinationDto {
     /// Size of its finished segments (only in `GET /storage`, otherwise null).
     pub recordings_bytes: Option<u64>,
     /// Days until its disk is full at its own average write rate (only in
-    /// `GET /storage`, with at least one hour of recordings; otherwise null).
+    /// `GET /storage`, with at least one hour of recordings and a camera
+    /// recording to it; null when `steady`).
     pub estimated_days_until_full: Option<f64>,
+    /// Its retention frees the space as fast as it is written: it does not
+    /// fill up (only in `GET /storage`).
+    pub steady: bool,
 }
 
 /// Recordings of one UTC day, all cameras.
@@ -600,9 +607,12 @@ pub struct StorageDto {
     pub days: Vec<DayStorageDto>,
     /// Average write rate over the recorded span (needs at least one hour of recordings).
     pub fill_rate_bytes_per_day: Option<f64>,
-    /// Days until the disk is full at that rate. Not a retention policy: none exists yet.
+    /// Days until the local disk is full at that rate (same rules as its
+    /// destination: null when steady or when no camera records to it).
     pub estimated_days_until_full: Option<f64>,
-    /// Whether a retention policy exists (always false for now).
+    /// The retention of the local disk frees the space as fast as it is written.
+    pub steady: bool,
+    /// Whether at least one destination has a retention limit.
     pub retention_configured: bool,
     /// When these figures were computed (they are cached for 30 s).
     pub computed_at_ms: i64,

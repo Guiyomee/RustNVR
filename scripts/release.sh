@@ -10,6 +10,9 @@
 #   scripts/release.sh --github-only --github ../GitHub/RustNVR --github-branch beta
 #                                    # a pre-release (2026.12.1-rc.1 in Cargo): on the
 #                                    # beta branch, so that main and :latest stay
+#   ... --github-only ... --from 365ca31
+#                                    # exports that older commit of main (the one
+#                                    # rehearsed) instead of HEAD; same version
 #
 # 1. checks: clean tree pushed to origin/main, version of Cargo.toml, tag free;
 # 2. exports HEAD with LF line endings (git archive) and refuses any CR in it
@@ -34,7 +37,7 @@ set -euo pipefail
 say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31mErreur :\033[0m %s\n' "$*" >&2; exit 1; }
 
-VERSION="" NOTES="" OUT="" PREVIOUS="" GITHUB="" REHEARSE=0 GITHUB_ONLY=0 GITHUB_BRANCH=main
+VERSION="" NOTES="" OUT="" PREVIOUS="" GITHUB="" REHEARSE=0 GITHUB_ONLY=0 GITHUB_BRANCH=main FROM=HEAD
 while [ $# -gt 0 ]; do
     case "$1" in
         --notes) NOTES=${2:?}; shift 2 ;;
@@ -43,6 +46,7 @@ while [ $# -gt 0 ]; do
         --github) GITHUB=${2:?}; shift 2 ;;
         --github-only) GITHUB_ONLY=1; shift ;;
         --github-branch) GITHUB_BRANCH=${2:?}; shift 2 ;;
+        --from) FROM=${2:?}; shift 2 ;;
         --rehearse) REHEARSE=1; shift ;;
         -h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*) die "option inconnue : $1 (--help)" ;;
@@ -89,7 +93,7 @@ export_github() {
         fi
         git rm -r -q --cached .
         find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-        git -C "$ROOT" -c core.autocrlf=false archive HEAD | tar -x
+        git -C "$ROOT" -c core.autocrlf=false archive "$FROM" | tar -x
         # GitHub's own files, kept here in packaging/github: its workflows,
         # Dependabot and its compose.yaml (published image).
         mkdir .github
@@ -130,6 +134,9 @@ if [ "$GITHUB_ONLY" = 1 ]; then
     [ -z "$(git status --porcelain)" ] || die "des modifications ne sont pas commitées"
     git fetch -q origin
     [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || die "HEAD n'est pas origin/main : poussez d'abord (git push)"
+    # --from: an older commit of main, the one that was rehearsed.
+    git merge-base --is-ancestor "$FROM" origin/main || die "$FROM n'est pas sur origin/main"
+    [ "$(git show "$FROM:Cargo.toml" | grep -m1 '^version')" = "$(grep -m1 '^version' Cargo.toml)" ] || die "$FROM n'a pas la version $CURRENT"
     export_github
     exit 0
 fi

@@ -8,6 +8,7 @@ export type RecordingTone = 'rec' | 'idle' | 'warn' | 'off'
 export function recordingState(c: Camera): { tone: RecordingTone; label: string; title: string } {
   if (!c.enabled) return { tone: 'off', label: t('Désactivée', 'Off'), title: t('Caméra désactivée : rien n’est enregistré.', 'Camera off: nothing is recorded.') }
   if (!c.recording_enabled) return { tone: 'off', label: t('Non enregistrée', 'Not recorded'), title: t('Enregistrement désactivé pour cette caméra.', 'Recording off for this camera.') }
+  if (c.status === 'paused') return { tone: 'off', label: t('En pause', 'Paused'), title: t('Caméra mise en pause : rien n’est enregistré jusqu’à la reprise ou au redémarrage.', 'Camera paused: nothing is recorded until it is resumed or RustNVR restarts.') }
   if (c.status !== 'online') return { tone: 'warn', label: t('Interrompu', 'Interrupted'), title: t('Enregistrement activé mais caméra hors ligne : rien n’est écrit.', 'Recording on but camera offline: nothing is written.') }
   if ((c.recorder?.write_errors ?? 0) > 0) return { tone: 'warn', label: t('REC · erreurs', 'REC · errors'), title: t(`${c.recorder?.write_errors} erreur(s) d’écriture depuis le démarrage.`, `${c.recorder?.write_errors} write error(s) since startup.`) }
   if (c.record_mode === 'motion') {

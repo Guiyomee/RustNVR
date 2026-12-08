@@ -247,6 +247,8 @@ pub struct ApiState {
     pub(crate) previews: crate::preview::Previews,
     /// Motion detection paused on every camera (Home Assistant, interface).
     detection_paused: std::sync::atomic::AtomicBool,
+    /// A stop or restart asked from the interface (see [`crate::power`]).
+    pub(crate) power: tokio::sync::watch::Sender<Option<crate::power::PowerAction>>,
 }
 
 impl ApiState {
@@ -281,6 +283,7 @@ impl ApiState {
             storage_cache: tokio::sync::Mutex::new(None),
             durations: Mutex::new(HashMap::new()),
             shutdown: CancellationToken::new(),
+            power: tokio::sync::watch::Sender::new(None),
             live_settings: RwLock::new(live_settings),
             transcoders: Arc::new(Transcoders::default()),
             playback: crate::playback::PlaybackConverter::default(),
@@ -316,6 +319,13 @@ impl ApiState {
             previews: crate::preview::Previews::default(),
             detection_paused: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Waits for a stop or restart asked from the interface.
+    pub fn power_requests(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Option<crate::power::PowerAction>> {
+        self.power.subscribe()
     }
 
     /// Motion detection is paused on every camera, or resumed.

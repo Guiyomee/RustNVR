@@ -26,7 +26,10 @@ use tower::ServiceExt as _;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
 
+/// How long the storage figures are kept, read from the segment index.
 const STORAGE_CACHE: Duration = Duration::from_secs(30);
+/// Same, when they come from a walk through the files (no database).
+const STORAGE_CACHE_WALKED: Duration = Duration::from_secs(300);
 
 /// An API error rendered as `{"error": {...}}`.
 pub(crate) struct ApiError {
@@ -113,6 +116,7 @@ async fn capabilities(State(state): State<Arc<ApiState>>) -> Json<CapabilitiesDt
         backup: state.control.get().is_some(),
         ptz: state.control.get().is_some(),
         usb_cameras: cfg!(target_os = "linux") && state.control.get().is_some(),
+        power: true,
     })
 }
 
@@ -377,16 +381,37 @@ async fn storage(
         Json(dto)
     };
     let mut cache = state.storage_cache.lock().await;
+    // Without the index, the figures walk every recording (minutes on a
+    // big NAS share): kept longer.
+    let keep = if state.database.get().is_some() {
+        STORAGE_CACHE
+    } else {
+        STORAGE_CACHE_WALKED
+    };
     if let Some((at, dto)) = cache.as_ref()
-        && at.elapsed() < STORAGE_CACHE
+        && at.elapsed() < keep
     {
         // The default may have changed since: not cached.
         let mut dto = dto.clone();
         dto.default_destination = state.default_destination();
         return Ok(limit(dto));
     }
+    // The segment index, summed: no walk through the files (≈ 5 s for
+    // 90 000 segments on a NAS share, every minute the top bar asks).
+    let totals = match state.database.get() {
+        Some(db) => match db.segment_totals().await {
+            // Empty until the first reconciliation after the start.
+            Ok(t) if !t.is_empty() => Some(t),
+            Ok(_) => None,
+            Err(e) => {
+                tracing::warn!(error = %e, "storage: segment index unreadable, walking the files");
+                None
+            }
+        },
+        None => None,
+    };
     let s = state.clone();
-    let dto = tokio::task::spawn_blocking(move || storage::compute(&s))
+    let dto = tokio::task::spawn_blocking(move || storage::compute(&s, totals.as_deref()))
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
     *cache = Some((Instant::now(), dto.clone()));
@@ -582,6 +607,9 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
         .route("/health", get(health))
         .route("/capabilities", get(capabilities))
         .route("/system", get(system))
+        .route("/system/power", get(crate::power::power))
+        .route("/system/restart", post(crate::power::restart))
+        .route("/system/stop", post(crate::power::stop))
         .route("/usage", get(crate::usage::usage))
         .route("/cameras", get(cameras).post(create_camera))
         .route("/cameras/probe", post(probe_url))

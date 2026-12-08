@@ -131,11 +131,22 @@ async fn run(command: Command) -> anyhow::Result<ExitCode> {
             // these, or stopping RustNVR aborts it.
             let shutdown = shutdown_signal()?;
             let nvr = Nvr::start(&config, event_bus(1024)).await?;
-            shutdown.await;
-            Ok(if nvr.shutdown().await {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
+            let asked = tokio::select! {
+                () = shutdown => None,
+                action = nvr.power_request() => Some(action),
+            };
+            let clean = nvr.shutdown().await;
+            Ok(match asked {
+                // Started again by systemd (Restart=on-failure) or Docker.
+                Some(rustnvr_api::power::PowerAction::Restart) => {
+                    tracing::info!("restarting (asked from the interface)");
+                    ExitCode::from(rustnvr_api::power::RESTART_EXIT_CODE)
+                }
+                // Stays stopped, even after a slow stop (a failure would
+                // be started again by systemd).
+                Some(rustnvr_api::power::PowerAction::Stop) => ExitCode::SUCCESS,
+                None if clean => ExitCode::SUCCESS,
+                _ => ExitCode::FAILURE,
             })
         }
         Command::Health { config } => {

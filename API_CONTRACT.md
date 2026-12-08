@@ -278,6 +278,27 @@ des processus (`processes`). `service_memory_limit_bytes` : limite du
 conteneur ou du service, `null` sans limite. Échantillonnés toutes les 2 s
 (`cpu_history` : 30 derniers points). Champs CPU/mémoire `null` hors Linux.
 
+### `GET /api/v1/system/power` · `POST /api/v1/system/restart` · `POST /api/v1/system/stop`
+
+Redémarrer ou arrêter RustNVR depuis Paramètres → Système (capacité
+`power`). Les deux `POST` sont réservés aux administrateurs (et aux jetons
+d'API en écriture) ; corps vide, réponse `202` puis le programme termine
+proprement ses enregistrements et s'arrête.
+
+```json
+{ "manager": "systemd", "restart_unavailable": null, "stop_unavailable": null }
+```
+
+`manager` : `systemd` (variable `INVOCATION_ID`), `docker` (fichier
+`/.dockerenv`), `home_assistant` (variable `SUPERVISOR_TOKEN`) ou `none`
+(lancé à la main). RustNVR ne peut pas se relancer lui-même : un
+redémarrage se termine avec le code 75, que systemd (`Restart=on-failure`,
+`RestartForceExitStatus=75`) et Docker (politique `restart`) relancent ; un
+arrêt se termine avec 0, que systemd laisse arrêté. `*_unavailable` dit
+pourquoi un bouton ne sert à rien ici (`400` si on le demande quand même) :
+arrêt sous Docker (le conteneur repartirait), les deux dans Home Assistant
+(l'app se gère depuis Home Assistant), redémarrage lancé à la main.
+
 ### `GET /api/v1/cameras` · `GET /api/v1/cameras/{id}`
 
 ```json
@@ -386,7 +407,7 @@ Gardées dans la base (table `journey_settings`), les mêmes pour tous.
 `max_delay_s` : de 1 à 600 (30 par défaut), le temps le plus long entre la
 fin de l'événement sur `from` et le début de celui sur `to` ; `both_ways`
 (vrai par défaut) : aussi de `to` vers `from`. `GET` est ouvert à tous les
-comptes ; `PUT` (administrateurs) les remplace : caméras connues, pas de
+comptes et ne renvoie pas les flèches d'une caméra supprimée depuis ; `PUT` (administrateurs) les remplace : caméras connues, pas de
 flèche d'une caméra vers elle-même ni en double (dans un sens ou l'autre),
 64 au plus, sinon 400.
 
@@ -825,7 +846,11 @@ avec la réponse SDP du serveur.
 
 ### `GET /api/v1/storage`
 
-Mis en cache 30 s côté serveur.
+Calculé depuis l'index des segments (SQLite, à jour à chaque segment
+terminé ; les suppressions sont vues à la réconciliation, toutes les
+10 min) et mis en cache 30 s côté serveur ; sans base de données, ou tant
+que l'index est vide juste après le démarrage, en parcourant les fichiers,
+mis en cache 5 min.
 
 ```json
 { "recordings_dir": "/var/lib/rustnvr/recordings",
@@ -836,7 +861,7 @@ Mis en cache 30 s côté serveur.
                  "oldest_ms": 1793558385179, "newest_ms": 1793558685179 } ],
   "days": [ { "day": "2026-11-01", "bytes": 157800000 } ],
   "fill_rate_bytes_per_day": null, "estimated_days_until_full": null,
-  "retention_configured": false, "computed_at_ms": 1793558727000 }
+  "steady": false, "retention_configured": false, "computed_at_ms": 1793558727000 }
 ```
 
 `fill_rate_bytes_per_day` et `estimated_days_until_full` restent `null` tant
@@ -847,8 +872,13 @@ stockage. `destinations` donne chaque point de stockage (même forme que
 ci-dessous) avec, en plus, `recordings_bytes` et
 `estimated_days_until_full` : jours avant que son disque soit plein au rythme
 de ses propres enregistrements (`null` avec moins d'une heure
-d'enregistrements, et pour S3/SFTP dont le disque n'est que le dossier
-d'attente). `default_destination` est le point de stockage par défaut
+d'enregistrements, quand aucune caméra n'y enregistre, quand il est stable,
+et pour S3/SFTP dont le disque n'est que le dossier d'attente), et `steady` :
+sa conservation libère la place au rythme où elle se remplit, il ne sera
+jamais plein (espace libre gardé, ou `retention_days` × rythme ou
+`max_size_gb` qui tient dans ses enregistrements plus l'espace libre). Le
+`estimated_days_until_full` et le `steady` du haut sont ceux du disque
+local. `default_destination` est le point de stockage par défaut
 (`storage.default_destination`, ou `local` s'il n'existe plus), toujours à
 jour malgré le cache. `retention_configured` vaut `true` si au moins un point
 de stockage a une limite.

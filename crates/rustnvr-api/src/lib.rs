@@ -24,6 +24,7 @@ pub mod journeys;
 mod live;
 pub mod logs;
 mod playback;
+pub mod power;
 mod preview;
 mod protect;
 mod ptz;
@@ -113,6 +114,11 @@ impl ApiServer {
     /// Address actually bound (useful with port 0).
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
+    }
+
+    /// Stops or restarts asked from the interface.
+    pub fn power_requests(&self) -> tokio::sync::watch::Receiver<Option<power::PowerAction>> {
+        self.state.power_requests()
     }
 
     /// Closes WebSockets, stops accepting requests and waits for in-flight ones.

@@ -92,6 +92,25 @@ pub struct SegmentRecord {
     pub bytes: u64,
 }
 
+/// Indexed segments of one camera on one destination for one day, summed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SegmentTotal {
+    /// Storage destination.
+    pub destination: String,
+    /// Camera identifier.
+    pub camera: String,
+    /// `YYYY-MM-DD` directory.
+    pub day: String,
+    /// Number of segments.
+    pub segments: u64,
+    /// Their size.
+    pub bytes: u64,
+    /// Start of the oldest and of the newest one.
+    pub oldest_ms: i64,
+    /// Start of the newest one.
+    pub newest_ms: i64,
+}
+
 fn segment_from_row(r: &SqliteRow) -> Result<SegmentRecord, DbError> {
     let bytes: i64 = r.try_get("bytes")?;
     Ok(SegmentRecord {
@@ -1481,6 +1500,31 @@ impl Database {
         rows.iter().map(segment_from_row).collect()
     }
 
+    /// The index summed per destination, camera and day (storage figures
+    /// without walking the files).
+    pub async fn segment_totals(&self) -> Result<Vec<SegmentTotal>, DbError> {
+        let rows = sqlx::query(
+            "SELECT destination, camera, day, COUNT(*) AS n, SUM(bytes) AS bytes,              MIN(start_ms) AS oldest, MAX(start_ms) AS newest              FROM segments GROUP BY destination, camera, day",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|r| {
+                let n: i64 = r.try_get("n")?;
+                let bytes: i64 = r.try_get("bytes")?;
+                Ok(SegmentTotal {
+                    destination: r.try_get("destination")?,
+                    camera: r.try_get("camera")?,
+                    day: r.try_get("day")?,
+                    segments: u64::try_from(n).unwrap_or(0),
+                    bytes: u64::try_from(bytes).unwrap_or(0),
+                    oldest_ms: r.try_get("oldest")?,
+                    newest_ms: r.try_get("newest")?,
+                })
+            })
+            .collect()
+    }
+
     /// Removes a segment from the index.
     pub async fn delete_segment(
         &self,
@@ -1809,6 +1853,21 @@ mod tests {
                 .await
                 .expect("q")
                 .is_empty()
+        );
+        let mut totals = db.segment_totals().await.expect("totals");
+        totals.sort_by(|a, b| a.destination.cmp(&b.destination));
+        let total = |dest: &str, segments, bytes, newest_ms| SegmentTotal {
+            destination: dest.into(),
+            camera: "a".into(),
+            day: "2026-11-02".into(),
+            segments,
+            bytes,
+            oldest_ms: 0,
+            newest_ms,
+        };
+        assert_eq!(
+            totals,
+            vec![total("local", 2, 200, 60_000), total("nas", 1, 100, 0)]
         );
         db.delete_segment("local", "a", "s2.mp4")
             .await

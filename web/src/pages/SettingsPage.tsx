@@ -9,6 +9,7 @@ import { JourneySettingsForm } from '../components/settings/JourneySettings'
 import { RestreamSettings } from '../components/settings/RestreamSettings'
 import { LogsViewer } from '../components/settings/LogsViewer'
 import { MqttSettings } from '../components/settings/MqttSettings'
+import { PowerControls } from '../components/settings/PowerControls'
 import { StorageSettings } from '../components/settings/StorageSettings'
 import { UsageStats } from '../components/settings/UsageStats'
 import { UsersSettings } from '../components/settings/UsersSettings'
@@ -334,6 +335,9 @@ function Section({ category }: { category: Category }) {
             {`CPU ${formatPercent(system?.cpu_percent)} · RAM ${formatBytes(system?.memory_used_bytes)} / ${formatBytes(system?.memory_total_bytes)}`}
           </SettingRow>
           <SettingRow label={t('Direct vidéo disponible', 'Live video available')}>{yes(cap('live_video'))}</SettingRow>
+          <SettingRow label={t('Redémarrer ou arrêter', 'Restart or stop')} help={t('Termine proprement les enregistrements en cours. Redémarrer compte sur systemd ou Docker pour relancer RustNVR.', 'Closes the recordings being written cleanly. Restarting relies on systemd or Docker to start RustNVR again.')}>
+            <PowerControls />
+          </SettingRow>
         </SettingsSection>
       )
   }

@@ -8,7 +8,7 @@ import { Button } from '../ui/Button'
 import { Card, CardHeader } from '../ui/Card'
 import { ErrorState, LoadingState } from '../ui/States'
 import { Modal } from '../ui/Modal'
-import { fromTimeInput, toTimeInput } from './ExportDialog'
+import { endOfDay, fromTimeInput, toTimeInput } from './ExportDialog'
 import { t } from '../../lib/i18n'
 
 const MAX_MS = 31 * 86_400_000
@@ -40,7 +40,7 @@ export function ProtectDialog({ open, onClose, onProtected, cameras, initialCame
     const at = position ?? day
     setCamera(initialCamera ?? cameras[0]?.id ?? '')
     setStart(toTimeInput(Math.max(day, at - 60_000)))
-    setEnd(toTimeInput(Math.min(at + 60_000, day + 86_400_000 - 1000)))
+    setEnd(toTimeInput(Math.min(at + 60_000, endOfDay(day))))
     setNote('')
     setError(null)
   }, [open])

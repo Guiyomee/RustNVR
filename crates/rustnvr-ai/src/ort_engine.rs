@@ -206,9 +206,14 @@ pub(crate) fn open_on(model: &Path, chip: bool) -> Result<Option<Opened>, String
                 )
             }
         };
+        // No weights repacked for ONNX Runtime's own processor kernels: the
+        // chip runs the model, and that second copy of the weights only
+        // took memory (YOLOX-m with OpenVINO: 417 → 313 MB, same speed;
+        // docs/MESURES.md).
         let on_chip = builder()?
-            .with_execution_providers([provider])
+            .with_prepacking(false)
             .map_err(|e| fail(&e))
+            .and_then(|b| b.with_execution_providers([provider]).map_err(|e| fail(&e)))
             .and_then(|mut b| b.commit_from_file(model).map_err(|e| fail(&e)));
         match on_chip {
             Ok(session) => {

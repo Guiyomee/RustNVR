@@ -38,6 +38,9 @@ const FIRST_RETRY: Duration = Duration::from_secs(2);
 const MAX_RETRY: Duration = Duration::from_secs(60);
 /// A decoder running this long resets the retry delay.
 const STABLE_AFTER: Duration = Duration::from_secs(60);
+/// The detection FFmpeg of a camera is replaced at the first key frame after
+/// this long: its MP4 reader grows by about 2.7 MB per hour.
+const RENEW_AFTER: Duration = Duration::from_secs(3600);
 
 /// Settings shared by all cameras.
 #[derive(Clone, Debug)]
@@ -52,6 +55,9 @@ pub struct MotionOptions {
     pub post: Duration,
     /// Longer events are split.
     pub max_event: Duration,
+    /// The FFmpeg of a camera is replaced by a fresh one at the first key
+    /// frame after this long (it keeps a little memory for every frame read).
+    pub renew_after: Duration,
 }
 
 impl MotionOptions {
@@ -63,6 +69,7 @@ impl MotionOptions {
             width: config.width,
             post: Duration::from_secs(config.post_seconds.into()),
             max_event: Duration::from_secs(config.max_event_seconds.into()),
+            renew_after: RENEW_AFTER,
         }
     }
 }
@@ -180,6 +187,7 @@ pub fn spawn_motion(
             i64::try_from(options.post.as_millis()).unwrap_or(i64::MAX),
             i64::try_from(options.max_event.as_millis()).unwrap_or(i64::MAX),
         ),
+        lines: crossing::LineTracker::new(&settings.lines),
         camera,
         source,
         settings,
@@ -188,6 +196,7 @@ pub fn spawn_motion(
         status: status_tx,
         cancel: cancel.clone(),
         picture: None,
+        detector: None,
     };
     MotionHandle {
         task: tokio::spawn(runner.run()),
@@ -209,6 +218,10 @@ struct Runner {
     /// Kept across decoding sessions: a picture frozen for minutes stays
     /// so when the decoder restarts.
     picture: Option<PictureCheck>,
+    /// Kept across decoding sessions of the same picture size, so that a
+    /// renewed FFmpeg does not make the background learnt again.
+    detector: Option<Detector>,
+    lines: crossing::LineTracker,
 }
 
 /// How one decoding session ended.
@@ -333,14 +346,17 @@ impl Runner {
                 Err(e) => return Session::Failed(e),
             };
         let _usage = rustnvr_core::usage::process(&self.camera, process.child.id());
-        let mut detector = Detector::new(w as usize, h as usize, self.options.fps, &self.settings);
+        let size = (w as usize, h as usize);
+        let mut detector = match self.detector.take() {
+            Some(d) if d.size() == size => d,
+            _ => Detector::new(size.0, size.1, self.options.fps, &self.settings),
+        };
         let len = w as usize * h as usize;
         if !self.settings.no_picture_check
             && self.picture.as_ref().is_none_or(|p| p.picture_len() != len)
         {
             self.picture = Some(PictureCheck::new(w as usize, h as usize, &self.settings));
         }
-        let mut lines = crossing::LineTracker::new(&self.settings.lines);
 
         // Pictures are read by their own task: a partial read must never be
         // interrupted by the other branches below.
@@ -361,7 +377,8 @@ impl Runner {
         });
         let _abort_reader = AbortOnDrop(reader);
         let rest: Vec<VideoFrame> = backlog.collect();
-        let feeding = feed(first, rest, rx, &mut process.stdin);
+        let renew_at = tokio::time::Instant::now() + self.options.renew_after;
+        let feeding = feed(first, rest, rx, &mut process.stdin, renew_at);
         tokio::pin!(feeding);
         let last_error = process.last_error.clone();
         let failed = |what: &str| {
@@ -380,7 +397,10 @@ impl Runner {
                     self.emit(end).await;
                 }
                 end = &mut feeding => return match end {
-                    Ok(FeedEnd::Restart(reason)) => Session::Restart(reason),
+                    Ok(FeedEnd::Restart(reason)) => {
+                        self.detector = Some(detector);
+                        Session::Restart(reason)
+                    }
                     Ok(FeedEnd::Closed) => Session::Cancelled,
                     Err(_) => failed("s'est arrêté"),
                 },
@@ -406,11 +426,11 @@ impl Runner {
                     for change in self.tracker.update(now, &analysis) {
                         self.emit(Some(change)).await;
                     }
-                    if !lines.is_empty() {
-                        for c in lines.update(analysis.centre) {
+                    if !self.lines.is_empty() {
+                        for c in self.lines.update(analysis.centre) {
                             let _ = self.sink.send(MotionUpdate::Crossing {
                                 camera: self.camera.clone(),
-                                line: lines.name(c.line).to_owned(),
+                                line: self.lines.name(c.line).to_owned(),
                                 forward: c.forward,
                                 at_ms: now,
                             }).await;

@@ -985,6 +985,27 @@ impl Nvr {
         self.web.as_ref().map(ApiServer::local_addr)
     }
 
+    /// Waits for a stop or restart asked from the interface; never returns
+    /// without the web interface.
+    pub fn power_request(
+        &self,
+    ) -> impl std::future::Future<Output = rustnvr_api::power::PowerAction> + use<> {
+        let rx = self.web.as_ref().map(ApiServer::power_requests);
+        async move {
+            let Some(mut rx) = rx else {
+                return std::future::pending().await;
+            };
+            loop {
+                if let Some(action) = *rx.borrow_and_update() {
+                    return action;
+                }
+                if rx.changed().await.is_err() {
+                    return std::future::pending().await;
+                }
+            }
+        }
+    }
+
     /// Address of the RTSP republication, while it is served.
     pub async fn restream_addr(&self) -> Option<std::net::SocketAddr> {
         restream::addr(&self.shared).await

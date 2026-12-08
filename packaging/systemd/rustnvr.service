@@ -24,6 +24,9 @@ KillSignal=SIGTERM
 TimeoutStopSec=30
 Restart=on-failure
 RestartSec=5
+# « Redémarrer » in the interface ends with 75: started again, not a failure.
+SuccessExitStatus=75
+RestartForceExitStatus=75
 # Short of memory, the kernel may kill one FFmpeg (a time-lapse, a clip, a
 # conversion): only that job fails. The default (stop) stopped all of
 # RustNVR, so the recording too, five times in four days on a 2 GB LXC.
