@@ -48,7 +48,7 @@ function Snapshot({ camera, stamp }: { camera: Camera; stamp: number }) {
       </div>
     )
   }
-  return <img src={snapshotUrl(camera.id, stamp)} alt={t(`Image actuelle de ${camera.name}`, `Current picture of ${camera.name}`)} className="h-full w-full object-cover" onError={() => setFailed(stamp)} />
+  return <img src={snapshotUrl(camera.id, stamp)} alt={t(`Image actuelle de ${camera.name}`, `Current picture of ${camera.name}`)} className="h-full w-full object-fill" onError={() => setFailed(stamp)} />
 }
 
 
@@ -161,6 +161,9 @@ export function MotionPanel({ camera }: { camera: Camera }) {
   const ai = useCapability('ai') === true
   const aiView = useAsync(() => (ai && !demo ? getAi() : Promise.resolve(null)), [ai, demo])
   const offered = offeredObjects(aiView.data ?? null)
+  // The editors show the whole picture, whatever its shape (5120×1552 dual
+  // lens, 4:3 doorbell): zones are fractions of the full picture.
+  const aspect = camera.width && camera.height ? camera.width / camera.height : 16 / 9
   const loaded = useAsync(() => (demo || !available ? Promise.resolve(DEFAULTS) : getMotion(camera.id)), [camera.id, demo, available])
   const [draft, setDraft] = useState<MotionSettings | null>(null)
   const [busy, setBusy] = useState(false)
@@ -241,6 +244,26 @@ export function MotionPanel({ camera }: { camera: Camera }) {
               </span>
             </span>
           </label>
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" className="mt-0.5 size-4 accent-accent" checked={s.ignore_specks === true} disabled={reason !== null} onChange={(e) => edit({ ignore_specks: e.target.checked })} />
+            <span>
+              {t('Ignorer les petites taches (pluie, neige, insectes, feuilles)', 'Ignore small specks (rain, snow, insects, leaves)')}
+              <span className="block text-xs text-muted">
+                {t('Seuls comptent les changements d’un seul tenant assez grands (environ 0,1 % de l’image) : les gouttes, flocons, insectes éclairés par l’infrarouge ou feuilles éparpillées ne font plus d’événement. Une personne ou une voiture, même loin, reste détectée. Un fil d’araignée devant l’objectif, lui, forme un long trait : voir la case suivante.', 'Only changes in one piece and large enough count (about 0.1 % of the picture): drops, flakes, insects lit by the infrared or scattered leaves no longer make events. A person or a car, even far away, is still detected. A spider thread in front of the lens makes a long streak: see the next box.')}
+              </span>
+            </span>
+          </label>
+          {ai && !demo && (
+            <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" className="mt-0.5 size-4 accent-accent" checked={s.objects_required === true} disabled={reason !== null} onChange={(e) => edit({ objects_required: e.target.checked })} />
+              <span>
+                {t('Seulement si l’IA reconnaît un objet', 'Only when the AI recognizes an object')}
+                <span className="block text-xs text-muted">
+                  {t('Un mouvement où l’IA ne reconnaît rien (araignée, insecte, feuillage, ombre) ne fait pas d’événement : pas de notification, rien dans Événements ni dans Home Assistant. L’enregistrement démarre quand même tout de suite. Sans IA en marche, tous les mouvements comptent comme d’habitude.', 'Motion in which the AI recognizes nothing (spider, insect, leaves, shadow) makes no event: no notification, nothing in Events or Home Assistant. Recording still starts at once. Without the AI running, every motion counts as usual.')}
+                </span>
+              </span>
+            </label>
+          )}
           <CameraPhotoOption camera={camera} checked={s.camera_photo === true} width={s.camera_photo_width ?? 1920} reason={reason} onChange={(camera_photo) => edit({ camera_photo })} onWidth={(camera_photo_width) => edit({ camera_photo_width })} />
           <div className="flex flex-wrap items-center gap-2">
             <MotionStatus camera={camera} />
@@ -295,6 +318,7 @@ export function MotionPanel({ camera }: { camera: Camera }) {
           onChange={(zones) => edit({ zones })}
           objects={s.objects && s.objects.length > 0 ? s.objects : offered}
           disabled={reason !== null}
+          aspect={aspect}
           background={demo ? <CameraPlayer camera={camera} active={false} /> : snapshots ? <Snapshot camera={camera} stamp={shot} /> : null}
         />
         {s.zones.length > 0 && (
@@ -322,6 +346,7 @@ export function MotionPanel({ camera }: { camera: Camera }) {
           onChange={(lines) => edit({ lines })}
           objects={offered}
           disabled={reason !== null}
+          aspect={aspect}
           background={demo ? <CameraPlayer camera={camera} active={false} /> : snapshots ? <Snapshot camera={camera} stamp={shot} /> : null}
         />
       </div>
@@ -332,6 +357,7 @@ export function MotionPanel({ camera }: { camera: Camera }) {
           masks={s.masks ?? []}
           onChange={(masks) => edit({ masks })}
           disabled={reason !== null}
+          aspect={aspect}
           background={demo ? <CameraPlayer camera={camera} active={false} /> : snapshots ? <Snapshot camera={camera} stamp={shot} /> : null}
         />
       </div>

@@ -30,13 +30,22 @@ export function formatPlate(plate: string): string {
   return m ? `${m[1]}-${m[2]}-${m[3]}` : plate
 }
 
-function objectsText(objects: DetectedObject[]): string {
+/** The objects recognized, the best score of each kind: « Voiture 87 %, Camion 75 % ». */
+function labelsText(objects: DetectedObject[]): string {
   const best = new Map<string, number>()
   for (const o of objects) best.set(o.label, Math.max(best.get(o.label) ?? 0, o.score))
   const zones = new Map(objects.filter((o) => o.zone).map((o) => [o.label, o.zone]))
-  const text = [...best].map(([l, s]) => `${objectLabel(l)} ${Math.round(s * 100)} %${zones.get(l) ? ` (${zones.get(l)})` : ''}`).join(', ')
-  const plates = objects.flatMap((o) => (o.plate ? [o.plate_owner ? `${formatPlate(o.plate)} (${o.plate_owner})` : formatPlate(o.plate)] : []))
-  return plates.length > 0 ? `${text} · ${plates.join(', ')}` : text
+  return [...best].map(([l, s]) => `${objectLabel(l)} ${Math.round(s * 100)} %${zones.get(l) ? ` (${zones.get(l)})` : ''}`).join(', ')
+}
+
+/** The plates read, with their owner: « AB-123-CD (Paul) »; empty without. */
+function platesText(objects: DetectedObject[]): string {
+  return objects.flatMap((o) => (o.plate ? [o.plate_owner ? `${formatPlate(o.plate)} (${o.plate_owner})` : formatPlate(o.plate)] : [])).join(', ')
+}
+
+function objectsText(objects: DetectedObject[]): string {
+  const plates = platesText(objects)
+  return plates ? `${labelsText(objects)} · ${plates}` : labelsText(objects)
 }
 
 /** Thumbnail, loaded only once visible. Demo events get a drawn placeholder. */
@@ -103,7 +112,9 @@ export const EventRow = memo(function EventRow({ event, cameraName, onClick }: {
 export const EventCard = memo(function EventCard({ event, cameraName, onClick }: { event: NvrEvent; cameraName: string; onClick?: () => void }) {
   const demo = useIsDemo()
   return (
-    <button type="button" onClick={onClick} className="card overflow-hidden text-left transition-colors hover:border-accent/60">
+    // min-w-0: a grid item is never narrower than its longest line otherwise,
+    // and a long line of objects and plates spilled over the next card (#23).
+    <button type="button" onClick={onClick} className="card min-w-0 overflow-hidden text-left transition-colors hover:border-accent/60">
       <Thumbnail event={event} className="aspect-video w-full" />
       <div className="space-y-1 p-3">
         <div className="flex items-center justify-between gap-2">
@@ -117,7 +128,8 @@ export const EventCard = memo(function EventCard({ event, cameraName, onClick }:
           {cameraName}
           {event.zones.length > 0 && ` · ${event.zones.join(', ')}`}
         </p>
-        {event.objects.length > 0 && <p className="truncate text-xs font-medium text-accent">{objectsText(event.objects)}</p>}
+        {event.objects.length > 0 && <p className="truncate text-xs font-medium text-accent">{labelsText(event.objects)}</p>}
+        {platesText(event.objects) && <p className="truncate text-xs font-medium text-fg" title={platesText(event.objects)}>{platesText(event.objects)}</p>}
         <p className="tabular text-xs text-muted">
           {formatDate(event.start_ms)} · {formatTime(event.start_ms, true)}
           {event.end_ms !== null && ` · ${formatDuration(event.end_ms - event.start_ms)}`}
@@ -224,7 +236,7 @@ export const JourneyCard = memo(function JourneyCard({ id, events, name, onClick
   const j = journeyText(events, name)
   const shown = events.slice(0, 4)
   return (
-    <div className="card overflow-hidden transition-colors hover:border-accent/60 sm:col-span-2">
+    <div className="card min-w-0 overflow-hidden transition-colors hover:border-accent/60 sm:col-span-2">
       <button type="button" onClick={onClick} className="block w-full text-left" aria-label={t(`Lire le trajet ${j.path}`, `Play the journey ${j.path}`)}>
         <div className="grid aspect-[32/9] w-full gap-px bg-line" style={{ gridTemplateColumns: `repeat(${shown.length}, minmax(0, 1fr))` }}>
           {shown.map((e) => (

@@ -49,11 +49,45 @@ pub(super) async fn read(
     event_jpeg: &Bytes,
     masks: &[[f32; 4]],
 ) {
+    use tracing::debug;
+    /// Width of the main stream picture (as the clips).
+    const PICTURE_WIDTH: u32 = 1920;
+
+    if !has_vehicle(objects) {
+        return;
+    }
+    let main = {
+        let state = shared.state.lock().await;
+        state.running.get(camera).map(|rt| rt.live.clone())
+    };
+    let jpeg = match main {
+        Some(tap) => {
+            match rustnvr_motion::snapshot_jpeg(&shared.ffmpeg, &tap, PICTURE_WIDTH, masks).await {
+                Ok(jpeg) => jpeg,
+                Err(e) => {
+                    debug!(%camera, error = %e, "no main stream picture for the plates");
+                    event_jpeg.clone()
+                }
+            }
+        }
+        None => event_jpeg.clone(),
+    };
+    read_on(shared, camera, objects, jpeg).await;
+}
+
+/// Reads the plate of the vehicles of `objects` (at most 4) on `jpeg`
+/// itself: the main stream picture of [`read`], or a kept picture replayed
+/// (`super::replay`).
+#[cfg(feature = "onnx")]
+pub(super) async fn read_on(
+    shared: &Shared,
+    camera: &CameraId,
+    objects: &mut [DetectedObject],
+    jpeg: Bytes,
+) {
     use tracing::{debug, info, warn};
     /// Vehicles read in one picture.
     const MAX_VEHICLES: usize = 4;
-    /// Width of the main stream picture (as the clips).
-    const PICTURE_WIDTH: u32 = 1920;
 
     let vehicles: Vec<(usize, [f32; 4])> = objects
         .iter()
@@ -75,22 +109,6 @@ pub(super) async fn read(
         .0
         .known_plates
         .clone();
-    let main = {
-        let state = shared.state.lock().await;
-        state.running.get(camera).map(|rt| rt.live.clone())
-    };
-    let jpeg = match main {
-        Some(tap) => {
-            match rustnvr_motion::snapshot_jpeg(&shared.ffmpeg, &tap, PICTURE_WIDTH, masks).await {
-                Ok(jpeg) => jpeg,
-                Err(e) => {
-                    debug!(%camera, error = %e, "no main stream picture for the plates");
-                    event_jpeg.clone()
-                }
-            }
-        }
-        None => event_jpeg.clone(),
-    };
     let boxes: Vec<[f32; 4]> = vehicles.iter().map(|(_, b)| *b).collect();
     let started = std::time::Instant::now();
     let read = tokio::task::spawn_blocking(move || reader.read_blocking(&jpeg, &boxes)).await;
@@ -144,6 +162,16 @@ pub(super) async fn read(
     _objects: &mut [DetectedObject],
     _event_jpeg: &Bytes,
     _masks: &[[f32; 4]],
+) {
+}
+
+/// Without the built-in recognition: nothing is read.
+#[cfg(not(feature = "onnx"))]
+pub(super) async fn read_on(
+    _shared: &Shared,
+    _camera: &CameraId,
+    _objects: &mut [DetectedObject],
+    _jpeg: Bytes,
 ) {
 }
 

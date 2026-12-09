@@ -51,6 +51,11 @@ pub const KNOWN_PATHS: &[KnownPaths] = &[
         sub: Some("/axis-media/media.amp?resolution=640x360"),
     },
     KnownPaths {
+        makers: "Doorbird",
+        main: "/mpeg/media.amp",
+        sub: None,
+    },
+    KnownPaths {
         makers: "Foscam",
         main: "/videoMain",
         sub: Some("/videoSub"),
@@ -104,5 +109,8 @@ mod tests {
             "Dahua, Amcrest, Imou, Lorex"
         );
         assert_eq!(ordered_for(Some("something")).len(), KNOWN_PATHS.len());
+        // Doorbird has no ONVIF: its path must be among the guesses
+        // (forum HACF, 02/12: added by hand, then confirmed working).
+        assert!(KNOWN_PATHS.iter().any(|p| p.main == "/mpeg/media.amp"));
     }
 }

@@ -74,6 +74,8 @@ RustNVR :
   --version vX.Y.Z       une version donnée (défaut : la dernière)
   --gpu                  donne la carte Intel/AMD (/dev/dri) pour les conversions H.264
   --gpu-device CHEMIN    une autre carte que /dev/dri/renderD128 (implique --gpu)
+  --coral                donne le Google Coral (USB ou PCIe) pour la reconnaissance
+                         d'objets : règle udev sur l'hôte, /dev/bus/usb ou /dev/apex_0
   --recordings DOSSIER   un dossier de l'hôte pour les enregistrements (point
                          de montage mp0, hors des sauvegardes vzdump)
   --smb '\\IP\partage\dossier'   un partage SMB pour les enregistrements :
@@ -116,7 +118,7 @@ APP_DEFAULTS=$CS_DIR/defaults/rustnvr.vars
 : "${var_mtu:=}" "${var_searchdomain:=}" "${var_ns:=}" "${var_mac:=}" "${var_vlan:=}"
 : "${var_tags:=rustnvr}" "${var_ssh:=no}" "${var_ssh_authorized_key:=}"
 : "${var_nesting:=1}" "${var_keyctl:=0}" "${var_fuse:=no}" "${var_tun:=no}" "${var_mknod:=0}"
-: "${var_mount_fs:=}" "${var_gpu:=no}" "${var_gpu_device:=/dev/dri/renderD128}"
+: "${var_mount_fs:=}" "${var_gpu:=no}" "${var_gpu_device:=/dev/dri/renderD128}" "${var_coral:=no}"
 : "${var_protection:=no}" "${var_cmode:=}" "${var_timezone:=}"
 : "${var_apt_cacher:=no}" "${var_apt_cacher_ip:=}"
 : "${var_http_proxy:=}" "${var_http_no_proxy:=}" "${var_inherit_host_ca:=no}"
@@ -135,7 +137,7 @@ KNOWN_VARS=(var_hostname var_cpu var_ram var_swap var_disk var_unprivileged var_
     var_container_storage var_template_storage var_version var_brg var_net var_gateway
     var_ipv6_method var_ipv6_gateway var_mtu var_searchdomain var_ns var_vlan var_tags
     var_ssh var_ssh_authorized_key var_nesting var_keyctl var_fuse var_tun var_mknod
-    var_mount_fs var_gpu var_gpu_device var_protection var_cmode var_timezone var_apt_cacher
+    var_mount_fs var_gpu var_gpu_device var_coral var_protection var_cmode var_timezone var_apt_cacher
     var_apt_cacher_ip var_http_proxy var_http_no_proxy var_inherit_host_ca var_post_install
     var_verbose var_rustnvr_port var_rustnvr_version var_recordings var_smb var_smb_user
     var_smb_domain)
@@ -197,6 +199,7 @@ while [ $# -gt 0 ]; do
         --password) PASSWORD=${2:?}; SECRET_OPTIONS+=(--password); shift 2 ;;
         --gpu) var_gpu=yes; shift ;;
         --gpu-device) var_gpu=yes; var_gpu_device=${2:?}; shift 2 ;;
+        --coral) var_coral=yes; shift ;;
         --recordings) var_recordings=${2:?}; shift 2 ;;
         --smb) var_smb=${2:?}; shift 2 ;;
         --smb-user) var_smb_user=${2:?}; shift 2 ;;
@@ -626,6 +629,22 @@ st_gpu() {
         "\nCarte graphique pour les conversions H.264 (direct H.265 dans un navigateur, relecture, exports) :" 16 76 5 "${list[@]}") || return 1
     if [ "$d" = none ]; then var_gpu=no; else var_gpu=yes; var_gpu_device=$d; fi
 }
+# Google Corals plugged into the host: USB (before or after their first use)
+# and PCIe (/dev/apex_N, gasket driver).
+host_corals() {
+    local d n=0
+    for d in /sys/bus/usb/devices/*; do
+        case "$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null)" in
+            1a6e:089a | 18d1:9302) n=$((n + 1)) ;;
+        esac
+    done
+    for d in /dev/apex_*; do [ -e "$d" ] && n=$((n + 1)); done
+    echo "$n"
+}
+st_coral() {
+    [ "$(host_corals)" -gt 0 ] || is_yes "$var_coral" || { skip; return; }
+    var_coral=$(yes_no "GOOGLE CORAL" "Un Google Coral est branché sur l'hôte. Le donner à RustNVR pour la reconnaissance d'objets (≈ 10 ms par image, processeur libre) ?\n\nUn Coral ne sert qu'à un seul conteneur ou programme à la fois." "$var_coral") || return 1
+}
 st_mount_fs() { st_text var_mount_fs "MONTAGES DANS LE CONTENEUR" "Systèmes de fichiers que le conteneur peut monter lui-même (nfs,cifs…), vide : aucun.\nEn général, il faut un conteneur privilégié. Pour un partage, l'étape « Enregistrements » le monte plutôt sur l'hôte." valid_mount_fs "Des types (nfs,cifs,ext4), pas des chemins."; }
 st_apt_cacher() {
     local v
@@ -692,7 +711,7 @@ st_admin_password() {
 st_rustnvr_version() {
     [ -z "$ARCHIVE" ] || { skip; return; }
     local v
-    v=$(wt --title "RUSTNVR" --inputbox "\nVersion à installer (v2026.11.11 ; vide : la dernière) :" 10 72 "$var_rustnvr_version") || return 1
+    v=$(wt --title "RUSTNVR" --inputbox "\nVersion à installer (v2026.12.01 ; vide : la dernière) :" 10 72 "$var_rustnvr_version") || return 1
     var_rustnvr_version=$v
 }
 st_recordings() {
@@ -735,7 +754,7 @@ st_summary() {
 
 STEPS=(st_type st_root_password st_ctid st_hostname st_disk st_cpu st_ram st_swap
     st_storage st_template_storage st_debian st_bridge st_ipv4 st_ipv6 st_mtu
-    st_searchdomain st_dns st_mac st_vlan st_tags st_ssh st_features st_gpu
+    st_searchdomain st_dns st_mac st_vlan st_tags st_ssh st_features st_gpu st_coral
     st_mount_fs st_apt_cacher st_proxy st_host_ca st_timezone st_protection
     st_console st_post_install st_port st_admin_password st_rustnvr_version
     st_recordings st_verbose st_summary)
@@ -778,6 +797,7 @@ Réseau : pont $var_brg, IPv4 $var_net${var_gateway:+ (passerelle $var_gateway)}
 RustNVR : port $var_rustnvr_port, ${var_rustnvr_version:-dernière version}, depuis ${ARCHIVE:-$SOURCE/$REPO}
   Compte admin : $([ -n "$PASSWORD" ] && echo "mot de passe choisi" || echo "mot de passe tiré au hasard")
   Carte graphique : $gpu
+  Google Coral : $(is_yes "$var_coral" && echo "transmis (règle udev sur l'hôte)" || echo non)
   Enregistrements : $rec
 Fin : ${var_post_install:-aucun script} ; détails : $var_verbose
 EOF
@@ -1018,6 +1038,30 @@ if is_yes "$var_tun"; then
     printf '%s\n' "lxc.cgroup2.devices.allow: c 10:200 rwm" \
         "lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file" >>"/etc/pve/lxc/$CTID.conf"
 fi
+if is_yes "$var_coral"; then
+    # USB: the whole bus (the Coral changes identifier, so device number, at
+    # its first use), readable and writable by the container's accounts by
+    # a udev rule of the host (an unprivileged container is « others » for
+    # the host). PCIe: /dev/apex_N, with the major number of its driver.
+    say "Google Coral transmis (règle udev /etc/udev/rules.d/60-rustnvr-coral.rules sur l'hôte)"
+    cat >/etc/udev/rules.d/60-rustnvr-coral.rules <<'RULES'
+# Google Coral for RustNVR in a Proxmox container (rustnvr-lxc.sh --coral):
+# USB before (1a6e:089a) and after (18d1:9302) its first use, and PCIe.
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1a6e", ATTRS{idProduct}=="089a", MODE="0666"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="18d1", ATTRS{idProduct}=="9302", MODE="0666"
+SUBSYSTEM=="apex", MODE="0666"
+RULES
+    udevadm control --reload-rules 2>/dev/null || true
+    udevadm trigger --subsystem-match=usb --subsystem-match=apex 2>/dev/null || true
+    printf '%s\n' "lxc.cgroup2.devices.allow: c 189:* rwm" \
+        "lxc.mount.entry: /dev/bus/usb dev/bus/usb none bind,optional,create=dir" >>"/etc/pve/lxc/$CTID.conf"
+    for apex in /dev/apex_*; do
+        [ -c "$apex" ] || continue
+        printf '%s\n' "lxc.cgroup2.devices.allow: c $((16#$(stat -c %t "$apex"))):* rwm" \
+            "lxc.mount.entry: $apex ${apex#/} none bind,optional,create=file" >>"/etc/pve/lxc/$CTID.conf"
+    done
+    [ "$(host_corals)" -gt 0 ] || warn "aucun Coral branché sur l'hôte pour l'instant : il sera vu une fois branché"
+fi
 if [ -n "$var_recordings" ]; then
     say "Enregistrements dans $var_recordings (point de montage mp0, hors des sauvegardes vzdump)"
     pct set "$CTID" -mp0 "$var_recordings,mp=/var/lib/rustnvr/recordings"
@@ -1105,7 +1149,7 @@ fi
 PACKAGES="curl ca-certificates ffmpeg"
 WHAT="FFmpeg"
 if is_yes "$var_gpu"; then
-    PACKAGES="$PACKAGES intel-media-va-driver i965-va-driver mesa-va-drivers"
+    PACKAGES="$PACKAGES intel-media-va-driver i965-va-driver mesa-va-drivers ocl-icd-libopencl1"
     WHAT="FFmpeg et des pilotes VAAPI"
 fi
 is_yes "$var_ssh" && PACKAGES="$PACKAGES openssh-server"

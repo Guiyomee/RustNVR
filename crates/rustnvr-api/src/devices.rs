@@ -84,7 +84,7 @@ pub(crate) fn parse_formats(stderr: &str) -> Vec<VideoFormat> {
 
 /// Formats of `device`, asked to FFmpeg.
 async fn formats(ffmpeg: &str, device: &str) -> Result<Vec<VideoFormat>, String> {
-    let run = tokio::process::Command::new(ffmpeg)
+    let run = tokio::process::Command::from(rustnvr_core::child::command(ffmpeg))
         .args([
             "-hide_banner",
             "-nostdin",

@@ -407,9 +407,32 @@ pub struct AiView {
     pub settings: AiConfig,
     /// Provider running (`onnx`, `deepstack_http`), if any.
     pub active: Option<String>,
-    /// Where its analyses run (`CPU`, `GPU`…): always `CPU` for the built-in
-    /// recognition, as last reported by CodeProject.AI, unknown otherwise.
+    /// Where its analyses run (`CPU`, `GPU`…): `CPU · ONNX Runtime`,
+    /// `CPU · tract` or `GPU Intel · OpenVINO` for the built-in recognition,
+    /// as last reported by CodeProject.AI, unknown otherwise.
     pub device: Option<String>,
+    /// The OpenVINO package (`id` `openvino`), so that the built-in
+    /// recognition computes on an Intel graphics chip; `None` when this
+    /// build cannot use it (no built-in recognition, not x86-64).
+    pub openvino: Option<AiModelView>,
+    /// The Intel graphics chip RustNVR sees, if any (built-in recognition
+    /// on x86-64 only).
+    pub intel_chip: Option<IntelChipView>,
+    /// The settings ask for the Intel graphics chip and it is installed,
+    /// but another library is loaded: it takes effect at the next start.
+    pub device_restart_needed: bool,
+    /// OpenVINO or Intel's driver was downloaded by an older RustNVR: it
+    /// works, and `POST /ai/models/openvino` fetches the newer versions.
+    pub openvino_update: bool,
+    /// The CUDA package (`id` `cuda`), so that the built-in recognition
+    /// computes on an NVIDIA card; `None` when this build cannot use it.
+    pub cuda: Option<AiModelView>,
+    /// The NVIDIA card RustNVR sees, if any (built-in recognition on x86-64
+    /// only).
+    pub nvidia_card: Option<NvidiaCardView>,
+    /// The CUDA package was downloaded by an older RustNVR:
+    /// `POST /ai/models/cuda` fetches the newer one.
+    pub cuda_update: bool,
     /// Why the configured provider is not running.
     pub error: Option<String>,
     /// Analyses of events that failed in a row while it runs (0 after a
@@ -428,6 +451,31 @@ pub struct AiView {
     /// The two models of plate reading (`settings.plates`): detector, then
     /// reader; both must be downloaded.
     pub plate_models: Vec<AiModelView>,
+    /// The recognition on a Google Coral is compiled in.
+    pub edgetpu_available: bool,
+    /// Models for the Coral that can be downloaded.
+    pub edgetpu_models: Vec<AiModelView>,
+    /// TensorFlow Lite and libedgetpu as loaded (`TensorFlow Lite 2.17.1
+    /// (path), libedgetpu … (path)`).
+    pub edgetpu_runtime: Option<String>,
+    /// Why they cannot be loaded.
+    pub edgetpu_runtime_error: Option<String>,
+    /// Corals plugged in, as this process sees them.
+    pub corals: Vec<CoralView>,
+}
+
+/// A Google Coral seen by RustNVR (`GET /api/v1/ai`).
+#[derive(Clone, Debug, Serialize)]
+pub struct CoralView {
+    /// `usb` or `pci`.
+    pub bus: String,
+    /// `/dev/bus/usb/002/003` or `/dev/apex_0`.
+    pub path: String,
+    /// This process may open it (read and write).
+    pub accessible: bool,
+    /// USB: already started once (`18d1:9302`; `1a6e:089a` before its first
+    /// use). PCIe: always.
+    pub initialized: bool,
 }
 
 /// Answer of a webhook to `POST /api/v1/webhooks/test`.
@@ -439,6 +487,32 @@ pub struct WebhookTestResult {
     pub ms: u64,
     /// Why the call failed (no answer, error status).
     pub error: Option<String>,
+}
+
+/// An Intel graphics chip and its compute driver (`GET /api/v1/ai`).
+#[derive(Clone, Debug, Serialize)]
+pub struct IntelChipView {
+    /// PCI id, `8086:1912` (HD Graphics 530).
+    pub pci_id: String,
+    /// Branch of Intel's driver it needs: `legacy` (generations 8 to 11),
+    /// `current` (12 and later), `None` for a chip neither knows.
+    pub branch: Option<String>,
+    /// RustNVR may open its render node (`/dev/dri/renderD…`).
+    pub usable: bool,
+    /// Where its OpenCL driver comes from: `system` (installed on the
+    /// machine), `downloaded` (by RustNVR) or `missing`.
+    pub driver: String,
+    /// The OpenCL loader `libOpenCL.so.1` is installed.
+    pub opencl_loader: bool,
+}
+
+/// An NVIDIA card (`GET /api/v1/ai`).
+#[derive(Clone, Debug, Serialize)]
+pub struct NvidiaCardView {
+    /// Its devices (`/dev/nvidiactl`, `/dev/nvidia0`) are there.
+    pub usable: bool,
+    /// The driver's `libcuda.so.1` is found.
+    pub driver: bool,
 }
 
 /// A downloadable model (`GET /api/v1/ai`, `POST /api/v1/ai/models/{id}`).

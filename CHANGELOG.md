@@ -5,6 +5,219 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## 2026.12.01 (2026-12-09)
+
+### Nouveautés
+- **Redémarrer ou arrêter RustNVR depuis l'interface** : Paramètres →
+  Système (administrateurs). Les enregistrements en cours se terminent
+  proprement ; systemd ou Docker relance RustNVR après un redémarrage.
+  « Arrêter » n'est proposé que hors Docker (le conteneur repartirait) ; dans
+  Home Assistant, l'app se gère depuis Home Assistant.
+- **Moins de faux mouvements la nuit**, deux cases dans l'onglet Détection
+  de chaque caméra :
+  - « **Ignorer les petites taches** (pluie, neige, insectes, feuilles) » :
+    seuls comptent les changements d'un seul tenant assez grands ; sur une
+    vraie nuit, le tas de branches du jardin ne déclenche plus, une
+    personne qui passe toujours ;
+  - « **Seulement si l'IA reconnaît un objet** » : un mouvement où l'IA ne
+    voit rien (fil d'araignée devant l'objectif, insecte, ombre) ne fait
+    ni notification ni événement ; l'enregistrement démarre quand même.
+- **IA sur une carte NVIDIA (CUDA), en test** : Paramètres → Intelligence
+  artificielle → Calcul → « Télécharger CUDA » (≈ 1,5 Go depuis les paquets
+  de Microsoft et NVIDIA, rien n'est livré avec RustNVR) ; en
+  « Automatique », la carte passe avant la puce Intel. Carte Turing ou plus
+  récente, pilote 580 ou plus récent sur la machine (Docker : `gpus: all`).
+  D'après la PR #22 de cddu33 ; ⚠ pas encore essayé sur une vraie carte.
+- **Plaques dans « Rejouer l'IA »** : avec « Lire les plaques », le rejeu
+  lit aussi la plaque des véhicules trouvés (« Voiture 64 % (AB123CD) »), sur
+  l'image gardée (flux secondaire : moins de plaques lues qu'en direct).
+- **Masquer une caméra de la vue d'ensemble** (bouton « œil » à côté de la
+  poignée de chaque vignette, administrateurs), par exemple le second
+  objectif d'une Reolink TrackMix qui ne fait que zoomer : le choix vaut
+  pour tous les appareils, la caméra continue d'enregistrer et reste dans
+  Lecture, Vidéos, Événements, les notifications et le mur d'écrans. Un lien
+  en bas de l'accueil les réaffiche (demandé par alju sur HACF).
+- **Ce que l'IA voit, à côté de « REC »** : pendant un mouvement, un petit
+  personnage, une voiture, un chien, un chat… sur la vignette et la page de
+  la caméra, dès que l'IA reconnaît cet objet.
+- **Nombre de personnes dans Home Assistant** : un capteur « Personnes » par
+  caméra (`<préfixe>/<caméra>/person_count`), le nombre de personnes vues
+  pendant le mouvement en cours.
+- **Trajets à plus de deux caméras même quand la caméra du milieu ne
+  reconnaît personne** : un simple mouvement sur elle, dans les délais des
+  flèches, relie les deux caméras où la personne a été vue (Sonnette →
+  Garage → Jardin).
+
+### Changements
+- **Apps Home Assistant** : l'ancienne copie de « RustNVR Proxy » n'est plus
+  dans ce dépôt. Si vous aviez ajouté `https://github.com/Guiyomee/RustNVR`
+  au magasin d'apps de Home Assistant, remplacez-le par
+  `https://github.com/Guiyomee/RustNVR-HomeAssistant`, qui contient « RustNVR »
+  et « RustNVR Proxy » (la version 1.2.0 le signalait déjà).
+
+### Corrections
+- **Sécurité : serde_json 1.0.157** (lecture du JSON) : corrige deux failles
+  publiées le 06/12 (RUSTSEC-2026-0649 et RUSTSEC-2026-0650 : un JSON
+  très imbriqué pouvait faire déborder la pile et arrêter RustNVR).
+- **Vidéo des trajets avec une caméra qui annonce un micro sans son** :
+  quand une caméra (ici un EZVIZ) déclare une piste son mais n'envoie
+  jamais de son, la vidéo d'un trajet qui passait aussi par une caméra avec
+  du son attendait ce son en gardant toutes les images en mémoire (1,5 Go
+  en quelques secondes) et était arrêtée faute de mémoire : la notification
+  partait sans vidéo, et l'export d'un trajet pouvait échouer de même.
+  Cette caméra est maintenant traitée comme sans son (silence).
+- **La détection de mouvement ne grossit plus avec le temps** : le FFmpeg
+  qui lit l'image de chaque caméra gardait un peu de mémoire pour chaque
+  image lue (≈ 2,7 Mo par heure et par caméra : 18 Mo au départ, 72 Mo
+  après 20 h). Il est désormais remplacé par un neuf toutes les heures, sur
+  une image clé, sans trou dans la détection ni réapprentissage du fond.
+- **≈ 100 Mo de mémoire en moins avec l'IA sur la puce Intel ou une carte
+  NVIDIA** : ONNX Runtime gardait une seconde copie des poids du modèle,
+  préparée pour ses propres calculs sur le processeur, qui ne servait pas
+  quand la puce fait le travail (YOLOX-m avec OpenVINO : 417 → 313 Mo,
+  même vitesse).
+- **Une caméra en pause n'est plus « hors ligne »** : la barre du haut
+  passait à « Dégradé · 3 / 5 caméras » dès qu'on mettait une caméra en
+  pause ; elle dit maintenant « Opérationnel · 3 / 3 caméras · 2 en pause »,
+  et « Dégradé » reste pour les vraies pannes. Dans Caméras, son
+  enregistrement dit « En pause » au lieu de « Interrompu ».
+- **Le stockage ne parcourt plus tout le NAS chaque minute** : la barre du
+  haut demande les chiffres du stockage toutes les minutes, et le serveur
+  mesurait alors chaque fichier vidéo (≈ 5 s pour 90 000 fichiers sur un
+  NAS, disques réveillés) ; il les lit maintenant dans l'index des
+  enregistrements. Sans base de données, les chiffres sont gardés 5 min.
+- **Trajets : une caméra supprimée ne bloque plus la page** : les flèches
+  vers une caméra supprimée faisaient refuser chaque enregistrement des
+  trajets (« caméra inconnue ») ; elles ne sont plus affichées.
+- **Stockage : « plein dans N j » tient compte de la conservation** : un
+  disque dont la conservation libère la place au rythme où il se remplit est
+  dit « stable » au lieu d'annoncer une date (le NAS gardé 20 jours affichait
+  « plein dans ≈ 9 j ») ; un disque où aucune caméra n'enregistre n'a plus
+  d'estimation.
+- **Export et protection, jours de changement d'heure** : la fin d'un
+  extrait est bornée à 23:59:59 du jour choisi, même les jours de 23 ou
+  25 heures.
+- **Son dans un format non pris en charge : le journal le dit** : quand
+  « Enregistrer le son » est coché mais que la caméra envoie son son dans un
+  format que RustNVR n'enregistre pas encore (G.726, ADPCM… sur certaines
+  V380), le journal nomme ce format au lieu de faire comme si la caméra
+  n'avait pas de son ; la vidéo s'enregistre toujours, sans le son.
+- **« Analyser de nouveau » garde le seuil de l'image** : le rejeu de l'IA
+  sur une image gardée appliquait le seuil de confiance de l'heure du rejeu,
+  et le seuil de nuit dès que la vision de nuit de la caméra n'était pas
+  connue ; une voiture vue à 51 % de nuit par une caméra filmant en couleur
+  pouvait disparaître au rejeu. Il prend maintenant l'heure de l'image et
+  l'état de la vision de nuit noté avec elle (images gardées à partir de
+  cette version ; les plus anciennes suivent les heures de nuit).
+- **Enregistrement continu malgré un NVR qui recule son horloge** : quand
+  l'horodatage d'une image recule un peu (2 s au plus), comme le font
+  certains NVR Dahua qui relaient une caméra d'une autre marque, l'image est
+  recalée au lieu de couper le fichier ; avant, jusqu'à 2 s de vidéo étaient
+  perdues à chaque fois. Un recul plus grand coupe toujours le fichier, et
+  le journal donne maintenant sa valeur (`step_ms`).
+- **Direct H.265 converti sur la puce graphique** : il ne repasse plus sur
+  le processeur au démarrage (« Could not find ref with POC 0 ») ; les images
+  qui renvoient avant le point de départ sont laissées de côté. Et quand la
+  puce n'arrive vraiment pas à décoder un flux H.265, c'est le processeur
+  qui décode et la puce qui garde l'encodage, la partie lourde ; avant, toute
+  la conversion repartait sur le processeur.
+- **Zones de détection, lignes de passage et masques sur toute l'image** :
+  sur une caméra qui n'est pas en 16:9 (double objectif très large comme la
+  Reolink Duo 2V, sonnette en 4:3), l'éditeur coupait les côtés ou le haut
+  et le bas de l'image. Il montre maintenant l'image entière. Les zones déjà
+  dessinées sur ces caméras apparaissent là où la détection les a toujours
+  appliquées : un coup d'œil pour les vérifier.
+- **Son du direct** : le bouton du son marche aussi sur le mur d'images et
+  les vignettes de l'accueil ; avant, il ramenait au mur ou ouvrait la
+  caméra au lieu d'activer le son. Le bouton est aussi plus grand, plus
+  facile à toucher sur une tablette.
+- **Refus d'un reverse proxy** : quand un proxy ou un pare-feu placé devant
+  RustNVR refuse une requête (souvent une suppression, méthode DELETE),
+  l'interface le dit au lieu d'un simple « Erreur HTTP 403 ».
+- **Retours des testeurs de la bêta** :
+  - **Accueil** : quand toutes les caméras sont masquées (une seule caméra
+    masquée, par exemple), l'accueil le dit et propose de les afficher, au
+    lieu de « Aucune caméra activée » ; le bouton « N caméras masquées » est
+    maintenant dans la barre au-dessus des vignettes, bien visible ;
+  - **Statistiques** : recliquer sur la période déjà choisie ne laisse plus
+    le graphique sur « Chargement… ».
+- **Recherche de caméras** : quand ONVIF refuse le mot de passe (fréquent
+  sur les enregistreurs Dahua, où ONVIF a ses propres comptes), les adresses
+  RTSP habituelles sont quand même essayées ; les sonnettes Doorbird sont
+  reconnues (`/mpeg/media.amp`). D'après un retour du forum HACF.
+- **RustNVR ne s'arrête plus par manque de mémoire après un trajet** : la
+  vidéo d'un trajet (notification, export) ouvrait toutes ses caméras dans
+  un seul FFmpeg, qui gardait en mémoire les images des suivantes (jusqu'à
+  1,7 Go, tué dans un conteneur de 2 Go) ; chaque caméra est maintenant
+  convertie seule, puis les morceaux sont recollés (≈ 220 Mo au plus). Et
+  si le système tue un FFmpeg (clip, time-lapse, conversion), seul ce
+  travail échoue : le service ne s'arrête plus en entier (`OOMPolicy=continue`).
+- **Lecture : choisir une date** affiche de nouveau la vidéo du jour (le
+  dernier enregistrement de la journée) ; il fallait passer par un
+  événement.
+- **Lecture accélérée (×4, ×8)** : la vidéo ne revient plus en arrière
+  par à-coups et l'heure affichée suit l'image ; les autres caméras d'une
+  lecture côte à côte ne sont plus recalées sans arrêt.
+- **Sécurité** : un compte limité à certaines caméras ne voit plus les
+  identifiants des autres dans l'ordre des caméras et le mur d'écrans ;
+  bibliothèques mises à jour (`curve25519-dalek` 5.1.0 pour les envois
+  SFTP, RUSTSEC-2026-0620 ; `ruzstd` 0.9.1 pour le pilote Intel,
+  RUSTSEC-2026-0344 ; `vite` 8.4, `lucide-react` 1.85).
+- **Accents dans les noms de positions PTZ** : une caméra qui renvoie
+  « entrÃ©e » au lieu d'« entrée » (EZVIZ, Reolink TrackMix : elle lit nos
+  caractères comme du Latin-1) s'affiche de nouveau correctement (signalé
+  par alju sur HACF).
+- **Événements** : la carte d'un événement avec une plaque lue ne déborde
+  plus sur la suivante ; la plaque et son propriétaire ont leur propre ligne
+  (issue #23, merci à jyvern).
+
+## 2026.11.12 (2026-11-28)
+
+### Nouveautés
+- **IA sur Google Coral** (Edge TPU, clé USB ou carte PCIe / M.2), sans
+  CodeProject.AI ni autre programme — contribution de **cddu33** : nouveau
+  fournisseur « Google Coral » dans Paramètres → Intelligence artificielle,
+  avec le modèle SSDLite MobileDet de Frigate à télécharger (empreinte
+  vérifiée), les Coral vus par RustNVR et s'il a le droit de les ouvrir.
+  TensorFlow Lite 2.17.1 et libedgetpu sont livrés dans l'archive Debian /
+  Proxmox et l'image Docker, qui contient aussi maintenant ONNX Runtime
+  (2 à 4 fois plus rapide que tract). Un Coral débranché est rouvert tout
+  seul une fois rebranché. Proxmox : `rustnvr-lxc.sh --coral` le transmet au
+  conteneur. Voir docs/AI.md. **Depuis une version précédente, lancez
+  `rustnvr-update` deux fois** : la première fois, c'est l'ancien script de
+  mise à jour qui tourne, et il ne connaît pas encore les bibliothèques du
+  Coral.
+- **Reconnaissance d'objets sur la puce graphique Intel** (OpenVINO) :
+  Paramètres → Intelligence artificielle → « Calcul ». Sur un processeur
+  Intel de 6e génération ou plus (mini-PC, NUC, N100…), l'IA intégrée va
+  deux fois plus vite environ et laisse le processeur libre (YOLOX-m :
+  180 ms au lieu de 446 ms sur une puce HD 530). Un bouton télécharge
+  OpenVINO et, si la machine ne l'a pas, le pilote de calcul d'Intel, dans le
+  dossier de données : rien à installer, y compris sous Debian 13 et dans
+  Docker. Il faut que RustNVR voie la puce (`/dev/dri`) ; sinon, le calcul
+  reste sur le processeur. Réglage « Calcul » : **Automatique** par défaut (la puce dès
+  qu'elle est prête, idée reprise de cddu33), ou « Processeur seulement ».
+  Une nouvelle version de RustNVR propose la mise à jour d'OpenVINO et du
+  pilote quand elle en fixe de plus récents.
+
+- **Statistiques** (Paramètres → Statistiques) : ce que consomment RustNVR
+  et chaque caméra sur la dernière heure, les dernières 24 heures ou les
+  7 derniers jours — processeur, mémoire, puce graphique, débit reçu,
+  analyses d'IA — avec la moyenne, le **pic** et son heure. Pratique pour
+  voir quelle caméra coûte le plus, ou ce que change un réglage.
+
+### Changements
+- CodeProject.AI et DeepStack restent pris en charge mais sont signalés
+  comme plus mis à jour (depuis décembre 2024 et 2022) ; pour une puce
+  Intel, la reconnaissance intégrée est conseillée.
+- Un téléchargement (modèle, OpenVINO) qui ne trouve pas le serveur est
+  réessayé une fois, quelques secondes plus tard.
+- **Puce graphique perdue puis retrouvée sans redémarrer** : la
+  reconnaissance passe d'elle-même sur le processeur quand la puce Intel ne
+  répond plus, et y revient quand elle répond de nouveau (essai toutes les
+  10 min) ; une carte donnée à RustNVR après son démarrage sert aux
+  conversions vidéo sans redémarrage.
+
 ## 2026.11.11 (2026-11-28)
 
 ### Nouveautés

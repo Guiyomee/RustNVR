@@ -41,6 +41,7 @@ function DestinationRow({ dest, isDefault }: { dest: Destination; isDefault: boo
             <span>
               {formatBytes(dest.recordings_bytes)}
               {t(' de vidéos', ' of videos')}
+              {dest.steady && t(' · stable', ' · steady')}
               {dest.estimated_days_until_full != null &&
                 (dest.estimated_days_until_full < 1
                   ? t(' · plein en moins d’un jour', ' · full in less than a day')
@@ -81,6 +82,7 @@ export function StorageSummary({ storage }: { storage: Storage }) {
   const pct = diskPercent(d)
   const recordings = dest ? dest.recordings_bytes : storage.recordings_bytes
   const daysLeft = dest ? dest.estimated_days_until_full : storage.estimated_days_until_full
+  const steady = dest ? dest.steady === true : storage.steady
   return (
     <div className="space-y-3">
       <div className="flex items-end justify-between">
@@ -101,7 +103,11 @@ export function StorageSummary({ storage }: { storage: Storage }) {
         <div className="col-span-2">
           <dt className="text-xs text-muted">{t('Autonomie estimée', 'Estimated time left')}</dt>
           <dd className="text-sm">
-            {daysLeft == null ? (
+            {steady ? (
+              <span className="text-muted">{t('Stable : la conservation libère la place au rythme où elle se remplit', 'Steady: the retention frees space as fast as it fills up')}</span>
+            ) : dest && dest.used_by.length === 0 ? (
+              <span className="text-muted">{t('Aucune caméra n’y enregistre', 'No camera records to it')}</span>
+            ) : daysLeft == null ? (
               <span className="text-muted">{t("Pas assez d'historique (≥ 1 h d'enregistrements requis)", "Not enough history (≥ 1 h of recordings needed)")}</span>
             ) : (
               <>

@@ -235,11 +235,53 @@ fn parameter_change_closes_segment() {
 }
 
 #[test]
-fn timestamp_backwards_or_jump_closes_segment() {
-    let (segs, disc) = run_with_discontinuity(|g| g.pts -= 10 * FRAME);
-    assert_eq!((segs.len(), disc), (2, 1));
+fn timestamp_far_backwards_or_jump_closes_segment() {
     let (segs, disc) = run_with_discontinuity(|g| g.pts += 60 * i64::from(RATE));
     assert_eq!((segs.len(), disc), (2, 1));
+    // 3 s back, more than MAX_BACKSTEP: a stream that started 10 s in.
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = RecorderCore::new(camera(), settings(), Box::new(FsStore::new(dir.path())));
+    let mut g = Gen::new(10);
+    g.pts = 10 * i64::from(RATE);
+    for _ in 0..15 {
+        core.handle_frame(g.next());
+    }
+    g.pts -= 3 * i64::from(RATE);
+    for _ in 0..20 {
+        core.handle_frame(g.next());
+    }
+    core.shutdown();
+    assert_eq!(core.metrics().discontinuities.load(Ordering::Relaxed), 1);
+    assert_eq!(finished(&core.drain_events()).len(), 2);
+}
+
+/// A recorder that sets its clock back a little (0.4 s, or the same
+/// timestamp twice) keeps the segment and every frame.
+#[test]
+fn small_timestamp_steps_back_are_smoothed_over() {
+    for back in [10 * FRAME, FRAME] {
+        let (segs, disc) = run_with_discontinuity(|g| g.pts -= back);
+        assert_eq!(disc, 0, "back {back}");
+        let frames: u64 = segs.iter().map(|s| s.frames).sum();
+        assert_eq!(frames, 35, "back {back}: no frame lost");
+    }
+    // Several steps back in a row, as a drifting recorder does.
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = RecorderCore::new(camera(), settings(), Box::new(FsStore::new(dir.path())));
+    let mut g = Gen::new(10);
+    for i in 0..60 {
+        if i % 12 == 11 {
+            g.pts -= 5 * FRAME;
+        }
+        core.handle_frame(g.next());
+    }
+    core.shutdown();
+    assert_eq!(core.metrics().discontinuities.load(Ordering::Relaxed), 0);
+    let segs = finished(&core.drain_events());
+    assert_eq!(segs.iter().map(|s| s.frames).sum::<u64>(), 60);
+    for s in &segs {
+        assert_well_formed(&scan_path(&s.path));
+    }
 }
 
 #[test]

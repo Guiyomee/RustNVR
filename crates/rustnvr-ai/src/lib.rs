@@ -2,16 +2,33 @@
 //!
 //! RustNVR ships no model and recognition is disabled by default. A provider
 //! implements [`ObjectDetector`]: the HTTP API of DeepStack / CodeProject.AI
-//! Server, run separately, or (`onnx` feature) a YOLOX ONNX model run in
-//! process by tract ([`onnx`]).
+//! Server, run separately, (`onnx` feature) a YOLOX ONNX model run in
+//! process by ONNX Runtime or tract ([`onnx`]), or (`edgetpu` feature) an
+//! SSD model run on a Google Coral ([`edgetpu`]).
 
+#[cfg(feature = "onnx")]
+pub mod cuda;
+#[cfg(feature = "edgetpu")]
+pub mod edgetpu;
+#[cfg(feature = "onnx")]
+pub mod intel_driver;
+#[cfg(any(feature = "onnx", feature = "edgetpu"))]
+mod labels;
 pub mod models;
 #[cfg(feature = "onnx")]
 pub mod onnx;
 #[cfg(feature = "onnx")]
+pub mod openvino;
+#[cfg(feature = "onnx")]
 mod ort_engine;
+#[cfg(any(feature = "onnx", feature = "edgetpu"))]
+mod picture;
+#[cfg(feature = "onnx")]
+pub use ort_engine::{Accelerator, Provider, loaded_library, set_accelerator};
 #[cfg(feature = "onnx")]
 pub mod plates;
+#[cfg(any(feature = "onnx", feature = "edgetpu"))]
+mod worker;
 
 use rustnvr_core::config::{AiConfig, AiNight, AiProviderConfig};
 use rustnvr_core::{DetectedObject, Secret};
@@ -48,6 +65,12 @@ pub trait ObjectDetector: Send + Sync {
     /// built-in recognition, as reported by the last answer of a server.
     fn device(&self) -> Option<String> {
         None
+    }
+    /// Releases what the provider holds (a Coral can be opened by one user
+    /// only), once the analyses already queued are done; later analyses
+    /// fail. Nothing to do for most providers.
+    fn close(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
     }
 }
 
@@ -135,13 +158,14 @@ impl Analyzer {
                 )?)
             }
             #[cfg(feature = "onnx")]
-            Some(AiProviderConfig::Onnx { model }) => {
+            Some(AiProviderConfig::Onnx { model, .. }) => {
                 let started = std::time::Instant::now();
                 let detector = onnx::OnnxDetector::load(model)?;
                 tracing::info!(
                     model = %model.display(),
                     input = detector.input_size(),
                     engine = detector.engine(),
+                    device = detector.device(),
                     threads = detector.threads(),
                     library = detector.library().map(|p| p.display().to_string()),
                     ms = started.elapsed().as_millis() as u64,
@@ -153,6 +177,27 @@ impl Analyzer {
             Some(AiProviderConfig::Onnx { .. }) => {
                 return Err(
                     "ai.provider onnx: this RustNVR was built without the `onnx` feature"
+                        .to_owned(),
+                );
+            }
+            #[cfg(feature = "edgetpu")]
+            Some(AiProviderConfig::Edgetpu { model, device }) => {
+                let started = std::time::Instant::now();
+                let detector = edgetpu::EdgeTpuDetector::load(model, device.as_deref())?;
+                tracing::info!(
+                    model = %model.display(),
+                    device = detector.device(),
+                    input = ?detector.input_size(),
+                    libraries = detector.libraries(),
+                    ms = started.elapsed().as_millis() as u64,
+                    "object recognition model loaded"
+                );
+                Arc::new(edgetpu::SharedEdgeTpu::new(detector)?)
+            }
+            #[cfg(not(feature = "edgetpu"))]
+            Some(AiProviderConfig::Edgetpu { .. }) => {
+                return Err(
+                    "ai.provider edgetpu: this RustNVR was built without the `edgetpu` feature"
                         .to_owned(),
                 );
             }
@@ -221,6 +266,13 @@ impl Analyzer {
         self.detector.device()
     }
 
+    /// Releases the device of the provider (a Coral) once the analyses
+    /// already queued are done, before another analyzer opens it; this
+    /// analyzer and its clones then fail.
+    pub async fn close(&self) {
+        self.detector.close().await;
+    }
+
     /// Objects in `jpeg` that pass the filters, most confident first.
     /// `night_vision`: whether the camera films in night vision, when known
     /// (the night threshold may follow it).
@@ -229,12 +281,34 @@ impl Analyzer {
         jpeg: &[u8],
         night_vision: Option<bool>,
     ) -> Result<Vec<DetectedObject>, AiError> {
+        self.analyze_at_minute(jpeg, local_minute(), night_vision)
+            .await
+    }
+
+    /// As [`Self::analyze`], with the confidence of the time `at_ms` (a
+    /// picture analysed again later keeps the threshold of its own time).
+    pub async fn analyze_as_of(
+        &self,
+        jpeg: &[u8],
+        at_ms: i64,
+        night_vision: Option<bool>,
+    ) -> Result<Vec<DetectedObject>, AiError> {
+        self.analyze_at_minute(jpeg, minute_of(at_ms), night_vision)
+            .await
+    }
+
+    async fn analyze_at_minute(
+        &self,
+        jpeg: &[u8],
+        minute: u16,
+        night_vision: Option<bool>,
+    ) -> Result<Vec<DetectedObject>, AiError> {
         let found = self.detect_all(jpeg).await;
         self.health
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .record(&found, Instant::now());
-        Ok(self.filter(found?, night_vision))
+        Ok(self.filter(found?, minute, night_vision))
     }
 
     /// Everything the provider finds in `jpeg`, before the filters (to try
@@ -268,11 +342,12 @@ impl Analyzer {
     fn filter(
         &self,
         objects: Vec<DetectedObject>,
+        minute: u16,
         night_vision: Option<bool>,
     ) -> Vec<DetectedObject> {
         let mut kept: Vec<DetectedObject> = objects
             .into_iter()
-            .filter(|o| self.keeps(o, night_vision))
+            .filter(|o| self.keeps_at(o, minute, night_vision))
             .collect();
         kept.sort_by(|a, b| b.score.total_cmp(&a.score));
         kept
@@ -283,6 +358,17 @@ impl Analyzer {
 fn local_minute() -> u16 {
     let now = jiff::ZonedDateTime::now();
     u16::try_from(i32::from(now.hour()) * 60 + i32::from(now.minute())).unwrap_or(0)
+}
+
+/// Minute of the day (0..1440) of `at_ms`, in the local time of the server.
+fn minute_of(at_ms: i64) -> u16 {
+    match jiff::Timestamp::from_millisecond(at_ms) {
+        Ok(at) => {
+            let local = at.to_zoned_datetime(jiff::tz::TimeZone::system());
+            u16::try_from(i32::from(local.hour()) * 60 + i32::from(local.minute())).unwrap_or(0)
+        }
+        Err(_) => local_minute(),
+    }
 }
 
 /// Client of the DeepStack / CodeProject.AI Server object detection API:
@@ -602,6 +688,41 @@ mod tests {
         flaky.0.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(analyzer.detect_all(&jpeg()).await.is_err());
         assert_eq!(analyzer.health().failures, 0);
+    }
+
+    #[test]
+    fn a_picture_analysed_again_keeps_the_threshold_of_its_time() {
+        let mut analyzer = Analyzer::new(
+            Arc::new(Nothing),
+            0.5,
+            vec!["car".into()],
+            Duration::from_secs(5),
+        );
+        analyzer.night = Some(AiNight {
+            min_score: 0.6,
+            when: AiNightWhen::NightVision,
+            from: "20:00".into(),
+            to: "07:00".into(),
+        });
+        let car = vec![DetectedObject {
+            label: "car".into(),
+            score: 0.51,
+            bbox: None,
+            zone: None,
+            plate: None,
+            plate_owner: None,
+        }];
+        let late = 23 * 60 + 38;
+        // Live at 23:38, the camera filming in colour: the day threshold.
+        assert_eq!(analyzer.filter(car.clone(), late, Some(false)).len(), 1);
+        // Night vision unknown: the hours, so the night threshold.
+        assert!(analyzer.filter(car.clone(), late, None).is_empty());
+        // The minute of a picture is its own local time, not now.
+        let at = jiff::civil::date(2026, 12, 4)
+            .at(23, 38, 55, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .expect("local time");
+        assert_eq!(minute_of(at.timestamp().as_millisecond()), late);
     }
 
     #[test]

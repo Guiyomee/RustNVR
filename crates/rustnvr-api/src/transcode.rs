@@ -46,6 +46,9 @@ pub struct LiveSettings {
     /// Graphics card for the conversions: filled by the server from the test
     /// of `live.hwaccel` (a value given here is ignored).
     pub hw: Option<crate::hwaccel::HwEncoder>,
+    /// With `hw`: the card decodes too (else the processor decodes and the
+    /// card only encodes).
+    pub decode_on_card: bool,
 }
 
 impl From<&LiveConfig> for LiveSettings {
@@ -55,6 +58,7 @@ impl From<&LiveConfig> for LiveSettings {
             ffmpeg: c.ffmpeg.clone(),
             max_bitrate_kbps: c.max_bitrate_kbps,
             hw: None,
+            decode_on_card: true,
         }
     }
 }
@@ -80,11 +84,21 @@ type Running = HashMap<String, (LiveTap, watch::Receiver<Option<String>>)>;
 #[derive(Default)]
 pub(crate) struct Transcoders {
     running: Mutex<Running>,
+    /// Streams whose decoding failed on the graphics card: the processor
+    /// decodes them from then on (until RustNVR restarts).
+    cpu_decode: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Transcoders {
     fn running(&self) -> std::sync::MutexGuard<'_, Running> {
         self.running.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn decode_failed(&self, key: &str) -> bool {
+        self.cpu_decode
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(key)
     }
 
     /// Returns the conversion of `source`, starting it if needed.
@@ -109,9 +123,32 @@ impl Transcoders {
 
         let this = self.clone();
         let out = tap.clone();
+        let mut settings = settings;
+        if self.decode_failed(&key) {
+            settings.decode_on_card = false;
+        }
         tokio::spawn(async move {
             tracing::info!(stream = %key, "starting live H.264 conversion");
-            match supervise(&source, &out, &settings, &shutdown).await {
+            let camera = key
+                .split('/')
+                .next()
+                .and_then(|c| rustnvr_core::CameraId::new(c).ok());
+            let remember = || {
+                this.cpu_decode
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(key.clone());
+            };
+            match supervise(
+                &source,
+                &out,
+                &settings,
+                camera.as_ref(),
+                &shutdown,
+                remember,
+            )
+            .await
+            {
                 Ok(()) => {
                     tracing::info!(stream = %key, "live H.264 conversion stopped (no viewer)")
                 }
@@ -140,15 +177,24 @@ async fn supervise(
     source: &LiveTap,
     out: &LiveTap,
     settings: &LiveSettings,
+    camera: Option<&rustnvr_core::CameraId>,
     shutdown: &CancellationToken,
+    decode_failed: impl Fn(),
 ) -> Result<(), String> {
     let mut settings = settings.clone();
     let mut session = 0;
     loop {
         session += 1;
-        match run_ffmpeg(source, out, &settings, session, shutdown).await {
+        match run_ffmpeg(source, out, &settings, camera, session, shutdown).await {
             Ok(Exit::Idle | Exit::Shutdown) => return Ok(()),
             Ok(Exit::SourceChanged) => continue,
+            // The card decoding and encoding: the processor decodes, the
+            // card still encodes.
+            Err(reason) if settings.hw.is_some() && settings.decode_on_card => {
+                tracing::warn!(%reason, "live conversion failed on the graphics card: decoded by the processor, still encoded by the card");
+                settings.decode_on_card = false;
+                decode_failed();
+            }
             // On the graphics card: once more on the processor.
             Err(reason) if settings.hw.is_some() => {
                 tracing::warn!(%reason, "live conversion failed on the graphics card: redone on the processor");
@@ -164,7 +210,11 @@ fn ffmpeg_args(s: &LiveSettings) -> Vec<String> {
     let buf = format!("{}k", 2 * s.max_bitrate_kbps);
     let hw = s.hw.as_ref();
     let encoder = crate::hwaccel::live_encoder_args(hw, &rate, &buf);
-    let input = crate::hwaccel::input_args(hw);
+    let input = if s.decode_on_card {
+        crate::hwaccel::input_args(hw)
+    } else {
+        crate::hwaccel::encoder_only_input_args(hw)
+    };
     [
         "-hide_banner",
         "-nostats",
@@ -216,10 +266,11 @@ async fn run_ffmpeg(
     source: &LiveTap,
     out: &LiveTap,
     settings: &LiveSettings,
+    camera: Option<&rustnvr_core::CameraId>,
     session: u64,
     shutdown: &CancellationToken,
 ) -> Result<Exit, String> {
-    let mut command = Command::new(&settings.ffmpeg);
+    let mut command = Command::from(rustnvr_core::child::command(&settings.ffmpeg));
     if let Some(hw) = &settings.hw {
         hw.apply_env(&mut command);
     }
@@ -241,6 +292,7 @@ async fn run_ffmpeg(
     else {
         return Err("transcode: FFmpeg pipes unavailable".to_owned());
     };
+    let _usage = camera.and_then(|c| rustnvr_core::usage::process(c, child.id()));
 
     // Keep FFmpeg's last error lines: the cause is often before the final
     // summary (« Nothing was written into output file… »).
@@ -325,9 +377,17 @@ async fn feed(source: LiveTap, mut stdin: ChildStdin, audio: SharedAudio) -> std
     let (backlog, mut rx) = source.subscribe();
     let mut muxer: Option<LiveMuxer> = None;
     let mut first_pts: Option<(i64, u32)> = None;
+    let mut skip_rasl = false;
     for frame in backlog {
-        if let Some(exit) =
-            write_frame(&mut stdin, &mut muxer, &mut first_pts, &audio, frame).await?
+        if let Some(exit) = write_frame(
+            &mut stdin,
+            &mut muxer,
+            &mut first_pts,
+            &mut skip_rasl,
+            &audio,
+            frame,
+        )
+        .await?
         {
             return Ok(exit);
         }
@@ -335,8 +395,15 @@ async fn feed(source: LiveTap, mut stdin: ChildStdin, audio: SharedAudio) -> std
     loop {
         match rx.recv().await {
             Ok(frame) => {
-                if let Some(exit) =
-                    write_frame(&mut stdin, &mut muxer, &mut first_pts, &audio, frame).await?
+                if let Some(exit) = write_frame(
+                    &mut stdin,
+                    &mut muxer,
+                    &mut first_pts,
+                    &mut skip_rasl,
+                    &audio,
+                    frame,
+                )
+                .await?
                 {
                     return Ok(exit);
                 }
@@ -352,6 +419,7 @@ async fn write_frame(
     stdin: &mut ChildStdin,
     muxer: &mut Option<LiveMuxer>,
     first_pts: &mut Option<(i64, u32)>,
+    skip_rasl: &mut bool,
     audio: &SharedAudio,
     frame: VideoFrame,
 ) -> std::io::Result<Option<Exit>> {
@@ -363,9 +431,20 @@ async fn write_frame(
             }
             stdin.write_all(&fmp4::init_segment(&frame.params)).await?;
             *first_pts = Some((frame.pts, frame.params.clock_rate.max(1)));
+            *skip_rasl = frame.params.codec == VideoCodec::H265;
             muxer.insert(LiveMuxer::tolerant(&frame))
         }
     };
+    // H.265 from a CRA picture: the RASL pictures right after it refer to
+    // pictures before it, which FFmpeg never got. The processor's decoder
+    // drops them; a graphics card's (VAAPI) stops FFmpeg (« Could not find
+    // ref with POC 0 »). Left out, until the first picture that is not one.
+    if *skip_rasl && !frame.is_key {
+        if h265_is_rasl(&frame.data) {
+            return Ok(None);
+        }
+        *skip_rasl = false;
+    }
     if let (Some(fa), Some((pts, rate))) = (&frame.audio, *first_pts) {
         let start =
             i64::try_from(i128::from(pts) * i128::from(fa.params.clock_rate) / i128::from(rate))
@@ -395,6 +474,25 @@ async fn write_frame(
         }
         Push::Reset(_) => Ok(Some(Exit::SourceChanged)),
     }
+}
+
+/// True if a length-prefixed H.265 access unit holds a RASL picture (NAL
+/// unit types 8 and 9), which may refer to pictures before the CRA it
+/// follows.
+fn h265_is_rasl(mut data: &[u8]) -> bool {
+    while data.len() > 4 {
+        let len = u32::from_be_bytes([data[0], data[1], data[2], data[3]]) as usize;
+        let Some(nal) = data.get(4..4 + len) else {
+            return false;
+        };
+        if let Some(&header) = nal.first()
+            && matches!((header >> 1) & 0x3f, 8 | 9)
+        {
+            return true;
+        }
+        data = &data[4 + len..];
+    }
+    false
 }
 
 /// The bypassed sound up to `pts` (90 kHz), for a converted picture.
@@ -620,6 +718,24 @@ fn h264_has_idr(mut data: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rasl_pictures_are_told_apart() {
+        let au = |types: &[u8]| -> Vec<u8> {
+            let mut out = Vec::new();
+            for &t in types {
+                out.extend_from_slice(&3u32.to_be_bytes());
+                out.extend_from_slice(&[t << 1, 1, 0xaa]);
+            }
+            out
+        };
+        assert!(h265_is_rasl(&au(&[9]))); // RASL_R
+        assert!(h265_is_rasl(&au(&[39, 8]))); // SEI + RASL_N
+        assert!(!h265_is_rasl(&au(&[21]))); // CRA
+        assert!(!h265_is_rasl(&au(&[1]))); // TRAIL_R
+        assert!(!h265_is_rasl(&au(&[7]))); // RADL_R: decodable
+        assert!(!h265_is_rasl(&[0, 0, 0, 9, 1])); // truncated
+    }
     use rustnvr_recorder::fmp4::SampleMeta;
 
     #[test]
@@ -662,6 +778,20 @@ mod tests {
         );
         // Same output format as on the processor.
         assert!(text.ends_with("-flush_packets 1 pipe:1"), "{text}");
+
+        // The card's decoder gave up: the processor decodes, the card
+        // still encodes.
+        let encode_only = LiveSettings {
+            decode_on_card: false,
+            ..card
+        };
+        let text = ffmpeg_args(&encode_only).join(" ");
+        assert!(!text.contains("-hwaccel"), "{text}");
+        assert!(text.contains("-filter_hw_device va"), "{text}");
+        assert!(
+            text.contains("-vf format=nv12,hwupload -c:v h264_vaapi"),
+            "{text}"
+        );
     }
 
     fn h264_params() -> VideoParams {

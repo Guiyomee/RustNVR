@@ -7,6 +7,12 @@
 #   scripts/release.sh --rehearse    # the same for the current version, nothing published
 #   scripts/release.sh --github-only --github ../GitHub/RustNVR
 #                                    # step 6 alone, once built and released on Gitea
+#   scripts/release.sh --github-only --github ../GitHub/RustNVR --github-branch beta
+#                                    # a pre-release (2026.12.1-rc.1 in Cargo): on the
+#                                    # beta branch, so that main and :latest stay
+#   ... --github-only ... --from 365ca31
+#                                    # exports that older commit of main (the one
+#                                    # rehearsed) instead of HEAD; same version
 #
 # 1. checks: clean tree pushed to origin/main, version of Cargo.toml, tag free;
 # 2. exports HEAD with LF line endings (git archive) and refuses any CR in it
@@ -31,7 +37,7 @@ set -euo pipefail
 say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31mErreur :\033[0m %s\n' "$*" >&2; exit 1; }
 
-VERSION="" NOTES="" OUT="" PREVIOUS="" GITHUB="" REHEARSE=0 GITHUB_ONLY=0
+VERSION="" NOTES="" OUT="" PREVIOUS="" GITHUB="" REHEARSE=0 GITHUB_ONLY=0 GITHUB_BRANCH=main FROM=HEAD
 while [ $# -gt 0 ]; do
     case "$1" in
         --notes) NOTES=${2:?}; shift 2 ;;
@@ -39,6 +45,8 @@ while [ $# -gt 0 ]; do
         --previous) PREVIOUS=${2:?}; shift 2 ;;
         --github) GITHUB=${2:?}; shift 2 ;;
         --github-only) GITHUB_ONLY=1; shift ;;
+        --github-branch) GITHUB_BRANCH=${2:?}; shift 2 ;;
+        --from) FROM=${2:?}; shift 2 ;;
         --rehearse) REHEARSE=1; shift ;;
         -h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*) die "option inconnue : $1 (--help)" ;;
@@ -49,9 +57,16 @@ done
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 CARGO_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
-# 2026.11.5 in Cargo (SemVer, no leading zero) is released as 2026.11.05.
-IFS=. read -r Y M N <<<"$CARGO_VERSION"
-CURRENT=$(printf '%s.%s.%02d' "$Y" "$M" "$N")
+# 2026.11.5 in Cargo (SemVer, no leading zero) is released as 2026.11.05;
+# a pre-release keeps its suffix: 2026.12.1-rc.1 is 2026.12.01-rc.1.
+NUMBERS=${CARGO_VERSION%%-*}
+SUFFIX=${CARGO_VERSION#"$NUMBERS"}
+IFS=. read -r Y M N <<<"$NUMBERS"
+CURRENT=$(printf '%s.%s.%02d%s' "$Y" "$M" "$N" "$SUFFIX")
+# A pre-release goes to its own branch of GitHub, never main: every push to
+# main rebuilds the :latest image of every Docker user.
+[ -z "$SUFFIX" ] || [ "$GITHUB_BRANCH" != main ] || [ -z "$GITHUB" ] \
+    || die "$CURRENT est une préversion : export sur une autre branche (--github-branch beta)"
 
 # Kept out of the public copy: notes for the maintainers and the homelab setup.
 INTERNAL=(CLAUDE.md ROADMAP.md compose.homelab.yaml
@@ -66,10 +81,19 @@ export_github() {
         cd "$GITHUB"
         git fetch -q origin
         [ -z "$(git status --porcelain)" ] || die "le clone GitHub a des modifications"
-        [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || die "le clone GitHub n'est pas sur origin/main"
+        if [ "$GITHUB_BRANCH" = main ]; then
+            [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || die "le clone GitHub n'est pas sur origin/main"
+        else
+            # The branch as on GitHub, else a new one from main.
+            if git rev-parse -q --verify "origin/$GITHUB_BRANCH" >/dev/null; then
+                git checkout -q -B "$GITHUB_BRANCH" "origin/$GITHUB_BRANCH"
+            else
+                git checkout -q -B "$GITHUB_BRANCH" origin/main
+            fi
+        fi
         git rm -r -q --cached .
         find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-        git -C "$ROOT" -c core.autocrlf=false archive HEAD | tar -x
+        git -C "$ROOT" -c core.autocrlf=false archive "$FROM" | tar -x
         # GitHub's own files, kept here in packaging/github: its workflows,
         # Dependabot and its compose.yaml (published image).
         mkdir .github
@@ -97,7 +121,7 @@ export_github() {
             die "données sensibles dans l'export, rien n'est commité : $LEAKS"
         fi
         git commit -q -m "RustNVR $VERSION"
-        say "Commité dans le clone GitHub : $(git log --oneline -1) (rien n'est poussé)"
+        say "Commité dans le clone GitHub, branche $GITHUB_BRANCH : $(git log --oneline -1) (rien n'est poussé)"
     )
 }
 
@@ -110,6 +134,9 @@ if [ "$GITHUB_ONLY" = 1 ]; then
     [ -z "$(git status --porcelain)" ] || die "des modifications ne sont pas commitées"
     git fetch -q origin
     [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || die "HEAD n'est pas origin/main : poussez d'abord (git push)"
+    # --from: an older commit of main, the one that was rehearsed.
+    git merge-base --is-ancestor "$FROM" origin/main || die "$FROM n'est pas sur origin/main"
+    [ "$(git show "$FROM:Cargo.toml" | grep -m1 '^version')" = "$(grep -m1 '^version' Cargo.toml)" ] || die "$FROM n'a pas la version $CURRENT"
     export_github
     exit 0
 fi
@@ -122,7 +149,11 @@ docker info >/dev/null 2>&1 || die "Docker ne répond pas (Docker Desktop lancé
 host() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
 # Always the platform asked for: one docker run --platform linux/arm64 replaces
 # the local debian:12 by its ARM image, which would then fail elsewhere.
-run() { MSYS_NO_PATHCONV=1 docker run --rm --platform "${PLATFORM:-linux/amd64}" "$@"; }
+# RUSTNVR_DOCKER_DNS: a DNS server for these containers (they only need the
+# Internet), when the local one answers badly (an IPv6 address alone).
+run() {
+    MSYS_NO_PATHCONV=1 docker run --rm --platform "${PLATFORM:-linux/amd64}"         ${RUSTNVR_DOCKER_DNS:+--dns "$RUSTNVR_DOCKER_DNS"} "$@"
+}
 
 # --- 1. Checks -------------------------------------------------------------------
 if [ "$REHEARSE" = 1 ]; then
@@ -169,7 +200,12 @@ run -e CARGO_BUILD_JOBS -v rnvr-cargo-registry:/usr/local/cargo/registry -v rnvr
         set -euo pipefail
         apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake clang >/dev/null
         cd /src && export CARGO_TARGET_DIR=/target
-        rustup component add clippy rustfmt >/dev/null 2>&1 || true
+        # Not in every rust image (1.100): three tries, a download can fail.
+        for try in 1 2 3; do
+            rustup component add clippy rustfmt >/dev/null 2>&1 && break
+            [ "$try" = 3 ] && { echo "clippy et rustfmt ne s’installent pas" >&2; exit 1; }
+            sleep 5
+        done
         rustc --version
         cargo fmt --all --check
         cargo clippy --locked --workspace --all-targets -- -D warnings 2>&1 | tail -n 1
@@ -208,9 +244,24 @@ for image in debian:12 ubuntu:24.04 debian:13; do
 done
 say "ONNX Runtime (bibliothèque officielle, empreinte vérifiée)"
 bash "$WORK/src/scripts/fetch-onnxruntime.sh" x86_64 "$WORK/dist/ort" >/dev/null
+# Google Coral: TensorFlow Lite built from its sources on Debian 12 (no
+# official build of its C library; ≈ 10 min per architecture the first
+# time, its build kept in the rnvr-tflite-work volume), and libedgetpu
+# (fixed SHA-256), for both archives, as release.yml does on GitHub.
+say "Google Coral : TensorFlow Lite et libedgetpu (x86-64 et ARM 64 bits)"
+run -v rnvr-tflite-work:/work -v "$(host "$WORK/src"):/src" -v "$(host "$WORK/dist"):/out" debian:12 bash -c '
+    set -euo pipefail
+    apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl git \
+        cmake ninja-build g++ python3 g++-aarch64-linux-gnu binutils-aarch64-linux-gnu >/dev/null
+    for arch in x86_64 aarch64; do
+        RUSTNVR_TFLITE_WORK=/work bash /src/scripts/build-tflite.sh $arch /out/tflite-$arch > /tmp/tflite.log 2>&1 \
+            || { tail -n 40 /tmp/tflite.log; exit 1; }
+        bash /src/scripts/fetch-libedgetpu.sh $arch /out/edgetpu-$arch >/dev/null
+    done' || die "TensorFlow Lite ou libedgetpu non produits"
 say "Archive"
 run -v "$(host "$WORK/src"):/src" -v "$(host "$WORK/dist"):/out" debian:12 bash -c "
-    cd /src && RUSTNVR_BIN=/out/rustnvr RUSTNVR_ORT=/out/ort bash scripts/package-release.sh $VERSION /out/archive >/dev/null
+    cd /src && RUSTNVR_BIN=/out/rustnvr RUSTNVR_ORT=/out/ort RUSTNVR_TFLITE=/out/tflite-x86_64 \
+        RUSTNVR_EDGETPU=/out/edgetpu-x86_64 bash scripts/package-release.sh $VERSION /out/archive >/dev/null
     /out/rustnvr --version"
 ls "$WORK/dist/archive/"*-linux-x86_64.tar.gz >/dev/null || die "archive non produite"
 
@@ -235,6 +286,7 @@ run -e CARGO_BUILD_JOBS -v rnvr-cargo-registry:/usr/local/cargo/registry -v rnvr
 bash "$WORK/src/scripts/fetch-onnxruntime.sh" aarch64 "$WORK/dist/ort-aarch64" >/dev/null
 run -v "$(host "$WORK/src"):/src" -v "$(host "$WORK/dist"):/out" debian:12 bash -c "
     cd /src && RUSTNVR_ARCH=aarch64 RUSTNVR_BIN=/out/rustnvr-aarch64 RUSTNVR_ORT=/out/ort-aarch64 \
+        RUSTNVR_TFLITE=/out/tflite-aarch64 RUSTNVR_EDGETPU=/out/edgetpu-aarch64 \
         bash scripts/package-release.sh $VERSION /out/archive >/dev/null"
 ls "$WORK/dist/archive/"*-linux-aarch64.tar.gz >/dev/null || die "archive ARM non produite"
 # Run on ARM only when this machine emulates it (QEMU binfmt), e.g. after

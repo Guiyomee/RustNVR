@@ -133,9 +133,27 @@ pub const PLATE_MODELS: &[ModelInfo] = &[
     },
 ];
 
+/// Models of the recognition on a Google Coral (`edgetpu` provider):
+/// compiled for the Edge TPU, from google-coral/test_data, the release that
+/// Frigate takes its default model from.
+pub const EDGETPU_MODELS: &[ModelInfo] = &[ModelInfo {
+    id: "ssdlite_mobiledet_edgetpu",
+    name: "SSDLite MobileDet (Coral)",
+    file: "ssdlite_mobiledet_coco_qat_postprocess_edgetpu.tflite",
+    url: "https://raw.githubusercontent.com/google-coral/test_data/release-frogfish/ssdlite_mobiledet_coco_qat_postprocess_edgetpu.tflite",
+    sha256: "4a2be2bbb614e576d56dcb914fa52752bf0f13411512710d355d97faa1b35641",
+    bytes: 5_371_304,
+    license: "Apache-2.0",
+    hint: "Le modèle de Frigate pour le Coral : ≈ 10 ms par image sur l’Edge TPU, le processeur reste libre. 80 types d’objets (COCO), image réduite à 320×320 : moins précis que YOLOX-s sur les petits sujets éloignés.",
+}];
+
 /// The model `id`, if offered.
 pub fn find(id: &str) -> Option<&'static ModelInfo> {
-    MODELS.iter().chain(PLATE_MODELS).find(|m| m.id == id)
+    MODELS
+        .iter()
+        .chain(PLATE_MODELS)
+        .chain(EDGETPU_MODELS)
+        .find(|m| m.id == id)
 }
 
 /// SHA-256 of `data`, lowercase hexadecimal.
@@ -149,6 +167,9 @@ pub fn is_downloaded(model: &ModelInfo, path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.len() == model.bytes)
         && std::fs::read(path).is_ok_and(|data| hex_sha256(&Sha256::digest(&data)) == model.sha256)
 }
+
+/// Start of the error when the server could not be reached.
+const UNREACHABLE: &str = "téléchargement impossible";
 
 /// Downloads `model` into `dir` (created if needed), unless the right file
 /// is already there, and returns its path. The file is written next to its
@@ -167,9 +188,18 @@ pub async fn download(model: &ModelInfo, dir: &Path) -> Result<PathBuf, String> 
         .await
         .map_err(|e| format!("impossible de créer {} : {e}", dir.display()))?;
     let part = dir.join(format!("{}.part", model.file));
-    let result = tokio::time::timeout(DOWNLOAD_TIMEOUT, fetch(model, &part))
-        .await
-        .unwrap_or_else(|_| Err("téléchargement trop long, abandonné".to_owned()));
+    let attempt = || async {
+        tokio::time::timeout(DOWNLOAD_TIMEOUT, fetch(model, &part))
+            .await
+            .unwrap_or_else(|_| Err("téléchargement trop long, abandonné".to_owned()))
+    };
+    let mut result = attempt().await;
+    // The server could not be reached (a name the local DNS failed to
+    // resolve, an IPv6 address without IPv6): one more try a moment later.
+    if result.as_ref().is_err_and(|e| e.starts_with(UNREACHABLE)) {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        result = attempt().await;
+    }
     if let Err(e) = result {
         let _ = tokio::fs::remove_file(&part).await;
         return Err(e);
@@ -202,12 +232,11 @@ async fn fetch(model: &ModelInfo, part: &Path) -> Result<(), String> {
         .connect_timeout(Duration::from_secs(20))
         .build()
         .map_err(|e| e.to_string())?;
-    let mut response = client.get(model.url).send().await.map_err(|e| {
-        format!(
-            "téléchargement impossible (accès à Internet ?) : {}",
-            with_causes(&e)
-        )
-    })?;
+    let mut response = client
+        .get(model.url)
+        .send()
+        .await
+        .map_err(|e| format!("{UNREACHABLE} (accès à Internet ?) : {}", with_causes(&e)))?;
     if !response.status().is_success() {
         return Err(format!(
             "téléchargement refusé par le serveur : {}",
@@ -278,5 +307,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(find("yolox_nano").map(|m| m.file), Some("yolox_nano.onnx"));
         assert!(find("autre").is_none());
+        assert!(
+            find("ssdlite_mobiledet_edgetpu").is_some_and(|m| m.file.ends_with("_edgetpu.tflite"))
+        );
     }
 }

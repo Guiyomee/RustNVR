@@ -5,7 +5,9 @@
 mod autobackup;
 mod backups;
 mod clips;
+mod coral;
 mod detection;
+pub use detection::restart_with_intel_driver;
 mod index;
 mod journeys;
 mod night;
@@ -839,7 +841,7 @@ impl Nvr {
             );
         }
         let detection_ready = database.is_some() && ffmpeg_ok;
-        let (ai, ai_error) = detection::start_ai(&config.ai, detection_ready);
+        let (ai, ai_error) = detection::start_ai(&config.ai, detection_ready, &data_dir);
 
         let engine = Engine {
             events: events.clone(),
@@ -981,6 +983,27 @@ impl Nvr {
     /// Address of the web interface, if enabled.
     pub fn web_addr(&self) -> Option<std::net::SocketAddr> {
         self.web.as_ref().map(ApiServer::local_addr)
+    }
+
+    /// Waits for a stop or restart asked from the interface; never returns
+    /// without the web interface.
+    pub fn power_request(
+        &self,
+    ) -> impl std::future::Future<Output = rustnvr_api::power::PowerAction> + use<> {
+        let rx = self.web.as_ref().map(ApiServer::power_requests);
+        async move {
+            let Some(mut rx) = rx else {
+                return std::future::pending().await;
+            };
+            loop {
+                if let Some(action) = *rx.borrow_and_update() {
+                    return action;
+                }
+                if rx.changed().await.is_err() {
+                    return std::future::pending().await;
+                }
+            }
+        }
     }
 
     /// Address of the RTSP republication, while it is served.
@@ -2198,6 +2221,10 @@ async fn start_web(
         match db.camera_order().await {
             Ok(order) => state.set_camera_order(order),
             Err(e) => warn!(error = %e, "camera order not read"),
+        }
+        match db.overview_hidden().await {
+            Ok(hidden) => state.set_overview_hidden(hidden),
+            Err(e) => warn!(error = %e, "cameras hidden from the overview not read"),
         }
         match db.wall_settings().await {
             Ok(Some(json)) => state.set_wall_json(&json),

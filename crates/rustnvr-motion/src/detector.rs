@@ -22,6 +22,11 @@ const STILL_PIXEL_THRESHOLD: u8 = 6;
 const LIGHTING_CHANGE_RATIO: f32 = 0.6;
 /// Pixel difference used for the lighting change test.
 const LIGHTING_PIXEL_THRESHOLD: u8 = 25;
+/// With `ignore_specks`, smallest patch of changed pixels that counts, as a
+/// share of the picture: 64 pixels of a 320×180 picture. Measured on night
+/// recordings: the specks of a pile of branches by the lens no longer make
+/// events, a person walking by still does (docs/MESURES.md).
+const SPECK_SHARE: f32 = 64.0 / (320.0 * 180.0);
 
 /// Grey level difference above which a pixel changed, for a sensitivity of 1..100.
 fn pixel_threshold(sensitivity: u8) -> u8 {
@@ -75,6 +80,53 @@ pub struct Detector {
     visible: Vec<u32>,
     /// Change threshold for the centre of motion.
     centre_threshold: u8,
+    /// Changed pixels count only in a patch of at least this many touching
+    /// pixels (0: every changed pixel counts).
+    min_blob: usize,
+    /// Changed pixels of the zone being counted (1), then visited (2).
+    mask: Vec<u8>,
+    /// Pixels still to visit while measuring a patch.
+    stack: Vec<u32>,
+}
+
+/// Changed pixels of `mask` (1 per changed pixel) in patches of at least
+/// `min_blob` touching pixels (8 neighbours); scattered specks (raindrops,
+/// snowflakes, insects lit by the infrared) are left out. Marks what it
+/// visits with 2.
+fn large_blobs(
+    mask: &mut [u8],
+    stack: &mut Vec<u32>,
+    width: usize,
+    height: usize,
+    min_blob: usize,
+) -> usize {
+    let mut kept = 0;
+    for start in 0..mask.len() {
+        if mask[start] != 1 {
+            continue;
+        }
+        mask[start] = 2;
+        stack.clear();
+        stack.push(start as u32);
+        let mut size = 0;
+        while let Some(p) = stack.pop() {
+            size += 1;
+            let (x, y) = (p as usize % width, p as usize / width);
+            for ny in y.saturating_sub(1)..=(y + 1).min(height - 1) {
+                for nx in x.saturating_sub(1)..=(x + 1).min(width - 1) {
+                    let n = ny * width + nx;
+                    if mask[n] == 1 {
+                        mask[n] = 2;
+                        stack.push(n as u32);
+                    }
+                }
+            }
+        }
+        if size >= min_blob {
+            kept += size;
+        }
+    }
+    kept
 }
 
 /// Indices of the pixels of a `width`×`height` picture that no privacy mask
@@ -106,6 +158,11 @@ fn inside(x: f32, y: f32, poly: &[[f32; 2]]) -> bool {
 }
 
 impl Detector {
+    /// Width and height of the analysed pictures.
+    pub fn size(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+
     /// Detector for `width`×`height` grey pictures analysed `fps` times per second.
     pub fn new(width: usize, height: usize, fps: u32, settings: &MotionSettings) -> Self {
         let mut zones: Vec<Zone> = settings
@@ -154,7 +211,20 @@ impl Detector {
             has_zones,
             visible,
             centre_threshold: pixel_threshold(settings.sensitivity),
+            min_blob: if settings.ignore_specks {
+                ((width * height) as f32 * SPECK_SHARE).round().max(4.0) as usize
+            } else {
+                0
+            },
+            mask: vec![0; width * height],
+            stack: Vec::new(),
         }
+    }
+
+    /// Counts changed pixels only in patches of at least `pixels` touching
+    /// pixels (0 or 1: all of them).
+    pub fn set_min_blob(&mut self, pixels: usize) {
+        self.min_blob = pixels;
     }
 
     /// 3×3 box blur, to remove sensor and compression noise.
@@ -213,11 +283,26 @@ impl Detector {
                 continue;
             }
             let t = f32::from(zone.threshold);
-            let changed = zone
-                .pixels
-                .iter()
-                .filter(|&&p| diff(p as usize, &self.background, &self.blurred) > t)
-                .count();
+            let changed = if self.min_blob > 1 {
+                self.mask.fill(0);
+                for &p in &zone.pixels {
+                    if diff(p as usize, &self.background, &self.blurred) > t {
+                        self.mask[p as usize] = 1;
+                    }
+                }
+                large_blobs(
+                    &mut self.mask,
+                    &mut self.stack,
+                    self.width,
+                    self.height,
+                    self.min_blob,
+                )
+            } else {
+                zone.pixels
+                    .iter()
+                    .filter(|&&p| diff(p as usize, &self.background, &self.blurred) > t)
+                    .count()
+            };
             let ratio = changed as f32 / zone.pixels.len() as f32;
             out.score = out.score.max(ratio);
             if ratio >= zone.min_ratio {
@@ -302,6 +387,8 @@ mod tests {
             camera_photo: false,
             camera_photo_width: 1920,
             no_picture_check: false,
+            ignore_specks: false,
+            objects_required: false,
         }
     }
 
@@ -316,6 +403,43 @@ mod tests {
         assert!(a.zones.is_empty());
         // Noise-level changes are not motion.
         assert!(!d.process(&picture(None, 2)).motion);
+    }
+
+    #[test]
+    fn specks_can_be_ignored_but_not_objects() {
+        // 2×2 bright specks every 12 pixels, like raindrops lit by the
+        // infrared: plenty of changed pixels, none in a large patch.
+        let specks = || {
+            let mut p = picture(None, 0);
+            for y in (4..H - 4).step_by(12) {
+                for x in (4..W - 4).step_by(12) {
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        p[(y + dy) * W + x + dx] = 255;
+                    }
+                }
+            }
+            p
+        };
+        let mut plain = Detector::new(W, H, 5, &settings(Vec::new()));
+        let mut filtered = Detector::new(
+            W,
+            H,
+            5,
+            &MotionSettings {
+                ignore_specks: true,
+                ..settings(Vec::new())
+            },
+        );
+        for d in [&mut plain, &mut filtered] {
+            d.process(&picture(None, 0));
+        }
+        assert!(
+            plain.process(&specks()).motion,
+            "specks are motion as usual"
+        );
+        assert!(!filtered.process(&specks()).motion, "specks ignored");
+        let a = filtered.process(&picture(Some((10, 10)), 0));
+        assert!(a.motion && a.score > 0.02, "an object still counts: {a:?}");
     }
 
     #[test]

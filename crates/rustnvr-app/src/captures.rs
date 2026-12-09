@@ -34,6 +34,10 @@ pub struct Capture {
     pub provider: String,
     /// Time taken by the analysis.
     pub ms: u64,
+    /// Whether the camera filmed in night vision then, when known: a replay
+    /// applies the same confidence threshold (day or night).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub night_vision: Option<bool>,
     /// Objects returned by the recognition (after its own score and label
     /// filters).
     pub found: Vec<DetectedObject>,
@@ -259,6 +263,7 @@ mod tests {
             line: line.map(str::to_owned),
             provider: "onnx yolox_s".into(),
             ms: 41,
+            night_vision: Some(true),
             found: vec![DetectedObject {
                 label: "person".into(),
                 score: 0.81,

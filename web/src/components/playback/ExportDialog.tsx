@@ -25,6 +25,13 @@ export function toTimeInput(ms: number): string {
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
 
+/** Last second (23:59:59) of the day starting at `day`, even on a day of 23 or 25 hours. */
+export function endOfDay(day: number): number {
+  const d = new Date(day)
+  d.setHours(23, 59, 59, 0)
+  return d.getTime()
+}
+
 /** Time of the day `day` given as `HH:MM[:SS]`. */
 export function fromTimeInput(day: number, v: string): number | null {
   const m = /^(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(v)
@@ -63,7 +70,7 @@ export function ExportDialog({ open, onClose, cameras, initialCamera, day, posit
     const from = position ?? day
     setCamera(initialCamera ?? cameras[0]?.id ?? '')
     setStart(toTimeInput(from))
-    setEnd(toTimeInput(Math.min(from + 60_000, day + 86_400_000 - 1000)))
+    setEnd(toTimeInput(Math.min(from + 60_000, endOfDay(day))))
     setError(null)
     setResult(null)
   }, [open])
@@ -141,8 +148,8 @@ export function ExportDialog({ open, onClose, cameras, initialCamera, day, posit
               <Button
                 key={l.ms}
                 size="sm"
-                disabled={busy || fromMs === null}
-                onClick={() => fromMs !== null && setEnd(toTimeInput(Math.min(fromMs + l.ms, day + 86_400_000 - 1000)))}
+                disabledReason={busy ? t('Préparation en cours…', 'Preparing…') : fromMs === null ? t('Heure de début invalide', 'Invalid start time') : null}
+                onClick={() => fromMs !== null && setEnd(toTimeInput(Math.min(fromMs + l.ms, endOfDay(day))))}
               >
                 {l.label}
               </Button>

@@ -623,8 +623,14 @@ pub(crate) async fn logs(
 }
 
 /// `GET /wall`: the settings of the video wall, the same on every device.
-pub(crate) async fn wall(State(state): State<Arc<ApiState>>) -> Json<crate::dto::WallSettings> {
-    Json(state.wall())
+pub(crate) async fn wall(
+    State(state): State<Arc<ApiState>>,
+    principal: Option<axum::Extension<crate::auth::Principal>>,
+) -> Json<crate::dto::WallSettings> {
+    let mut wall = state.wall();
+    wall.cameras
+        .retain(|c| crate::auth::sees(principal.as_ref(), c));
+    Json(wall)
 }
 
 /// What is wrong with wall settings, if anything.
@@ -669,12 +675,26 @@ pub(crate) async fn set_wall(
 pub(crate) struct CameraOrderInput {
     /// Camera identifiers, first first; empty: the configuration's order.
     cameras: Vec<String>,
+    /// Cameras left out of the overview; absent from a `PUT`: unchanged.
+    #[serde(default)]
+    hidden: Option<Vec<String>>,
 }
 
 /// `GET /camera-order`: the order chosen in the interface (empty: none).
-pub(crate) async fn camera_order(State(state): State<Arc<ApiState>>) -> Json<CameraOrderInput> {
+/// An account limited to some cameras sees only those (the others do not
+/// exist for it).
+pub(crate) async fn camera_order(
+    State(state): State<Arc<ApiState>>,
+    principal: Option<axum::Extension<crate::auth::Principal>>,
+) -> Json<CameraOrderInput> {
+    let seen = |list: Vec<String>| -> Vec<String> {
+        list.into_iter()
+            .filter(|c| crate::auth::sees(principal.as_ref(), c))
+            .collect()
+    };
     Json(CameraOrderInput {
-        cameras: state.camera_order(),
+        cameras: seen(state.camera_order()),
+        hidden: Some(seen(state.overview_hidden())),
     })
 }
 
@@ -690,18 +710,27 @@ pub(crate) async fn set_camera_order(
     if input.cameras.len() > MAX_CAMERA_ORDER {
         return Err(ApiError::bad_request("too many cameras"));
     }
-    let mut seen = std::collections::HashSet::new();
-    for id in &input.cameras {
-        if rustnvr_core::CameraId::new(id).is_err() || !seen.insert(id.as_str()) {
-            return Err(ApiError::bad_request(format!(
-                "invalid or repeated camera {id:?}"
-            )));
+    for list in std::iter::once(&input.cameras).chain(input.hidden.as_ref()) {
+        if list.len() > MAX_CAMERA_ORDER {
+            return Err(ApiError::bad_request("too many cameras"));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for id in list {
+            if rustnvr_core::CameraId::new(id).is_err() || !seen.insert(id.as_str()) {
+                return Err(ApiError::bad_request(format!(
+                    "invalid or repeated camera {id:?}"
+                )));
+            }
         }
     }
-    database(&state)?
-        .set_camera_order(&input.cameras)
+    let db = database(&state)?;
+    db.set_camera_order(&input.cameras)
         .await
         .map_err(internal)?;
+    if let Some(hidden) = input.hidden {
+        db.set_overview_hidden(&hidden).await.map_err(internal)?;
+        state.set_overview_hidden(hidden);
+    }
     state.set_camera_order(input.cameras);
     let _ = state.events.send(rustnvr_core::NvrEvent::CamerasChanged);
     Ok(axum::http::StatusCode::NO_CONTENT)

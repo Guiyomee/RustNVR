@@ -144,7 +144,9 @@ function demoStorage(): Storage {
         upload: null,
         used_by: DEMO_CAMERAS.map((c) => c.id),
         recordings_bytes: recordings,
-        estimated_days_until_full: (total - used) / perDay,
+        // 14 days kept, 14 days recorded: the disk no longer fills up.
+        estimated_days_until_full: null,
+        steady: true,
       },
     ],
     default_destination: 'local',
@@ -159,8 +161,9 @@ function demoStorage(): Storage {
     })),
     days,
     fill_rate_bytes_per_day: perDay,
-    estimated_days_until_full: (total - used) / perDay,
-    retention_configured: false,
+    estimated_days_until_full: null,
+    steady: true,
+    retention_configured: true,
     computed_at_ms: now,
   }
 }

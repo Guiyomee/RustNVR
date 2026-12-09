@@ -9,7 +9,9 @@ import { JourneySettingsForm } from '../components/settings/JourneySettings'
 import { RestreamSettings } from '../components/settings/RestreamSettings'
 import { LogsViewer } from '../components/settings/LogsViewer'
 import { MqttSettings } from '../components/settings/MqttSettings'
+import { PowerControls } from '../components/settings/PowerControls'
 import { StorageSettings } from '../components/settings/StorageSettings'
+import { UsageStats } from '../components/settings/UsageStats'
 import { UsersSettings } from '../components/settings/UsersSettings'
 import { WebhooksSettings } from '../components/settings/WebhooksSettings'
 import { PageHeader } from '../components/ui/Card'
@@ -39,6 +41,7 @@ type Category =
   | 'users'
   | 'audit'
   | 'logs'
+  | 'usage'
   | 'system'
 
 const CATEGORIES: { key: Category; label: string }[] = [
@@ -56,6 +59,7 @@ const CATEGORIES: { key: Category; label: string }[] = [
   { key: 'users', label: t('Utilisateurs', 'Users') },
   { key: 'audit', label: t('Activité des comptes', 'Account activity') },
   { key: 'logs', label: t('Journaux', 'Logs') },
+  { key: 'usage', label: t('Statistiques', 'Statistics') },
   { key: 'system', label: t('Système', 'System') },
 ]
 
@@ -287,6 +291,12 @@ function Section({ category }: { category: Category }) {
           <AuditLog />
         </SettingsSection>
       )
+    case 'usage':
+      return (
+        <SettingsSection title={t('Statistiques', 'Statistics')} description={t('Ce que consomment RustNVR et chaque caméra au fil du temps : processeur, mémoire, puce graphique, débit et reconnaissance d’objets, avec les pics.', 'What RustNVR and each camera use over time: processor, memory, graphics chip, bit rate and object recognition, with the peaks.')} available={cap('usage')}>
+          <UsageStats />
+        </SettingsSection>
+      )
     case 'logs':
       return (
         <SettingsSection title={t('Journaux', 'Logs')} description={t('Derniers messages de RustNVR, mis à jour en direct : connexions des caméras, enregistrement, détection, erreurs.', 'Latest messages of RustNVR, updated live: camera connections, recording, detection, errors.')}>
@@ -325,6 +335,9 @@ function Section({ category }: { category: Category }) {
             {`CPU ${formatPercent(system?.cpu_percent)} · RAM ${formatBytes(system?.memory_used_bytes)} / ${formatBytes(system?.memory_total_bytes)}`}
           </SettingRow>
           <SettingRow label={t('Direct vidéo disponible', 'Live video available')}>{yes(cap('live_video'))}</SettingRow>
+          <SettingRow label={t('Redémarrer ou arrêter', 'Restart or stop')} help={t('Termine proprement les enregistrements en cours. Redémarrer compte sur systemd ou Docker pour relancer RustNVR.', 'Closes the recordings being written cleanly. Restarting relies on systemd or Docker to start RustNVR again.')}>
+            <PowerControls />
+          </SettingRow>
         </SettingsSection>
       )
   }

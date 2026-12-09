@@ -41,7 +41,10 @@ pub fn spawn_recorder(
     let metrics = core.metrics();
     let (done_tx, done) = oneshot::channel();
     let name = format!("rec-{}", core.camera());
+    let camera = core.camera().clone();
     std::thread::Builder::new().name(name).spawn(move || {
+        // Counted for its camera on the statistics page.
+        let _usage = rustnvr_core::usage::this_thread(&camera);
         let publish = |core: &mut RecorderCore| {
             for event in core.drain_events() {
                 // A bus without subscribers is fine.

@@ -15,6 +15,7 @@ members = [
     "crates/rustnvr-ai",
     "crates/rustnvr-discovery",
     "crates/rustnvr-restream",
+    "crates/rustnvr-tflite",
 ]
 # A copy of retina with a patch, used through [patch.crates-io] below: not a
 # member (its code is not linted or formatted with RustNVR's).
@@ -24,7 +25,7 @@ exclude = ["crates/retina"]
 # Calendar versions: year.month.number of the release in the month. Cargo
 # forbids leading zeros: 2026.11.1 here, published as v2026.11.01 (RustNVR's
 # update check reads both the same).
-version = "2026.11.11"
+version = "2026.12.1"
 edition = "2024"
 license = "PolyForm-Noncommercial-1.0.0"
 publish = false
@@ -43,8 +44,9 @@ rustnvr-webrtc = { path = "crates/rustnvr-webrtc" }
 rustnvr-ai = { path = "crates/rustnvr-ai" }
 rustnvr-discovery = { path = "crates/rustnvr-discovery" }
 rustnvr-restream = { path = "crates/rustnvr-restream" }
+rustnvr-tflite = { path = "crates/rustnvr-tflite" }
 
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 base64 = "0.23"
 bytes = "1.12"
 clap = { version = "4.6", features = ["derive"] }

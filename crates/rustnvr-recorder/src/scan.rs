@@ -234,8 +234,16 @@ fn parse_traf(traf: &[u8], sequence: u32) -> Option<MoofInfo> {
     })
 }
 
-/// Whether the segment file at `path` has an audio track. Reads only its
-/// `ftyp` and `moov` (not the fragments); `false` when it cannot be read.
+/// Fragments [`has_audio`] looks into for sound (about 1 s each).
+const AUDIO_CHECK_FRAGMENTS: usize = 10;
+
+/// Whether the segment file at `path` has sound: an audio track (`moov`)
+/// with samples in one of its first fragments. A camera can announce sound
+/// and never send any: the track is then empty, and FFmpeg told to use it
+/// waits for sound that never comes, keeping every decoded picture in the
+/// meantime (1.5 GB in a few seconds, killed for lack of memory, 2026-12-08).
+/// Reads the `moov` and the first `moof` boxes only (the `mdat` are
+/// skipped); `false` when the file cannot be read.
 pub fn has_audio(path: &std::path::Path) -> bool {
     let Ok(file) = std::fs::File::open(path) else {
         return false;
@@ -244,13 +252,14 @@ pub fn has_audio(path: &std::path::Path) -> bool {
         return false;
     };
     let mut r = io::BufReader::new(file);
-    let mut pos = 0u64;
+    let (mut pos, mut track, mut fragments) = (0u64, false, 0usize);
     while let Ok(Some(h)) = read_header(&mut r, file_len - pos) {
         if pos + h.size > file_len {
             return false;
         }
         let body_len = h.size - h.header_len;
-        if &h.fourcc == b"moov" {
+        let read = &h.fourcc == b"moov" || (track && &h.fourcc == b"moof");
+        if read {
             let Ok(len) = usize::try_from(body_len) else {
                 return false;
             };
@@ -261,19 +270,33 @@ pub fn has_audio(path: &std::path::Path) -> bool {
             if r.read_exact(&mut body).is_err() {
                 return false;
             }
-            return children(&body).any(|(f, trak)| {
-                &f == b"trak"
-                    && find_box(trak, &[b"mdia", b"hdlr"]).and_then(|h| h.get(8..12))
-                        == Some(&b"soun"[..])
-            });
-        }
-        let Ok(skip) = i64::try_from(body_len) else {
-            return false;
-        };
-        // `ftyp`, then `moov` for the recorder's files; other files may put
-        // `free` or `mdat` first.
-        if r.seek_relative(skip).is_err() {
-            return false;
+            if &h.fourcc == b"moov" {
+                track = children(&body).any(|(f, trak)| {
+                    &f == b"trak"
+                        && find_box(trak, &[b"mdia", b"hdlr"]).and_then(|h| h.get(8..12))
+                            == Some(&b"soun"[..])
+                });
+                if !track {
+                    return false;
+                }
+            } else {
+                if parse_moof(&body).is_some_and(|m| m.audio_samples > 0) {
+                    return true;
+                }
+                fragments += 1;
+                if fragments >= AUDIO_CHECK_FRAGMENTS {
+                    return false;
+                }
+            }
+        } else {
+            let Ok(skip) = i64::try_from(body_len) else {
+                return false;
+            };
+            // `ftyp`, then `moov` for the recorder's files; other files may
+            // put `free` or `mdat` first.
+            if r.seek_relative(skip).is_err() {
+                return false;
+            }
         }
         pos += h.size;
     }

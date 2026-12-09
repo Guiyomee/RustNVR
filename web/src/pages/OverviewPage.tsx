@@ -1,4 +1,4 @@
-import { Activity, ArrowRight, MonitorPlay, Video } from 'lucide-react'
+import { Activity, ArrowRight, Eye, EyeOff, MonitorPlay, Video } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { describeError, UnavailableError } from '../api/client'
 import { getCameraOrder, setCameraOrder } from '../api/endpoints'
@@ -68,14 +68,18 @@ function oldOrder(): string[] {
  */
 function useCameraOrder(cameras: Camera[], canChange: boolean) {
   const demo = useIsDemo()
-  const saved = useAsync((signal) => (demo ? Promise.resolve({ cameras: [] as string[] }) : getCameraOrder(signal)), [demo])
+  const saved = useAsync((signal) => (demo ? Promise.resolve({ cameras: [] as string[], hidden: [] as string[] }) : getCameraOrder(signal)), [demo])
   const [pending, setPending] = useState<string[] | null>(null)
+  const [pendingHidden, setPendingHidden] = useState<string[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const serverKey = cameras.map((c) => c.id).join('/')
   // The server's list changed (saved order, camera added): it is the truth again.
   useEffect(() => {
     if (!demo) setPending(null)
   }, [serverKey, demo])
+  useEffect(() => {
+    if (!demo) setPendingHidden(null)
+  }, [saved.data, demo])
   const save = (ids: string[]) => {
     setPending(ids)
     setError(null)
@@ -97,7 +101,19 @@ function useCameraOrder(cameras: Camera[], canChange: boolean) {
     if (saved.data.cameras.length === 0) save(old)
   }, [saved.data, canChange, demo])
   const custom = pending ? pending.length > 0 : (saved.data?.cameras.length ?? 0) > 0
-  return { shown: pending ? ordered(cameras, pending) : cameras, custom, save, error }
+  const hidden = pendingHidden ?? saved.data?.hidden ?? []
+  // Hides or shows `id` on the overview, for every device and account.
+  const toggleHidden = (id: string) => {
+    const next = hidden.includes(id) ? hidden.filter((x) => x !== id) : [...hidden, id]
+    setPendingHidden(next)
+    setError(null)
+    if (demo) return
+    setCameraOrder(pending ?? saved.data?.cameras ?? [], next).then(saved.reload, (e: unknown) => {
+      setPendingHidden(null)
+      setError(describeError(e))
+    })
+  }
+  return { shown: pending ? ordered(cameras, pending) : cameras, custom, save, error, hidden, toggleHidden }
 }
 
 /** `cameras` in the chosen order; cameras not placed yet keep their default order, at the end. */
@@ -181,7 +197,14 @@ export function OverviewPage() {
   const error = useLive((s) => s.error)
   const storage = useStorage()
   const order = useCameraOrder(cameras, !viewer)
-  const enabled = order.shown.filter((c) => c.enabled)
+  const [showHidden, setShowHidden] = useState(false)
+  const hiddenCount = order.shown.filter((c) => c.enabled && order.hidden.includes(c.id)).length
+  // Cameras hidden from the overview (a second lens that only zooms…) still
+  // record and stay in Playback, Videos, Events and the wall.
+  const enabled = order.shown.filter((c) => c.enabled && (showHidden || !order.hidden.includes(c.id)))
+  // Every camera on may be hidden (a single camera hidden by mistake): the
+  // overview then says so and offers to show them, never « no camera ».
+  const anyEnabled = order.shown.some((c) => c.enabled)
   // Rows only change when cameras are added/renamed, not on every live update.
   const rowsKey = JSON.stringify(enabled.map((c) => [c.id, c.name]))
   const rows = useMemo(() => (JSON.parse(rowsKey) as [string, string][]).map(([id, label]) => ({ id, label })), [rowsKey])
@@ -202,6 +225,20 @@ export function OverviewPage() {
             </Button>
           )}
           <span className="flex-1" />
+          {hiddenCount > 0 && (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={showHidden ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+              aria-pressed={showHidden}
+              title={t('Les caméras masquées enregistrent toujours ; le bouton œil de chaque vignette les masque ou les remet.', 'Hidden cameras still record; the eye button of each tile hides them or puts them back.')}
+              onClick={() => setShowHidden(!showHidden)}
+            >
+              {showHidden
+                ? t('Cacher les caméras masquées', 'Hide the hidden cameras')
+                : t(`${hiddenCount} caméra${hiddenCount > 1 ? 's' : ''} masquée${hiddenCount > 1 ? 's' : ''}`, `${hiddenCount} hidden camera${hiddenCount > 1 ? 's' : ''}`)}
+            </Button>
+          )}
           <span className="hidden items-center gap-2 text-xs text-muted md:flex">
             {t('Par ligne', 'Per row')}
             <Segmented label={t('Caméras par ligne', 'Cameras per row')} options={COLUMN_OPTIONS} value={columns} onChange={setColumns} />
@@ -218,6 +255,15 @@ export function OverviewPage() {
         </div>
         {!loaded ? (
           error ? <ErrorState error={error} /> : <LoadingState />
+        ) : anyEnabled && enabled.length === 0 ? (
+          <Card>
+            <EmptyState title={t('Toutes les caméras sont masquées', 'Every camera is hidden')} icon={<EyeOff className="size-7" />}>
+              <span className="block">{t('Elles enregistrent toujours et restent dans Lecture, Vidéos et Événements.', 'They still record and stay in Playback, Videos and Events.')}</span>
+              <Button className="mt-3" size="sm" icon={<Eye className="size-4" />} onClick={() => setShowHidden(true)}>
+                {t('Afficher les caméras masquées', 'Show the hidden cameras')}
+              </Button>
+            </EmptyState>
+          </Card>
         ) : enabled.length === 0 ? (
           <Card>
             <EmptyState title={t('Aucune caméra activée', 'No camera on')} icon={<Video className="size-7" />}>
@@ -230,7 +276,13 @@ export function OverviewPage() {
             {phone ? (
               <PhoneCameras cameras={enabled} />
             ) : (
-              <CameraGrid cameras={enabled} columns={columns} onReorder={viewer ? undefined : (ids) => order.save([...ids, ...order.shown.filter((c) => !c.enabled).map((c) => c.id)])} />
+              <CameraGrid
+                cameras={enabled}
+                columns={columns}
+                onReorder={viewer ? undefined : (ids) => order.save([...ids, ...order.shown.filter((c) => !enabled.includes(c)).map((c) => c.id)])}
+                hidden={order.hidden}
+                onToggleHidden={viewer ? undefined : order.toggleHidden}
+              />
             )}
           </>
         )}

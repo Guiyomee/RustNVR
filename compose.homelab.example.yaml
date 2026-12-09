@@ -4,6 +4,9 @@
 # Lists (volumes, devices…) are added to those of compose.yaml.
 services:
   rustnvr:
+    # A Google Coral USB (with a udev rule on the host, docs/AI.md):
+    # devices:
+    #   - /dev/bus/usb:/dev/bus/usb
     volumes:
       # A NAS folder mounted on the host, owned by uid 1000, declared then
       # as a destination in Paramètres → Stockage with the path /nas.

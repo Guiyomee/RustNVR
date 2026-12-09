@@ -1,0 +1,6 @@
+# Google Coral USB Accelerator, for RustNVR's object recognition: readable and
+# writable by the plugdev group, which the rustnvr account is in. The Coral
+# changes USB identifier at its first use: 1a6e:089a before, 18d1:9302 after.
+# (A Coral PCIe, /dev/apex_N, gets its rights from its driver: group apex.)
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1a6e", ATTRS{idProduct}=="089a", MODE="0660", GROUP="plugdev"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="18d1", ATTRS{idProduct}=="9302", MODE="0660", GROUP="plugdev"

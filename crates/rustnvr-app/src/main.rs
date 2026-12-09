@@ -121,15 +121,32 @@ async fn run(command: Command) -> anyhow::Result<ExitCode> {
     match command {
         Command::Run { config } => {
             let config = Config::load(&config)?;
+            // Returns only when there is nothing to restart for.
+            rustnvr_app::nvr::restart_with_intel_driver(&config);
             if config.cameras.is_empty() {
                 tracing::warn!("no camera configured");
             }
+            // Before anything loads: Intel's graphics compiler (OpenVINO on
+            // the chip) installs its own handlers, which must come after
+            // these, or stopping RustNVR aborts it.
+            let shutdown = shutdown_signal()?;
             let nvr = Nvr::start(&config, event_bus(1024)).await?;
-            wait_for_shutdown_signal().await?;
-            Ok(if nvr.shutdown().await {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
+            let asked = tokio::select! {
+                () = shutdown => None,
+                action = nvr.power_request() => Some(action),
+            };
+            let clean = nvr.shutdown().await;
+            Ok(match asked {
+                // Started again by systemd (Restart=on-failure) or Docker.
+                Some(rustnvr_api::power::PowerAction::Restart) => {
+                    tracing::info!("restarting (asked from the interface)");
+                    ExitCode::from(rustnvr_api::power::RESTART_EXIT_CODE)
+                }
+                // Stays stopped, even after a slow stop (a failure would
+                // be started again by systemd).
+                Some(rustnvr_api::power::PowerAction::Stop) => ExitCode::SUCCESS,
+                None if clean => ExitCode::SUCCESS,
+                _ => ExitCode::FAILURE,
             })
         }
         Command::Health { config } => {
@@ -420,21 +437,29 @@ fn health_url(web: &rustnvr_core::config::WebConfig) -> anyhow::Result<String> {
     ))
 }
 
-async fn wait_for_shutdown_signal() -> anyhow::Result<()> {
+/// Installs the SIGTERM and SIGINT (Ctrl-C) handlers at once and returns
+/// what waits for one of them.
+fn shutdown_signal() -> anyhow::Result<impl std::future::Future<Output = ()>> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
         let mut term = signal(SignalKind::terminate()).context("cannot install SIGTERM handler")?;
-        tokio::select! {
-            r = tokio::signal::ctrl_c() => r.context("cannot listen for SIGINT")?,
-            _ = term.recv() => {}
-        }
+        let mut int = signal(SignalKind::interrupt()).context("cannot install SIGINT handler")?;
+        Ok(async move {
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = int.recv() => {}
+            }
+        })
     }
     #[cfg(not(unix))]
-    tokio::signal::ctrl_c()
-        .await
-        .context("cannot listen for Ctrl-C")?;
-    Ok(())
+    {
+        Ok(async {
+            if let Err(e) = tokio::signal::ctrl_c().await {
+                tracing::error!(error = %e, "cannot listen for Ctrl-C");
+            }
+        })
+    }
 }
 
 #[cfg(test)]

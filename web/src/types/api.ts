@@ -31,8 +31,12 @@ export interface Capabilities {
   ptz?: boolean
   /** The activity log of the accounts is kept (`/audit`, administrators). */
   audit?: boolean
+  /** Resource use over time is kept (`/usage`, 7 days). */
+  usage?: boolean
   /** USB webcams (V4L2) can be added as cameras (`usb` in the camera input, `/devices/video` lists them). */
   usb_cameras?: boolean
+  /** Stop and restart from Paramètres → Système (`/system/power`, `/system/restart`, `/system/stop`). */
+  power?: boolean
   /** Port of the RTSP republication (`rtsp://host:port/<camera>`, `/<camera>/sub`), while it is served. */
   restream_port?: number | null
   /** The republication only listens on the server itself (127.0.0.1). */
@@ -40,6 +44,13 @@ export interface Capabilities {
 }
 
 export type CapabilityKey = Exclude<keyof Capabilities, 'api_version' | 'restream_port' | 'restream_local_only'>
+
+/** `GET /system/power`: what runs RustNVR, and why a button cannot be used (null: it can). */
+export interface PowerInfo {
+  manager: 'systemd' | 'home_assistant' | 'docker' | 'none'
+  restart_unavailable: string | null
+  stop_unavailable: string | null
+}
 
 export interface SystemInfo {
   version: string
@@ -230,6 +241,10 @@ export interface MotionSettings {
   camera_photo_width?: number
   /** No report of a frozen or covered picture for this camera. Absent: false. */
   no_picture_check?: boolean
+  /** Motion counts only in patches large enough: scattered specks (rain, snow, insects, leaves) are left out. Absent: false. */
+  ignore_specks?: boolean
+  /** With the AI running, motion in which it recognizes nothing makes no event (no notification, nothing in Events). Absent: false. */
+  objects_required?: boolean
 }
 
 /** GET /api/v1/cameras/{id}/timelapses: one item, newest first. */
@@ -298,7 +313,14 @@ export interface PrivacyMask {
 }
 
 /** Object recognition provider (`[ai].provider`). */
-export type AiProvider = { type: 'onnx'; model: string } | { type: 'deepstack_http'; url: string; api_key_env?: string }
+export type AiProvider =
+  | { type: 'onnx'; model: string; device?: OnnxDevice }
+  /** Google Coral: `device` `usb`, `usb:0`, `pci`, `pci:0`, `cpu` (no Coral); absent: the first found. */
+  | { type: 'edgetpu'; model: string; device?: string }
+  | { type: 'deepstack_http'; url: string; api_key_env?: string }
+
+/** What computes the built-in recognition: `auto` (absent: the Intel graphics chip through OpenVINO when ready, else the processor) or `cpu`. */
+export type OnnxDevice = 'auto' | 'cpu'
 
 /** `[ai]` settings (GET/PUT /api/v1/ai). */
 export interface AiSettings {
@@ -334,13 +356,49 @@ export interface KnownPlate {
   name: string
 }
 
+/** An NVIDIA card (GET /api/v1/ai). */
+export interface NvidiaCard {
+  /** Its devices (`/dev/nvidiactl`, `/dev/nvidia0`) are there. */
+  usable: boolean
+  /** The driver's `libcuda.so.1` is found. */
+  driver: boolean
+}
+
+/** An Intel graphics chip and its compute driver (GET /api/v1/ai). */
+export interface IntelChip {
+  /** PCI id, `8086:1912` (HD Graphics 530). */
+  pci_id: string
+  /** Branch of Intel's driver it needs: `legacy` (generations 8 to 11), `current` (12 and later), null for a chip neither knows. */
+  branch: 'legacy' | 'current' | null
+  /** The server may open its render node (`/dev/dri/renderD…`). */
+  usable: boolean
+  /** Where its OpenCL driver comes from. */
+  driver: 'system' | 'downloaded' | 'missing'
+  /** The OpenCL loader `libOpenCL.so.1` is installed. */
+  opencl_loader: boolean
+}
+
 /** GET /api/v1/ai. */
 export interface AiView {
   settings: AiSettings
   /** Provider running (`onnx`, `deepstack_http`), if any. */
   active: string | null
-  /** Where its analyses run (`CPU`, `GPU`…): `CPU` for the built-in one, as last reported by CodeProject.AI. */
+  /** Where its analyses run: `CPU · ONNX Runtime`, `CPU · tract` or `GPU Intel · OpenVINO` for the built-in one, as last reported by CodeProject.AI. */
   device?: string | null
+  /** The OpenVINO package (`id` `openvino`) for the Intel graphics chip; null/absent: not offered by this server (no built-in recognition, not x86-64, older server). */
+  openvino?: AiModel | null
+  /** The Intel graphics chip the server sees; null/absent: none (or not offered). */
+  intel_chip?: IntelChip | null
+  /** The Intel chip is asked and installed but takes effect at the next start. */
+  device_restart_needed?: boolean
+  /** OpenVINO or Intel's driver comes from an older RustNVR: it works, a download fetches the newer versions. */
+  openvino_update?: boolean
+  /** The CUDA package (`id` `cuda`) for an NVIDIA card; null/absent: not offered by this server. */
+  cuda?: AiModel | null
+  /** The NVIDIA card the server sees; null/absent: none (or not offered). */
+  nvidia_card?: NvidiaCard | null
+  /** The CUDA package comes from an older RustNVR: a download fetches the newer one. */
+  cuda_update?: boolean
   /** Why the configured provider is not running. */
   error: string | null
   /** Analyses of events that failed in a row (0 after a success); from 3, the « ai » webhooks report it. */
@@ -354,6 +412,27 @@ export interface AiView {
   models: AiModel[]
   /** The two plate models (detector, reader), both needed for `settings.plates`. Absent: older server. */
   plate_models?: AiModel[]
+  /** Recognition on a Google Coral compiled in. Absent: older server. */
+  edgetpu_available?: boolean
+  /** Models for the Coral that can be downloaded. */
+  edgetpu_models?: AiModel[]
+  /** TensorFlow Lite and libedgetpu as loaded (versions, paths). */
+  edgetpu_runtime?: string | null
+  /** Why they cannot be loaded. */
+  edgetpu_runtime_error?: string | null
+  /** Corals plugged in, as the server sees them. */
+  corals?: Coral[]
+}
+
+/** A Google Coral seen by the server. */
+export interface Coral {
+  bus: 'usb' | 'pci'
+  /** `/dev/bus/usb/002/003` or `/dev/apex_0`. */
+  path: string
+  /** RustNVR may open it (read and write). */
+  accessible: boolean
+  /** USB: started once already (`18d1:9302`; `1a6e:089a` before its first use). */
+  initialized: boolean
 }
 
 /** A downloadable model (`POST /api/v1/ai/models/{id}`). */
@@ -539,8 +618,10 @@ export interface Destination {
   used_by: string[]
   /** Only filled by GET /storage. */
   recordings_bytes: number | null
-  /** Days until its disk is full at its own write rate (GET /storage, ≥ 1 h of recordings, not S3/SFTP). */
+  /** Days until its disk is full at its own write rate (GET /storage, ≥ 1 h of recordings, a camera recording to it, not S3/SFTP; null when steady). */
   estimated_days_until_full?: number | null
+  /** Its retention frees the space as fast as it is written (GET /storage). */
+  steady?: boolean
 }
 
 export interface DestinationInput {
@@ -619,6 +700,8 @@ export interface Storage {
   days: DayStorage[]
   fill_rate_bytes_per_day: number | null
   estimated_days_until_full: number | null
+  /** The retention of the local disk frees the space as fast as it is written. */
+  steady: boolean
   retention_configured: boolean
   computed_at_ms: number
 }
@@ -1118,4 +1201,48 @@ export interface WallSettings {
   columns: number | null
   /** The camera with motion is enlarged. */
   focus: boolean
+}
+
+/** Mean and peak of a measure over one point: `[mean, peak]`. */
+export type MeanPeak = [number, number]
+
+/** One point of `GET /usage`. */
+export interface UsagePoint {
+  /** Start of the point (ms since the Unix epoch). */
+  t: number
+  /** Processor, % of one core (server: RustNVR and its FFmpeg; camera: its FFmpeg and recording thread). */
+  cpu?: MeanPeak
+  /** Memory, bytes (same scopes; a camera: its FFmpeg). */
+  mem?: MeanPeak
+  /** Bit rate received, kbit/s. */
+  kbps?: MeanPeak
+  /** Graphics chip busy share, % (server only). */
+  gpu?: MeanPeak
+  /** Processor of the machine, % of all cores (server only). */
+  host_cpu?: MeanPeak
+  /** Memory in use on the machine, bytes (server only). */
+  host_mem?: MeanPeak
+  /** Object recognition analyses, and their total time in ms. */
+  ai_count: number
+  ai_ms: number
+}
+
+/** The points of the server (`camera: null`) or of a camera. */
+export interface UsageSeries {
+  camera: string | null
+  points: UsagePoint[]
+}
+
+/** GET /api/v1/usage?period=1h|24h|7d. */
+export interface UsageView {
+  period: '1h' | '24h' | '7d'
+  /** Length of one point. */
+  step_ms: number
+  from_ms: number
+  to_ms: number
+  /** Processor cores of the machine. */
+  cores: number
+  memory_total_bytes: number | null
+  /** The server first, then the cameras. */
+  series: UsageSeries[]
 }

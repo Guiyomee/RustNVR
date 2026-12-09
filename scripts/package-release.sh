@@ -10,7 +10,10 @@
 #   rustnvr-update.service, config.example.toml,
 #   install.sh (also the `rustnvr-update` command), the licenses, and
 #   lib/libonnxruntime.so with its licenses when RUSTNVR_ORT is the folder
-#   made by scripts/fetch-onnxruntime.sh for the same architecture.
+#   made by scripts/fetch-onnxruntime.sh for the same architecture,
+#   lib/libtensorflowlite_c.so (RUSTNVR_TFLITE, made by scripts/build-tflite.sh)
+#   and lib/libedgetpu.so.1 (RUSTNVR_EDGETPU, scripts/fetch-libedgetpu.sh) with
+#   their licenses, for a Google Coral, and the udev rule of the Coral USB.
 # RUSTNVR_BIN: the program, when not in target/release (CARGO_TARGET_DIR).
 set -euo pipefail
 
@@ -36,6 +39,20 @@ if [ -n "${RUSTNVR_ORT:-}" ]; then
     install -m 0644 "$RUSTNVR_ORT/libonnxruntime.so" "$DIR/lib/libonnxruntime.so"
     install -m 0644 "$RUSTNVR_ORT/LICENSE-onnxruntime" "$RUSTNVR_ORT/ThirdPartyNotices-onnxruntime.txt" "$DIR/"
 fi
+# Google Coral: TensorFlow Lite and the Edge TPU runtime.
+for pair in "RUSTNVR_TFLITE:libtensorflowlite_c.so:LICENSE-tensorflow ThirdPartyNotices-tensorflow-lite.txt" \
+    "RUSTNVR_EDGETPU:libedgetpu.so.1:LICENSE-libedgetpu"; do
+    IFS=: read -r var lib licenses <<<"$pair"
+    folder=${!var:-}
+    [ -n "$folder" ] || continue
+    [ -f "$folder/$lib" ] || { echo "$var : $folder/$lib introuvable" >&2; exit 1; }
+    mkdir -p "$DIR/lib"
+    install -m 0644 "$folder/$lib" "$DIR/lib/$lib"
+    for license in $licenses; do
+        install -m 0644 "$folder/$license" "$DIR/"
+    done
+done
+install -m 0644 packaging/udev/60-rustnvr-coral.rules "$DIR/"
 cp -r web/dist "$DIR/share/web"
 install -m 0644 packaging/systemd/rustnvr.service packaging/systemd/rustnvr-update.path packaging/systemd/rustnvr-update.service config.example.toml LICENSE licenses/LICENSE-MIT licenses/LICENSE-APACHE LICENSE-libopus "$DIR/"
 install -m 0755 packaging/install.sh "$DIR/install.sh"

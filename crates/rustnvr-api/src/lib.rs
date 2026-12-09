@@ -24,6 +24,7 @@ pub mod journeys;
 mod live;
 pub mod logs;
 mod playback;
+pub mod power;
 mod preview;
 mod protect;
 mod ptz;
@@ -38,14 +39,16 @@ pub mod timelapse;
 pub mod tls;
 pub mod totp;
 pub mod transcode;
+mod usage;
 mod ws;
 
 pub use control::{
     AiModelView, AiProbeInput, AiProbeResult, AiTestObject, AiTestResult, AiView, AutoBackupFile,
     AutoBackupInput, AutoBackupRun, AutoBackupView, BackupCamera, BackupFile, BackupPreview,
-    BackupRestored, CameraInput, CaptureDay, CapturePicture, ControlError, DestinationInput,
-    MqttInput, MqttView, NvrControl, ReplayPicture, ReplayResult, RestreamInput, RestreamView,
-    SettingsInput, SettingsView, StreamInput, WebhookTestResult,
+    BackupRestored, CameraInput, CaptureDay, CapturePicture, ControlError, CoralView,
+    DestinationInput, IntelChipView, MqttInput, MqttView, NvidiaCardView, NvrControl,
+    ReplayPicture, ReplayResult, RestreamInput, RestreamView, SettingsInput, SettingsView,
+    StreamInput, WebhookTestResult,
 };
 pub use routes::router;
 pub use state::{ApiState, CameraEditInfo, CameraSource, DestinationInfo, StreamSource};
@@ -111,6 +114,11 @@ impl ApiServer {
     /// Address actually bound (useful with port 0).
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
+    }
+
+    /// Stops or restarts asked from the interface.
+    pub fn power_requests(&self) -> tokio::sync::watch::Receiver<Option<power::PowerAction>> {
+        self.state.power_requests()
     }
 
     /// Closes WebSockets, stops accepting requests and waits for in-flight ones.

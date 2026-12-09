@@ -106,6 +106,10 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   indisponibles sur le serveur sont affichées comme « non disponibles ». Une
   [démo en ligne](https://guiyomee.github.io/RustNVR/) montre l'interface avec
   des données fictives.
+- Faux mouvements de nuit (depuis la 2026.12.01) : « Ignorer les petites
+  taches » (pluie, neige, insectes, feuilles ; mesuré sur de vrais
+  enregistrements) et « Seulement si l'IA reconnaît un objet » (⚠ pas encore
+  vu sur une vraie nuit), par caméra.
 - Détection de mouvement sans IA, activée caméra par caméra (onglet
   « Détection ») : FFmpeg décode le sous-flux en petites images grises
   (320 px, 5 images/s), comparées à un fond adaptatif ; zones polygonales avec
@@ -120,15 +124,31 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   (31 ms par image, sans autre programme ; avec ONNX Runtime, livré dans
   l'archive Debian / Proxmox, 2 à 4 fois plus vite que tract : testé sur la
   VM et un Raspberry Pi 4, ⚠ pas encore sur le LXC) ou envoyée à un serveur DeepStack /
-  CodeProject.AI (objets reconnus dans l'API, MQTT et l'interface) ; un seuil
+  CodeProject.AI (objets reconnus dans l'API, MQTT et l'interface). Sur un
+  processeur Intel de 6e génération ou plus, l'IA intégrée peut calculer sur
+  la puce graphique avec OpenVINO, téléchargé à la demande avec le pilote
+  d'Intel (YOLOX-m 180 ms au lieu de 446 ms sur une HD 530 ; testé sur la
+  HD 530 dans un LXC Debian 13, ⚠ pas sur une puce de 12e génération ou plus,
+  ni dans Docker) ; sur une carte NVIDIA (Turing ou plus récente), avec CUDA
+  téléchargé à la demande (depuis la 2026.12.01, ⚠ pas encore essayé sur une
+  vraie carte) ; un seuil
   plus exigeant la nuit est possible, à heures fixes ou dès que la caméra
   passe en vision nocturne ([AI.md](AI.md)).
+- IA sur **Google Coral** (USB ou PCIe), sans autre programme : modèle SSD
+  MobileDet (celui de Frigate) exécuté par TensorFlow Lite 2.17.1 et
+  libedgetpu, livrés dans l'archive et l'image Docker ; Coral rouvert seul
+  après un débranchement ; Proxmox : `rustnvr-lxc.sh --coral`
+  ([AI.md](AI.md#google-coral-edgetpu--lia-sur-edge-tpu-sans-autre-programme)).
+  Vérifié sur un Coral USB dans un LXC Proxmox : 11 ms par image ; ⚠ Coral
+  PCIe et Docker pas encore essayés.
 - Lecture des plaques d'immatriculation (facultative, deux petits modèles
   MIT à télécharger) : sur une image du flux principal, la plaque de chaque
   véhicule reconnu va dans l'événement, l'API, MQTT et les webhooks
   (`{plaque}`), et se cherche dans Événements. Essayée sur 89 photos de
   plaques françaises (86 lectures, toutes justes sauf deux incomplètes ;
-  146 ms par image avec ONNX Runtime) ; ⚠ pas encore sur de vraies caméras.
+  146 ms par image avec ONNX Runtime) ; vue lue sur une vraie caméra chez un
+  utilisateur (issue GitHub #23) ; ⚠ nuit et taux de lecture pas encore
+  relevés.
 - Stockage S3 (Amazon, MinIO, Backblaze, Wasabi…) et SFTP : les segments
   sont écrits dans un dossier d'attente local puis envoyés un par un
   (reprise automatique après une coupure, rien n'est perdu au redémarrage) ;
@@ -218,6 +238,10 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   (Debian, Proxmox) : un service root séparé télécharge, vérifie et installe
   la version demandée ; sous Docker, les commandes à lancer (⚠ unité
   systemd pas encore essayée sur un vrai LXC).
+- Redémarrer ou arrêter RustNVR depuis Paramètres → Système (2026.12.01,
+  issue #31) : arrêt propre, relance par systemd ou Docker ; arrêt grisé
+  sous Docker, les deux dans Home Assistant (test d'intégration ; ⚠ pas
+  encore sur un vrai LXC ni un vrai Docker).
 - ARM 64 bits (2026.11.11) : archive `linux-aarch64` compilée en croisé
   depuis Debian 12 par `release.sh` (mise à jour d'un Raspberry Pi 4 sous
   Raspberry Pi OS 13 essayée, ONNX Runtime compris), image Docker
@@ -240,6 +264,12 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   comprises, et tout ce qui modifie quelque chose, avec le compte et l'adresse.
 - Journaux `tracing` texte ou JSON ; métriques périodiques par caméra
   (i/s, débit, pertes, reconnexions) et processus (CPU, RSS).
+- Statistiques (Paramètres → Statistiques) : processeur, mémoire, puce
+  graphique, débit et reconnaissance d'objets sur 1 h, 24 h ou 7 jours, pour
+  le serveur et pour chaque caméra (ses FFmpeg et son fil d'enregistrement),
+  avec la moyenne et le pic de chaque minute (gardés 7 jours en base) ;
+  testé par les tests du relevé et de la base, ⚠ pas encore sur la vraie
+  installation.
 - Aucun secret journalisé : identifiants retirés de l'URL, URL affichées sous
   la forme `rtsp://hôte:port`, mots de passe possibles par variable
   d'environnement.

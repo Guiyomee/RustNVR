@@ -168,16 +168,28 @@ pub(super) async fn replay(
     }
     let skipped = list.len().saturating_sub(captures::MAX_REPLAY);
     let settings = camera_settings(shared, &id).await;
+    let plates = shared
+        .ai_settings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .0
+        .plates;
     let mut pictures = Vec::new();
     for (file, capture) in list.into_iter().take(captures::MAX_REPLAY) {
         let (r, c, d, f) = (root.clone(), camera.clone(), day.clone(), file.clone());
         let jpeg = blocking(move || captures::read(&r, &c, &d, &f)).await?;
         let started = std::time::Instant::now();
-        // A kept picture is from the past: the night follows the hours.
-        let found = ai
-            .analyze(&jpeg, None)
+        // The confidence threshold of the picture's own time and night
+        // vision (the hours when it was not noted), as when it was taken.
+        let mut found = ai
+            .analyze_as_of(&jpeg, capture.at_ms, capture.night_vision)
             .await
             .map_err(|e| ControlError::Internal(format!("reconnaissance : {e}")))?;
+        // On the kept picture itself (the sub stream's): fewer plates are
+        // read than live, which reads them on the main stream.
+        if plates && super::plates::has_vehicle(&found) {
+            super::plates::read_on(shared, &id, &mut found, bytes::Bytes::from(jpeg)).await;
+        }
         let ms = started.elapsed().as_millis() as u64;
         let kept = counted(&found, &capture, &settings);
         let changed = label_set(&kept) != label_set(&capture.kept);
@@ -224,6 +236,7 @@ mod tests {
             line: line.map(str::to_owned),
             provider: "onnx".into(),
             ms: 1,
+            night_vision: None,
             found: Vec::new(),
             kept: Vec::new(),
         };

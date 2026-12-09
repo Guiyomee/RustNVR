@@ -299,6 +299,62 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_audio_track_is_no_sound() {
+        let p = params();
+        let a = Arc::new(AudioParams {
+            rfc6381_codec: "mp4a.40.2".into(),
+            clock_rate: 16_000,
+            channels: 1,
+            sample_entry: Bytes::from_static(&[0, 0, 0, 8, b'm', b'p', b'4', b'a']),
+        });
+        let frame_with = |seq: u64, audio_pts: &[i64]| VideoFrame {
+            audio: Some(Arc::new(rustnvr_core::FrameAudio {
+                params: a.clone(),
+                samples: audio_pts
+                    .iter()
+                    .map(|&pts| rustnvr_core::AudioSample {
+                        pts,
+                        duration: 1024,
+                        data: Bytes::from_static(&[0x21; 7]),
+                    })
+                    .collect(),
+            })),
+            ..frame(1, seq, 9000 + seq as i64 * 3600, seq == 0, &p)
+        };
+        // Write a file of 3 fragments, with sound in them or not.
+        let write = |dir: &std::path::Path, name: &str, sound: bool| {
+            let first = frame_with(0, &[]);
+            let mut m = LiveMuxer::with_audio(&first);
+            let mut file = m.init_segment();
+            m.push(first);
+            for seq in 1..4 {
+                let audio: &[i64] = if sound {
+                    &[1600 + seq as i64 * 640]
+                } else {
+                    &[]
+                };
+                if let Push::Fragment(f) = m.push(frame_with(seq, audio)) {
+                    file.extend_from_slice(&f);
+                }
+            }
+            let path = dir.join(name);
+            std::fs::write(&path, &file).expect("write");
+            path
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let silent = write(dir.path(), "silent.mp4", false);
+        let report =
+            crate::scan::scan(&mut std::fs::File::open(&silent).expect("open")).expect("scan");
+        assert!(report.has_audio, "the track is announced");
+        assert!(!crate::scan::has_audio(&silent), "but holds no sound");
+        assert!(crate::scan::has_audio(&write(
+            dir.path(),
+            "sound.mp4",
+            true
+        )));
+    }
+
+    #[test]
     fn resets_on_stream_changes() {
         let p = params();
         let first = frame(1, 0, 0, true, &p);

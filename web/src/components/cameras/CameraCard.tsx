@@ -1,4 +1,4 @@
-import { GripVertical, Maximize, Moon } from 'lucide-react'
+import { Eye, EyeOff, GripVertical, Maximize, Moon } from 'lucide-react'
 import { memo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { useCapability, useIsDemo } from '../../data/DataContext'
 import { useInView } from '../../hooks/useUi'
@@ -10,6 +10,7 @@ import { Badge } from '../ui/Card'
 import { CameraStatusBadge } from '../ui/StatusIndicator'
 import { CameraPlayer } from './CameraPlayer'
 import { RecordingBadge } from './RecordingBadge'
+import { SeenObjects } from './SeenObjects'
 import { t } from '../../lib/i18n'
 
 function fullscreenReason(demo: boolean, live: boolean | null, camera: Camera): string | null {
@@ -59,7 +60,7 @@ export const CameraCard = memo(function CameraCard({ camera, handle }: { camera:
       {/* Name and badges over the picture, on a shade that keeps them readable. */}
       <div className="pointer-events-none absolute inset-0 flex flex-col justify-between bg-[linear-gradient(rgba(0,0,0,0.55),rgba(0,0,0,0)_35%,rgba(0,0,0,0)_65%,rgba(0,0,0,0.6))] p-2.5">
         <div className="flex items-center gap-2">
-          {handle && <span className="pointer-events-auto text-white/80">{handle}</span>}
+          {handle && <span className="pointer-events-auto flex shrink-0 items-center gap-0.5 text-white/80">{handle}</span>}
           <Link to={href} className="pointer-events-auto min-w-0 truncate text-sm font-semibold text-white hover:underline">
             {camera.name}
           </Link>
@@ -69,6 +70,7 @@ export const CameraCard = memo(function CameraCard({ camera, handle }: { camera:
           {motion && <span className="rounded-md bg-motion px-2 py-0.5 text-[11px] font-bold tracking-wide text-[#1a1407] uppercase">{t('Mouvement', 'Motion')}</span>}
           {/* Badges on one line each; on a narrow card, a camera that is not
               online shows only its state (« Hors ligne » says enough). */}
+          {!demo && <SeenObjects camera={camera.id} overlay />}
           {!demo && (
             <span className={`shrink-0 whitespace-nowrap ${camera.status !== 'online' ? 'hidden @[24rem]:inline' : ''}`}>
               <RecordingBadge camera={camera} overlay />
@@ -135,6 +137,16 @@ function DragHandle({ name, onArm, onStep }: { name: string; onArm: () => void; 
   )
 }
 
+/** Hides the camera from the overview, or shows it again. */
+function HideToggle({ name, hidden, onToggle }: { name: string; hidden: boolean; onToggle: () => void }) {
+  const label = hidden ? t(`Remettre ${name} sur l’accueil`, `Show ${name} on the overview again`) : t(`Masquer ${name} de l’accueil (elle continue d’enregistrer)`, `Hide ${name} from the overview (it keeps recording)`)
+  return (
+    <button type="button" aria-label={label} title={label} onClick={onToggle} className="flex shrink-0 items-center rounded p-0.5 text-muted hover:bg-bg-2 hover:text-fg">
+      {hidden ? <EyeOff className="size-4" aria-hidden /> : <Eye className="size-4" aria-hidden />}
+    </button>
+  )
+}
+
 /** `ids` with `id` moved to the place of `target` (after it when moving forward). */
 export function moveId(ids: string[], id: string, target: string): string[] {
   const from = ids.indexOf(id)
@@ -149,7 +161,7 @@ export function moveId(ids: string[], id: string, target: string): string[] {
  * Camera tiles. With `onReorder`, each tile can be dragged by its grip to
  * another place (`onReorder` receives the new order of the identifiers).
  */
-export function CameraGrid({ cameras, columns = 'auto', onReorder }: { cameras: Camera[]; columns?: GridColumns; onReorder?: (ids: string[]) => void }) {
+export function CameraGrid({ cameras, columns = 'auto', onReorder, hidden = [], onToggleHidden }: { cameras: Camera[]; columns?: GridColumns; onReorder?: (ids: string[]) => void; hidden?: string[]; onToggleHidden?: (id: string) => void }) {
   const [dragged, setDragged] = useState<string | null>(null)
   const [over, setOver] = useState<string | null>(null)
   // Tile whose grip was pressed: dragging starts only from the grip.
@@ -193,9 +205,17 @@ export function CameraGrid({ cameras, columns = 'auto', onReorder }: { cameras: 
             }}
             onDragEnd={end}
             onPointerUp={() => (armed.current = null)}
-            className={`min-w-0 rounded-[var(--radius-card)] transition-opacity ${dragged === c.id ? 'opacity-40' : ''} ${over === c.id && dragged !== c.id ? 'ring-2 ring-accent' : ''}`}
+            className={`min-w-0 rounded-[var(--radius-card)] transition-opacity ${dragged === c.id ? 'opacity-40' : hidden.includes(c.id) ? 'opacity-60' : ''} ${over === c.id && dragged !== c.id ? 'ring-2 ring-accent' : ''}`}
           >
-            <CameraCard camera={c} handle={<DragHandle name={c.name} onArm={() => (armed.current = c.id)} onStep={(d) => step(c.id, d)} />} />
+            <CameraCard
+              camera={c}
+              handle={
+                <>
+                  <DragHandle name={c.name} onArm={() => (armed.current = c.id)} onStep={(d) => step(c.id, d)} />
+                  {onToggleHidden && <HideToggle name={c.name} hidden={hidden.includes(c.id)} onToggle={() => onToggleHidden(c.id)} />}
+                </>
+              }
+            />
           </div>
         ) : (
           <CameraCard key={c.id} camera={c} />

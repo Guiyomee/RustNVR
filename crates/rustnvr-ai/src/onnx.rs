@@ -15,94 +15,8 @@ use rustnvr_core::DetectedObject;
 use std::path::Path;
 use std::sync::Arc;
 use tract_onnx::prelude::*;
-use zune_jpeg::JpegDecoder;
-use zune_jpeg::zune_core::bytestream::ZCursor;
-use zune_jpeg::zune_core::colorspace::ColorSpace;
-use zune_jpeg::zune_core::options::DecoderOptions;
 
-/// Labels of the 80 COCO classes, in model order.
-const COCO: [&str; 80] = [
-    "person",
-    "bicycle",
-    "car",
-    "motorcycle",
-    "airplane",
-    "bus",
-    "train",
-    "truck",
-    "boat",
-    "traffic light",
-    "fire hydrant",
-    "stop sign",
-    "parking meter",
-    "bench",
-    "bird",
-    "cat",
-    "dog",
-    "horse",
-    "sheep",
-    "cow",
-    "elephant",
-    "bear",
-    "zebra",
-    "giraffe",
-    "backpack",
-    "umbrella",
-    "handbag",
-    "tie",
-    "suitcase",
-    "frisbee",
-    "skis",
-    "snowboard",
-    "sports ball",
-    "kite",
-    "baseball bat",
-    "baseball glove",
-    "skateboard",
-    "surfboard",
-    "tennis racket",
-    "bottle",
-    "wine glass",
-    "cup",
-    "fork",
-    "knife",
-    "spoon",
-    "bowl",
-    "banana",
-    "apple",
-    "sandwich",
-    "orange",
-    "broccoli",
-    "carrot",
-    "hot dog",
-    "pizza",
-    "donut",
-    "cake",
-    "chair",
-    "couch",
-    "potted plant",
-    "bed",
-    "dining table",
-    "toilet",
-    "tv",
-    "laptop",
-    "mouse",
-    "remote",
-    "keyboard",
-    "cell phone",
-    "microwave",
-    "oven",
-    "toaster",
-    "sink",
-    "refrigerator",
-    "book",
-    "clock",
-    "vase",
-    "scissors",
-    "teddy bear",
-    "hair drier",
-    "toothbrush",
-];
+use crate::labels::COCO;
 
 /// Candidates below this score are dropped before overlap removal (the
 /// configured `min_score` filters afterwards).
@@ -116,11 +30,13 @@ type Plan = Arc<TypedRunnableModel>;
 
 /// What runs the model.
 enum Engine {
-    /// ONNX Runtime, with the library it was loaded from and its threads.
+    /// ONNX Runtime, with the library it was loaded from, its threads and
+    /// where it computes (`CPU`, `GPU Intel`).
     Ort(
         std::sync::Mutex<ort::session::Session>,
         std::path::PathBuf,
         usize,
+        &'static str,
     ),
     /// tract, in pure Rust.
     Tract(Plan),
@@ -131,17 +47,31 @@ pub struct OnnxDetector {
     engine: Engine,
     /// Side of the square input, in pixels.
     size: usize,
+    /// The model file, to open it again elsewhere (chip lost or back).
+    path: std::path::PathBuf,
 }
 
 impl OnnxDetector {
     /// Loads the model at `path` (a few hundred ms): with ONNX Runtime when
     /// its library is installed, else (or when it fails) with tract.
     pub fn load(path: &Path) -> Result<Self, String> {
-        match crate::ort_engine::load(path) {
-            Ok(Some((session, size, library, threads))) => {
+        Self::load_on(path, true)
+    }
+
+    /// [`OnnxDetector::load`], offering the model to the Intel chip only
+    /// when `chip`.
+    fn load_on(path: &Path, chip: bool) -> Result<Self, String> {
+        match crate::ort_engine::load(path, chip) {
+            Ok(Some((opened, size))) => {
                 return Ok(Self {
-                    engine: Engine::Ort(std::sync::Mutex::new(session), library, threads),
+                    engine: Engine::Ort(
+                        std::sync::Mutex::new(opened.session),
+                        opened.library,
+                        opened.threads,
+                        opened.device,
+                    ),
                     size,
+                    path: path.to_path_buf(),
                 });
             }
             Ok(None) => {}
@@ -177,22 +107,43 @@ impl OnnxDetector {
         Ok(Self {
             engine: Engine::Tract(plan),
             size,
+            path: path.to_path_buf(),
         })
     }
 
     /// The engine running the model, for the interface and the log:
-    /// `ONNX Runtime` or `tract`.
+    /// `OpenVINO` (ONNX Runtime on the Intel graphics chip), `ONNX Runtime`
+    /// or `tract`.
     pub fn engine(&self) -> &'static str {
         match self.engine {
-            Engine::Ort(..) => "ONNX Runtime",
+            Engine::Ort(.., "CPU") => "ONNX Runtime",
+            Engine::Ort(..) => "OpenVINO",
             Engine::Tract(_) => "tract",
+        }
+    }
+
+    /// Whether the model computes on a graphics chip (or an NPU).
+    fn on_chip(&self) -> bool {
+        !self.device().starts_with("CPU")
+    }
+
+    /// `GPU Intel · OpenVINO`, `CPU · ONNX Runtime`…
+    fn describe(&self) -> String {
+        format!("{} · {}", self.device(), self.engine())
+    }
+
+    /// Where the model computes: `CPU`, or `GPU Intel`.
+    pub fn device(&self) -> &'static str {
+        match self.engine {
+            Engine::Ort(.., device) => device,
+            Engine::Tract(_) => "CPU",
         }
     }
 
     /// The ONNX Runtime library in use, if any.
     pub fn library(&self) -> Option<&Path> {
         match &self.engine {
-            Engine::Ort(_, library, _) => Some(library),
+            Engine::Ort(_, library, ..) => Some(library),
             Engine::Tract(_) => None,
         }
     }
@@ -200,7 +151,7 @@ impl OnnxDetector {
     /// Processor threads used for one picture (tract: one).
     pub fn threads(&self) -> usize {
         match &self.engine {
-            Engine::Ort(_, _, threads) => *threads,
+            Engine::Ort(_, _, threads, _) => *threads,
             Engine::Tract(_) => 1,
         }
     }
@@ -212,7 +163,7 @@ impl OnnxDetector {
 
     /// Objects in `jpeg`, with boxes as fractions of the picture. Blocking.
     pub fn detect_blocking(&self, jpeg: &[u8]) -> Result<Vec<DetectedObject>, AiError> {
-        let (rgb, width, height) = decode_rgb(jpeg)?;
+        let (rgb, width, height) = crate::picture::decode_rgb(jpeg)?;
         let (input, ratio) = letterbox(&rgb, width, height, self.size);
         let out = match &self.engine {
             Engine::Ort(session, ..) => {
@@ -261,44 +212,139 @@ impl OnnxDetector {
     }
 }
 
-/// Pictures waiting for the model. Each event waits for its answer before
-/// sending its next picture, so the queue stays below the number of events
-/// in progress; this only bounds a model far too slow for the cameras.
-const QUEUE: usize = 16;
-
-type Job = (
-    Vec<u8>,
-    tokio::sync::oneshot::Sender<Result<Vec<DetectedObject>, AiError>>,
-);
-
-/// Runs every analysis on one dedicated thread, one at a time.
-///
-/// The allocator keeps a memory arena per thread at the size of the largest
-/// analysis it ran: analyses spread over the blocking pool kept one per
-/// simultaneous analysis (YOLOX-l: 410 MiB loaded, 622 MiB after three at a
-/// time, `examples/onnx_memory.rs`). One thread keeps one. Pictures of
-/// cameras moving together wait for each other instead.
+/// Runs every analysis on one dedicated thread, one at a time
+/// ([`crate::worker`]), and moves the model off a failing Intel chip.
 pub struct SharedOnnx {
-    jobs: std::sync::mpsc::SyncSender<Job>,
-    /// The engine, for [`ObjectDetector::device`].
-    engine: &'static str,
+    worker: crate::worker::Worker,
+    /// Where it computes and with what, for [`ObjectDetector::device`]
+    /// (changes when the chip is lost or comes back).
+    device: Arc<std::sync::Mutex<String>>,
+}
+
+/// Analyses in a row that fail on the chip before the model moves to the
+/// processor.
+const CHIP_FAILURES: u32 = 3;
+/// How long after leaving the chip it is tried again.
+const CHIP_RETRY: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// What to do after an analysis, from [`ChipWatch::after`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChipMove {
+    /// Nothing.
+    Stay,
+    /// Open the model on the processor (the chip keeps failing).
+    ToProcessor,
+    /// Try the chip again.
+    BackToChip,
+}
+
+/// Keeps the model working when the Intel chip goes away (taken by a VM, a
+/// driver crash) and brings it back to the chip when it returns.
+#[derive(Debug, Default)]
+struct ChipWatch {
+    /// Failures in a row on the chip.
+    failures: u32,
+    /// When the model left the chip, while it is on the processor because
+    /// of it.
+    left: Option<std::time::Instant>,
+}
+
+impl ChipWatch {
+    /// After an analysis that `failed` or not, on the chip or not, at `now`.
+    fn after(&mut self, on_chip: bool, failed: bool, now: std::time::Instant) -> ChipMove {
+        if on_chip {
+            self.failures = if failed { self.failures + 1 } else { 0 };
+            if self.failures >= CHIP_FAILURES {
+                self.failures = 0;
+                self.left = Some(now);
+                return ChipMove::ToProcessor;
+            }
+            return ChipMove::Stay;
+        }
+        match self.left {
+            Some(left) if now.duration_since(left) >= CHIP_RETRY => {
+                // Tried once per period, whatever comes of it.
+                self.left = Some(now);
+                ChipMove::BackToChip
+            }
+            _ => ChipMove::Stay,
+        }
+    }
+
+    /// The chip took the model again.
+    fn back(&mut self) {
+        self.left = None;
+        self.failures = 0;
+    }
+}
+
+/// The model on the analysis thread, with what watches the chip.
+struct ChipAware {
+    detector: OnnxDetector,
+    watch: ChipWatch,
+    shown: Arc<std::sync::Mutex<String>>,
+}
+
+impl ChipAware {
+    fn swap(&mut self, next: OnnxDetector) {
+        *self.shown.lock().unwrap_or_else(|e| e.into_inner()) = next.describe();
+        self.detector = next;
+    }
+}
+
+impl crate::worker::BlockingDetector for ChipAware {
+    fn detect_blocking(&mut self, jpeg: &[u8]) -> Result<Vec<DetectedObject>, AiError> {
+        let mut result = self.detector.detect_blocking(jpeg);
+        let now = std::time::Instant::now();
+        match self
+            .watch
+            .after(self.detector.on_chip(), result.is_err(), now)
+        {
+            ChipMove::Stay => {}
+            ChipMove::ToProcessor => match OnnxDetector::load_on(&self.detector.path, false) {
+                Ok(cpu) => {
+                    tracing::warn!(
+                        failures = CHIP_FAILURES,
+                        "object recognition keeps failing on the graphics chip: it moves to the processor, the chip is tried again in 10 min"
+                    );
+                    self.swap(cpu);
+                    // This picture again, on the processor.
+                    result = self.detector.detect_blocking(jpeg);
+                }
+                Err(e) => tracing::warn!(error = %e, "cannot open the model on the processor"),
+            },
+            ChipMove::BackToChip => match OnnxDetector::load_on(&self.detector.path, true) {
+                Ok(chip) if chip.on_chip() => {
+                    tracing::info!(
+                        "the graphics chip answers again: object recognition is back on it"
+                    );
+                    self.swap(chip);
+                    self.watch.back();
+                }
+                Ok(_) => tracing::debug!("the graphics chip still does not take the model"),
+                Err(e) => {
+                    tracing::debug!(error = %e, "the graphics chip still does not take the model")
+                }
+            },
+        }
+        result
+    }
 }
 
 impl SharedOnnx {
     /// Starts the analysis thread for `detector`; it stops with the last
     /// [`SharedOnnx`].
     pub fn new(detector: OnnxDetector) -> Result<Self, String> {
-        let (jobs, queue) = std::sync::mpsc::sync_channel::<Job>(QUEUE);
-        let engine = detector.engine();
-        std::thread::Builder::new()
-            .name("ai-onnx".to_owned())
-            .spawn(move || {
-                for (jpeg, reply) in queue {
-                    let _ = reply.send(detector.detect_blocking(&jpeg));
-                }
-            })
-            .map_err(|e| format!("cannot start the analysis thread: {e}"))?;
-        Ok(Self { jobs, engine })
+        let device = Arc::new(std::sync::Mutex::new(detector.describe()));
+        let worker = crate::worker::Worker::start(
+            "ai-onnx",
+            ChipAware {
+                detector,
+                watch: ChipWatch::default(),
+                shown: device.clone(),
+            },
+        )?;
+        Ok(Self { worker, device })
     }
 }
 
@@ -308,43 +354,22 @@ impl ObjectDetector for SharedOnnx {
     }
 
     fn detect<'a>(&'a self, jpeg: &'a [u8]) -> BoxFuture<'a, Result<Vec<DetectedObject>, AiError>> {
-        let (reply, answer) = tokio::sync::oneshot::channel();
-        let queued = self.jobs.try_send((jpeg.to_vec(), reply)).map_err(|e| match e {
-            std::sync::mpsc::TrySendError::Full(_) => AiError::Provider(format!(
-                "{QUEUE} pictures already waiting: the model is too slow for the cameras' motion, picture skipped (a lighter model keeps up)"
-            )),
-            std::sync::mpsc::TrySendError::Disconnected(_) => {
-                AiError::Provider("analysis thread stopped".to_owned())
-            }
-        });
-        Box::pin(async move {
-            queued?;
-            answer
-                .await
-                .map_err(|_| AiError::Provider("analysis thread stopped".to_owned()))?
-        })
+        self.worker.detect(jpeg)
     }
 
-    /// Always the processor (tract has no GPU support, ONNX Runtime is
-    /// used without one here), with the engine.
+    fn close(&self) -> BoxFuture<'_, ()> {
+        self.worker.close()
+    }
+
+    /// `CPU · ONNX Runtime`, `CPU · tract`, or `GPU Intel · OpenVINO`.
     fn device(&self) -> Option<String> {
-        Some(format!("CPU · {}", self.engine))
+        Some(
+            self.device
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        )
     }
-}
-
-pub(crate) fn decode_rgb(jpeg: &[u8]) -> Result<(Vec<u8>, usize, usize), AiError> {
-    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
-    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(jpeg), options);
-    let pixels = decoder
-        .decode()
-        .map_err(|e| AiError::Provider(format!("JPEG: {e:?}")))?;
-    let (width, height) = decoder
-        .dimensions()
-        .ok_or_else(|| AiError::Provider("JPEG without dimensions".to_owned()))?;
-    if pixels.len() != width * height * 3 {
-        return Err(AiError::Provider("unexpected JPEG layout".to_owned()));
-    }
-    Ok((pixels, width, height))
 }
 
 /// The picture scaled into a `size`×`size` BGR planar input (bilinear,
@@ -456,6 +481,31 @@ fn nms(mut candidates: Vec<Candidate>) -> Vec<Candidate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_model_leaves_a_failing_chip_and_tries_it_again() {
+        let t0 = std::time::Instant::now();
+        let at = |s: u64| t0 + std::time::Duration::from_secs(s);
+        let mut w = ChipWatch::default();
+        // Successes, or failures that do not follow each other: it stays.
+        assert_eq!(w.after(true, true, at(0)), ChipMove::Stay);
+        assert_eq!(w.after(true, false, at(1)), ChipMove::Stay);
+        assert_eq!(w.after(true, true, at(2)), ChipMove::Stay);
+        assert_eq!(w.after(true, true, at(3)), ChipMove::Stay);
+        // The third in a row: to the processor.
+        assert_eq!(w.after(true, true, at(4)), ChipMove::ToProcessor);
+        // On the processor: the chip again only after 10 minutes.
+        assert_eq!(w.after(false, false, at(300)), ChipMove::Stay);
+        assert_eq!(w.after(false, false, at(604)), ChipMove::BackToChip);
+        // Still not there: once more 10 minutes later, not before.
+        assert_eq!(w.after(false, false, at(700)), ChipMove::Stay);
+        assert_eq!(w.after(false, false, at(1204)), ChipMove::BackToChip);
+        w.back();
+        assert_eq!(w.after(true, false, at(1205)), ChipMove::Stay);
+        // A model that never was on the chip is never moved to it.
+        let mut cpu = ChipWatch::default();
+        assert_eq!(cpu.after(false, true, at(5000)), ChipMove::Stay);
+    }
 
     #[test]
     fn letterbox_keeps_aspect_and_pads() {

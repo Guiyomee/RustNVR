@@ -4,6 +4,7 @@
 
 import { API_BASE, apiGet, apiGetFile, apiSend, apiSendForFile } from './client'
 import type {
+  UsageView,
   WallSettings,
   AutoBackupInput,
   AutoBackupRun,
@@ -48,6 +49,7 @@ import type {
   Recording,
   Storage,
   SystemInfo,
+  PowerInfo,
   Timelapse,
   UpdateStatus,
   Webhook,
@@ -56,6 +58,9 @@ import type {
 
 export const getCapabilities = () => apiGet<Capabilities>('/capabilities')
 export const getSystem = () => apiGet<SystemInfo>('/system')
+export const getPower = () => apiGet<PowerInfo>('/system/power')
+export const restartServer = () => apiSend<null>('POST', '/system/restart', {})
+export const stopServer = () => apiSend<null>('POST', '/system/stop', {})
 export const getCameras = () => apiGet<Camera[]>('/cameras')
 // Camera management (only when capabilities.camera_management is true).
 export const createCamera = (input: CameraInput) => apiSend<Camera>('POST', '/cameras', input, 20_000)
@@ -230,6 +235,8 @@ export const getAudit = (q: { before?: number; limit?: number } = {}) => {
   const query = p.toString()
   return apiGet<AuditEntry[]>(`/audit${query ? `?${query}` : ''}`)
 }
+/** Resource use over a period (minutes kept 7 days). */
+export const getUsage = (period: '1h' | '24h' | '7d') => apiGet<UsageView>(`/usage?period=${period}`)
 export const deleteUser = (name: string) => apiSend<null>('DELETE', `/users/${encodeURIComponent(name)}`)
 /** Turns the two-step login of an account off (administrators: lost phone). */
 export const removeUserTotp = (name: string) => apiSend<null>('DELETE', `/users/${encodeURIComponent(name)}/totp`)
@@ -260,8 +267,10 @@ export const getCameraPhoto = (id: string, width?: number) => apiGetFile(`/camer
 export const rebootCamera = (id: string) => apiSend<{ message: string }>('POST', `/cameras/${encodeURIComponent(id)}/reboot`, {}, 30_000)
 /** Pauses a camera until it is resumed or RustNVR restarts (never stored). */
 /** Order of the cameras kept on the server (empty: the configuration's order). */
-export const getCameraOrder = (signal?: AbortSignal) => apiGet<{ cameras: string[] }>('/camera-order', undefined, signal)
-export const setCameraOrder = (cameras: string[]) => apiSend<void>('PUT', '/camera-order', { cameras })
+/** Order of the cameras and those left out of the overview (`hidden` absent: an older server). */
+export const getCameraOrder = (signal?: AbortSignal) => apiGet<{ cameras: string[]; hidden?: string[] }>('/camera-order', undefined, signal)
+/** `hidden` absent: unchanged. */
+export const setCameraOrder = (cameras: string[], hidden?: string[]) => apiSend<void>('PUT', '/camera-order', hidden ? { cameras, hidden } : { cameras })
 /** Settings of the video wall, the same on every device. */
 export const getWall = (signal?: AbortSignal) => apiGet<WallSettings>('/wall', undefined, signal)
 export const setWall = (wall: WallSettings) => apiSend<WallSettings>('PUT', '/wall', wall)

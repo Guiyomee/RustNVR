@@ -102,7 +102,7 @@ impl PlaybackConverter {
         let partial = dir.join(format!("{key}.part.mp4"));
         let started = std::time::Instant::now();
         let convert = |hw: Option<&crate::hwaccel::HwEncoder>| {
-            let mut cmd = Command::new(&settings.ffmpeg);
+            let mut cmd = Command::from(rustnvr_core::child::command(&settings.ffmpeg));
             if let Some(hw) = hw {
                 hw.apply_env(&mut cmd);
             }
@@ -180,7 +180,7 @@ impl PlaybackConverter {
             .await
             .map_err(|e| ApiError::internal(format!("cannot create {}: {e}", dir.display())))?;
         let partial = dir.join(format!("{key}.part.jpg"));
-        let mut cmd = Command::new(&state.live_settings().ffmpeg);
+        let mut cmd = Command::from(rustnvr_core::child::command(&state.live_settings().ffmpeg));
         cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-i"])
             .arg(source)
             .args([

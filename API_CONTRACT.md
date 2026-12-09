@@ -84,7 +84,37 @@ mots de passe, ni double authentification, ni jetons.
 | `DELETE /users/{nom}/totp` | admin | retire la double authentification d'un compte (téléphone et codes de secours perdus) |
 | `GET /users` · `POST /users` | admin | `[{ "username", "role", "created_ms", "cameras", "totp" }]` ; corps `{ "username", "password", "role", "cameras"? }` |
 | `PUT /users/{nom}` · `DELETE /users/{nom}` | admin | `{ "password"?, "role"?, "cameras"? }` ; mot de passe ou rôle changé : ferme ses sessions ; `cameras` (lecteur) : liste d'identifiants existants, ou `null` pour toutes (400 pour une caméra inconnue), appliqué tout de suite ; 409 pour le dernier administrateur |
+| `GET /usage?period=1h\|24h\|7d` | session | consommation au fil du temps (`capabilities.usage`, avec la base), voir plus bas |
 | `GET /audit?before=&limit=` | admin | journal d'activité, du plus récent au plus ancien : `[{ "id", "at_ms", "username" \| null, "client", "action", "status" }]` ; `limit` 100 par défaut, 500 au plus ; `before` : `id` de la dernière ligne reçue, pour la page suivante |
+
+**Consommation au fil du temps** (`capabilities.usage`, avec la base de
+données). Toutes les 2 s, RustNVR relève le serveur (processeur et mémoire de
+RustNVR et de ses FFmpeg, puce graphique, processeur et mémoire de la
+machine, débit reçu des caméras) et chaque caméra (ses FFmpeg — détection,
+conversion du direct, webcam USB — et son fil d'enregistrement, son débit,
+ses analyses d'IA) ; chaque minute, la moyenne et le pic de chaque mesure
+vont dans `usage_minutes`, gardés 7 jours. La réception RTSP tourne dans le
+fond commun de RustNVR et reste dans les chiffres du serveur. `GET
+/usage?period=24h` (`1h` : points d'une minute, `24h` : 5 min, `7d` :
+30 min) :
+
+```json
+{ "period": "24h", "step_ms": 300000, "from_ms": 1764300000000, "to_ms": 1764386400000,
+  "cores": 4, "memory_total_bytes": 2147483648,
+  "series": [
+    { "camera": null, "points": [{ "t": 1764300000000, "cpu": [38.2, 95.0], "mem": [6.1e8, 6.4e8],
+        "gpu": [4.0, 22.0], "host_cpu": [21.0, 48.5], "host_mem": [1.3e9, 1.4e9],
+        "kbps": [9800, 12500], "ai_count": 12, "ai_ms": 2160 }] },
+    { "camera": "garage", "points": [{ "t": 1764300000000, "cpu": [3.1, 7.9], "mem": [5.2e7, 5.3e7],
+        "kbps": [2100, 2900], "ai_count": 4, "ai_ms": 720 }] } ] }
+```
+
+Chaque mesure est `[moyenne, pic]` sur le point (moyenne des minutes, pic le
+plus haut) ; absente quand elle n'est pas mesurée (`gpu`, `host_*` : serveur
+seulement ; une caméra sans processus a `cpu` et `mem` à 0). `cpu` est en %
+d'un cœur, `host_cpu` en % de tous les cœurs, `mem` et `host_mem` en octets,
+`kbps` en kbit/s. Un lecteur limité à certaines caméras ne reçoit que les
+siennes (et le serveur). 400 pour une autre période, 503 sans base.
 
 **Journal d'activité** (`capabilities.audit`, avec la base de données). Une
 ligne par connexion (`action` = `login`), connexion refusée (`login_failed`,
@@ -143,7 +173,7 @@ Ce que le serveur sait réellement faire. L'interface s'en sert pour afficher
 { "api_version": 1, "live_video": true, "live_transcode": true, "live_webrtc": true, "snapshots": true, "events": true,
   "motion_detection": true, "camera_management": true, "camera_probe": true,
   "recordings": true, "export": true, "protect": true, "bookmarks": true, "journeys": true, "retention": true, "settings_write": true,
-  "mqtt": true, "ai": false, "users": true, "audit": true, "backup": true, "ptz": true,
+  "mqtt": true, "ai": false, "users": true, "audit": true, "usage": true, "backup": true, "ptz": true,
   "usb_cameras": true, "restream_port": 8554, "restream_local_only": false }
 ```
 
@@ -248,6 +278,27 @@ des processus (`processes`). `service_memory_limit_bytes` : limite du
 conteneur ou du service, `null` sans limite. Échantillonnés toutes les 2 s
 (`cpu_history` : 30 derniers points). Champs CPU/mémoire `null` hors Linux.
 
+### `GET /api/v1/system/power` · `POST /api/v1/system/restart` · `POST /api/v1/system/stop`
+
+Redémarrer ou arrêter RustNVR depuis Paramètres → Système (capacité
+`power`). Les deux `POST` sont réservés aux administrateurs (et aux jetons
+d'API en écriture) ; corps vide, réponse `202` puis le programme termine
+proprement ses enregistrements et s'arrête.
+
+```json
+{ "manager": "systemd", "restart_unavailable": null, "stop_unavailable": null }
+```
+
+`manager` : `systemd` (variable `INVOCATION_ID`), `docker` (fichier
+`/.dockerenv`), `home_assistant` (variable `SUPERVISOR_TOKEN`) ou `none`
+(lancé à la main). RustNVR ne peut pas se relancer lui-même : un
+redémarrage se termine avec le code 75, que systemd (`Restart=on-failure`,
+`RestartForceExitStatus=75`) et Docker (politique `restart`) relancent ; un
+arrêt se termine avec 0, que systemd laisse arrêté. `*_unavailable` dit
+pourquoi un bouton ne sert à rien ici (`400` si on le demande quand même) :
+arrêt sous Docker (le conteneur repartirait), les deux dans Home Assistant
+(l'app se gère depuis Home Assistant), redémarrage lancé à la main.
+
 ### `GET /api/v1/cameras` · `GET /api/v1/cameras/{id}`
 
 ```json
@@ -301,7 +352,7 @@ soit vraiment motorisée ne se sait qu'en l'interrogeant (`GET …/ptz`).
 ### `GET /api/v1/camera-order` · `PUT /api/v1/camera-order`
 
 ```json
-{ "cameras": ["portail", "jardin", "garage"] }
+{ "cameras": ["portail", "jardin", "garage"], "hidden": ["trackmix-zoom"] }
 ```
 
 Ordre des caméras choisi dans l'interface (glisser-déposer de la vue
@@ -311,7 +362,15 @@ tous les comptes. `GET` le donne (liste vide : ordre de la configuration) ;
 1000 au plus, sinon 400 ; liste vide : retour à l'ordre de la
 configuration ; 503 sans base de données. Les caméras absentes de la liste
 viennent ensuite, dans l'ordre de la configuration. Le changement est
-annoncé sur le WebSocket (`cameras`).
+annoncé sur le WebSocket (`cameras`). Un compte limité à certaines
+caméras ne reçoit que celles-ci dans `cameras` et `hidden`.
+
+`hidden` : les caméras masquées de la vue d'ensemble (bouton « œil » de
+chaque vignette), pour tous les appareils et tous les comptes ; elles
+enregistrent toujours et restent dans Lecture, Vidéos, Événements, les
+notifications et le mur d'écrans (qui a sa propre liste). `GET` la donne
+toujours ; un `PUT` sans `hidden` la garde telle quelle (mêmes contrôles que
+`cameras`).
 
 ### `GET /api/v1/wall` · `PUT /api/v1/wall`
 
@@ -324,7 +383,8 @@ Réglage général du mur d'écrans (`/mur`), gardé dans la base (table
 compris. `cameras` : caméras affichées, dans cet ordre (vide : toutes, dans
 l'ordre des caméras) ; `columns` : 1 à 4 par ligne (`null` : selon le
 nombre) ; `focus` : la caméra en mouvement est agrandie. Champs absents :
-ces valeurs par défaut. `GET` est ouvert à tous les comptes ; `PUT`
+ces valeurs par défaut. `GET` est ouvert à tous les comptes (un compte
+limité à certaines caméras ne reçoit que celles-ci) ; `PUT`
 (administrateurs) le remplace et renvoie le réglage enregistré —
 identifiants valides sans doublon, `columns` hors de 1 à 4 : 400 ; 503 sans
 base de données. Une adresse `/mur?cameras=…&cols=…&focus=0` garde ses
@@ -347,7 +407,7 @@ Gardées dans la base (table `journey_settings`), les mêmes pour tous.
 `max_delay_s` : de 1 à 600 (30 par défaut), le temps le plus long entre la
 fin de l'événement sur `from` et le début de celui sur `to` ; `both_ways`
 (vrai par défaut) : aussi de `to` vers `from`. `GET` est ouvert à tous les
-comptes ; `PUT` (administrateurs) les remplace : caméras connues, pas de
+comptes et ne renvoie pas les flèches d'une caméra supprimée depuis ; `PUT` (administrateurs) les remplace : caméras connues, pas de
 flèche d'une caméra vers elle-même ni en double (dans un sens ou l'autre),
 64 au plus, sinon 400.
 
@@ -786,7 +846,11 @@ avec la réponse SDP du serveur.
 
 ### `GET /api/v1/storage`
 
-Mis en cache 30 s côté serveur.
+Calculé depuis l'index des segments (SQLite, à jour à chaque segment
+terminé ; les suppressions sont vues à la réconciliation, toutes les
+10 min) et mis en cache 30 s côté serveur ; sans base de données, ou tant
+que l'index est vide juste après le démarrage, en parcourant les fichiers,
+mis en cache 5 min.
 
 ```json
 { "recordings_dir": "/var/lib/rustnvr/recordings",
@@ -797,7 +861,7 @@ Mis en cache 30 s côté serveur.
                  "oldest_ms": 1793558385179, "newest_ms": 1793558685179 } ],
   "days": [ { "day": "2026-11-01", "bytes": 157800000 } ],
   "fill_rate_bytes_per_day": null, "estimated_days_until_full": null,
-  "retention_configured": false, "computed_at_ms": 1793558727000 }
+  "steady": false, "retention_configured": false, "computed_at_ms": 1793558727000 }
 ```
 
 `fill_rate_bytes_per_day` et `estimated_days_until_full` restent `null` tant
@@ -808,8 +872,13 @@ stockage. `destinations` donne chaque point de stockage (même forme que
 ci-dessous) avec, en plus, `recordings_bytes` et
 `estimated_days_until_full` : jours avant que son disque soit plein au rythme
 de ses propres enregistrements (`null` avec moins d'une heure
-d'enregistrements, et pour S3/SFTP dont le disque n'est que le dossier
-d'attente). `default_destination` est le point de stockage par défaut
+d'enregistrements, quand aucune caméra n'y enregistre, quand il est stable,
+et pour S3/SFTP dont le disque n'est que le dossier d'attente), et `steady` :
+sa conservation libère la place au rythme où elle se remplit, il ne sera
+jamais plein (espace libre gardé, ou `retention_days` × rythme ou
+`max_size_gb` qui tient dans ses enregistrements plus l'espace libre). Le
+`estimated_days_until_full` et le `steady` du haut sont ceux du disque
+local. `default_destination` est le point de stockage par défaut
 (`storage.default_destination`, ou `local` s'il n'existe plus), toujours à
 jour malgré le cache. `retention_configured` vaut `true` si au moins un point
 de stockage a une limite.
@@ -1308,11 +1377,20 @@ l'interface et appliqués sans redémarrage :
                 "max_pictures": 5, "interval_seconds": 3, "watch_seconds": 30,
                 "night": { "min_score": 0.75, "when": "hours", "from": "20:00", "to": "07:00" } },
   "active": "onnx", "device": "CPU", "error": null, "failures": 0, "failure": null,
+  "openvino": { "id": "openvino", "bytes": 236561903, "downloaded": false, "…": "…" },
+  "intel_chip": { "pci_id": "8086:1912", "branch": "legacy", "usable": true,
+                  "driver": "missing", "opencl_loader": true },
+  "device_restart_needed": false,
   "onnx_available": true, "detection_ready": true, "managed": true,
   "models": [{ "id": "yolox_nano", "name": "YOLOX-nano", "bytes": 3659407, "license": "Apache-2.0", "hint": "Le plus léger : …",
               "path": "/var/lib/rustnvr/recordings/.rustnvr/models/yolox_nano.onnx", "downloaded": false }],
   "plate_models": [{ "id": "plate_detector", "name": "Plaques : détecteur YOLOv9-t 384", "bytes": 7771218, "…": "…" },
-                   { "id": "plate_reader", "name": "Plaques : lecteur CCT-S v2", "bytes": 5262230, "…": "…" }] }
+                   { "id": "plate_reader", "name": "Plaques : lecteur CCT-S v2", "bytes": 5262230, "…": "…" }],
+  "edgetpu_available": true,
+  "edgetpu_models": [{ "id": "ssdlite_mobiledet_edgetpu", "name": "SSDLite MobileDet (Coral)", "bytes": 5371304, "…": "…" }],
+  "edgetpu_runtime": "TensorFlow Lite 2.17.1 (/usr/local/lib/rustnvr/libtensorflowlite_c.so), libedgetpu … (/usr/local/lib/rustnvr/libedgetpu.so.1)",
+  "edgetpu_runtime_error": null,
+  "corals": [{ "bus": "usb", "path": "/dev/bus/usb/002/003", "accessible": true, "initialized": true }] }
 ```
 
 - `failures` : analyses d'événements (et de passages) en échec de suite
@@ -1325,8 +1403,15 @@ l'interface et appliqués sans redémarrage :
   elle filme en vision nocturne (`night` de la caméra) ; les heures servent
   tant que ce n'est pas encore mesuré, et pour le rejeu sur les images
   gardées.
+- Fournisseur `onnx` : `accelerator` facultatif, `auto` (défaut : puce
+  graphique Intel si possible, sinon processeur), `cpu` ou `openvino` ;
+  absent des réglages renvoyés quand il vaut `auto`.
 - `PUT` prend l'objet `settings` (sans `provider` : reconnaissance coupée ;
-  `{"type":"deepstack_http","url":"…","api_key_env":"…"}` pour CodeProject.AI).
+  `{"type":"deepstack_http","url":"…","api_key_env":"…"}` pour CodeProject.AI ;
+  `{"type":"edgetpu","model":"…_edgetpu.tflite","device":"usb"}` pour un
+  Google Coral, `device` facultatif : `usb`, `usb:0`, `pci`, `pci:0`, ou `cpu`
+  pour le modèle sans `_edgetpu` sur le processeur ; absent : le premier
+  Coral trouvé).
   Le fournisseur est démarré avant l'enregistrement : un modèle absent ou
   illisible est refusé (400) et les réglages en place restent actifs. Les
   réglages sont écrits dans `ai.ui.toml`, qui remplace `[ai]` de
@@ -1338,10 +1423,44 @@ l'interface et appliqués sans redémarrage :
   passe les filtres (confiance, `labels`, objets de la caméra). 400 si aucun
   fournisseur n'est actif.
 - `device` : où les analyses tournent. Pour la reconnaissance intégrée,
-  `CPU · ONNX Runtime` ou `CPU · tract` (le moteur, voir docs/AI.md ; ni l'un
-  ni l'autre n'utilise de carte graphique) ; pour CodeProject.AI, le
-  champ `inferenceDevice` de sa dernière réponse (`CPU`, `GPU`…), `null` avant
-  la première analyse ou avec DeepStack, qui ne le donne pas.
+  `CPU · ONNX Runtime`, `CPU · tract` ou `GPU Intel · OpenVINO` (voir
+  docs/AI.md) ; pour le Coral, `Coral USB · Edge TPU`, `Coral PCIe · Edge
+  TPU` ou `CPU · TensorFlow Lite` ; pour CodeProject.AI, le champ `inferenceDevice` de sa
+  dernière réponse (`CPU`, `GPU`…), `null` avant la première analyse ou avec
+  DeepStack, qui ne le donne pas.
+- `provider.device` (fournisseur `onnx`, facultatif) : `"auto"` (défaut,
+  absent du fichier : la puce graphique Intel avec OpenVINO dès qu'elle est
+  prête, sinon le processeur) ou `"cpu"` (le processeur seulement).
+  `"intel_gpu"`, des versions de test, est lu comme `"auto"`. Sans OpenVINO,
+  sans puce visible ou sans pilote, le modèle tourne sur le processeur.
+- `openvino_update` : OpenVINO ou le pilote d'Intel ont été téléchargés par
+  une version plus ancienne de RustNVR ; ils servent toujours, et `POST
+  /ai/models/openvino` prend les versions de celle-ci (`bytes` les compte).
+- `openvino` (x86-64 avec l'IA intégrée ; `null` sinon) : comme une entrée de
+  `models`, `id` `openvino`. `bytes` : ce qui reste à télécharger (OpenVINO,
+  plus le pilote d'Intel quand la machine n'en a pas et que la puce est
+  connue ; 0 une fois tout là) ; `downloaded` : tout est là. `POST
+  /ai/models/openvino` télécharge ce qui manque dans `<data_dir>/openvino` et
+  `<data_dir>/intel-gpu-driver`.
+- `intel_chip` (`null` sans puce Intel visible) : `{ "pci_id": "8086:1912",
+  "branch": "legacy" | "current" | null, "usable": true, "driver": "system" |
+  "downloaded" | "missing", "opencl_loader": true }` : branche du pilote
+  d'Intel qu'il faut (`null` : puce inconnue), RustNVR peut ouvrir
+  `/dev/dri/renderD…`, d'où vient le pilote OpenCL, `libOpenCL.so.1` présent.
+- `device_restart_needed` : la puce (ou la carte NVIDIA) est demandée et
+  prête mais ne servira qu'au prochain démarrage (pilote tout juste
+  téléchargé, ou autre bibliothèque ONNX Runtime déjà chargée).
+- `cuda` (x86-64 avec l'IA intégrée ; `null` sinon) : comme une entrée de
+  `models`, `id` `cuda` : ONNX Runtime GPU et les bibliothèques CUDA et cuDNN
+  de NVIDIA (`bytes` : ≈ 1,5 Go à télécharger, 0 une fois là). `POST
+  /ai/models/cuda` (administrateur) les télécharge dans `<data_dir>/cuda`
+  (plusieurs minutes). En `"auto"`, une carte NVIDIA prête passe avant la
+  puce Intel.
+- `nvidia_card` (`null` sans carte NVIDIA visible) : `{ "usable": true,
+  "driver": true }` : `/dev/nvidiactl` et `/dev/nvidia0` sont là, le pilote
+  `libcuda.so.1` est trouvé.
+- `cuda_update` : le paquet CUDA vient d'une version plus ancienne de
+  RustNVR ; `POST /ai/models/cuda` prend le nouveau.
 - `models` : les sept modèles YOLOX publiés, du plus léger au plus gros
   (`yolox_nano`, `yolox_tiny`, `yolox_s`, `yolox_m`, `yolox_l`,
   `yolox_darknet`, `yolox_x` ; `hint` : vitesse, mémoire et précision
@@ -1353,6 +1472,16 @@ l'interface et appliqués sans redémarrage :
   bon fichier est déjà là. 404 pour un modèle inconnu, 500 avec la raison si le
   téléchargement échoue (pas d'accès à Internet, empreinte inattendue). Le
   modèle n'est utilisé qu'après un `PUT /ai` avec son `path`.
+- Google Coral : `edgetpu_available` (fonction `edgetpu` compilée),
+  `edgetpu_models` (modèles à télécharger par `POST /ai/models/{id}`, comme
+  `models`), `edgetpu_runtime` (TensorFlow Lite et libedgetpu chargés, versions
+  et chemins) ou `edgetpu_runtime_error` (pourquoi ils ne se chargent pas),
+  `corals` : les Coral vus par le programme (`bus` `usb` ou `pci`, `path` du
+  périphérique, `accessible` : le programme peut l'ouvrir, `initialized` : un
+  Coral USB déjà démarré une fois, `18d1:9302` ; avant, `1a6e:089a`). Un
+  Coral ne sert qu'à un utilisateur : à un `PUT` d'un Coral vers un Coral,
+  l'ancien fournisseur termine ses images et le libère d'abord (et reprend si
+  le nouveau ne démarre pas).
 - `plates` (défaut `false`) : lit la plaque des véhicules reconnus (`car`,
   `truck`, `bus`, `motorcycle`) sur une image du flux principal, avec les
   deux modèles de `plate_models` (détecteur puis lecteur, à télécharger tous
@@ -1395,8 +1524,9 @@ Images gardées par `keep_pictures` et rejeu de la reconnaissance dessus.
   réglages actuels (score, objets, zones, lignes) :
   `{ "provider", "changed", "skipped", "pictures": [{ "before": {…comme
   ci-dessus}, "found", "kept", "ms", "changed" }] }`. `changed` : les objets
-  qui comptent (`kept`) diffèrent de l'époque. 400 si aucun fournisseur
-  n'est actif.
+  qui comptent (`kept`) diffèrent de l'époque. Avec `plates`, `found` porte
+  la plaque des véhicules (`plate`, `plate_owner`), lue sur l'image gardée.
+  400 si aucun fournisseur n'est actif.
 
 ### `GET /api/v1/cameras/{id}/motion` · `PUT /api/v1/cameras/{id}/motion`
 
@@ -1452,6 +1582,18 @@ valent aussi pour les caméras de `config.toml`.
   où l'on éteint la lumière. Absent : `false` (écrit seulement s'il vaut
   `true`). Le changer relance la détection. Les masques de confidentialité
   ne comptent pas dans ces vérifications.
+- `ignore_specks` : `true` ne compte que les changements d'un seul tenant
+  assez grands (environ 0,1 % de l'image, 64 pixels sur 320×180) ; les
+  petites taches éparpillées (pluie, neige, insectes éclairés par
+  l'infrarouge, feuilles) ne font plus de mouvement. Absent : `false` (écrit
+  seulement s'il vaut `true`). Le changer relance la détection.
+- `objects_required` : `true`, avec la reconnaissance d'objets en marche,
+  ne fait un événement que d'un mouvement où l'IA reconnaît un objet : il
+  n'est annoncé (WebSocket, MQTT, webhooks) qu'à son premier objet, et
+  supprimé à sa fin s'il n'en a eu aucun ; l'enregistrement sur mouvement
+  démarre quand même tout de suite. Sans IA en marche, sans effet. Absent :
+  `false` (écrit seulement s'il vaut `true`). Le changer ne relance pas la
+  détection.
 - `zones` : 8 au plus, 3 à 32 points chacune, coordonnées en fractions de
   l'image (0..1). Le mouvement n'est compté que dans les zones.
   Chaque zone peut avoir `objects` (IA optionnelle) : ces objets ne comptent

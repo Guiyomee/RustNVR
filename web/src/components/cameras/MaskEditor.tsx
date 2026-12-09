@@ -12,7 +12,7 @@ const MIN_SIDE = 0.02
  * Privacy masks over a camera picture: drag to draw a rectangle. Coordinates
  * are fractions of the picture (0..1).
  */
-export function MaskEditor({ background, masks, onChange, disabled = false }: { background: ReactNode; masks: PrivacyMask[]; onChange: (masks: PrivacyMask[]) => void; disabled?: boolean }) {
+export function MaskEditor({ background, masks, onChange, disabled = false, aspect = 16 / 9 }: { background: ReactNode; masks: PrivacyMask[]; onChange: (masks: PrivacyMask[]) => void; disabled?: boolean; /** Width / height of the camera picture. */ aspect?: number }) {
   const svgRef = useRef<SVGSVGElement>(null)
   const [start, setStart] = useState<[number, number] | null>(null)
   const [end, setEnd] = useState<[number, number] | null>(null)
@@ -26,11 +26,11 @@ export function MaskEditor({ background, masks, onChange, disabled = false }: { 
   const preview = start && end ? rectOf(start, end) : null
   const full = masks.length >= MAX_MASKS
   const W = 1000
-  const H = 562.5
+  const H = W / aspect
 
   return (
     <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_280px]">
-      <div className="relative aspect-video overflow-hidden rounded-md border border-line bg-bg-2">
+      <div className="relative overflow-hidden rounded-md border border-line bg-bg-2" style={{ aspectRatio: aspect }}>
         <div className="absolute inset-0">{background}</div>
         <svg
           ref={svgRef}

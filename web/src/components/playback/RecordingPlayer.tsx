@@ -125,6 +125,10 @@ export function RecordingPlayer({ camera, name, codec, recordings, position, pla
   // Latest values for the media callbacks.
   const latest = useRef({ media, playing, rate })
   latest.current = { media, playing, rate }
+  // Last position this player reported as the master: the shared clock
+  // coming back with it is not a seek (at ×8 it is already 1 to 2 s old, and
+  // seeking back to it made the video jump and fall behind).
+  const reported = useRef<number | null>(null)
 
   useEffect(() => {
     let alive = true
@@ -182,11 +186,13 @@ export function RecordingPlayer({ camera, name, codec, recordings, position, pla
   }, [mode, playlist, unsupported, canConvert])
 
   // Follow the shared clock (user seeks for the master, sync for the others).
+  // Faster playback lets the others drift further between two reports.
   useEffect(() => {
     const v = video.current
     if (!v || !src || v.readyState < 1) return
-    if (Math.abs(v.currentTime - media) > MAX_DRIFT_S) v.currentTime = Math.max(0, media)
-  }, [media, src])
+    if (master && reported.current === position) return
+    if (Math.abs(v.currentTime - media) > MAX_DRIFT_S * Math.max(1, rate)) v.currentTime = Math.max(0, media)
+  }, [media, src, master, position, rate])
 
   useEffect(() => {
     const v = video.current
@@ -250,7 +256,12 @@ export function RecordingPlayer({ camera, name, codec, recordings, position, pla
           }
         }}
         onLoadedData={() => setConverting(false)}
-        onTimeUpdate={(e) => master && !e.currentTarget.seeking && onTime?.(wall(e.currentTarget.currentTime))}
+        onTimeUpdate={(e) => {
+          if (!master || e.currentTarget.seeking) return
+          const at = wall(e.currentTarget.currentTime)
+          reported.current = at
+          onTime?.(at)
+        }}
         onEnded={() => master && onTime?.(files ? (seg.end_ms) : (run?.end ?? seg.end_ms))}
         onError={(e) => {
           if (mode === 'hls.js') return

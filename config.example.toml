@@ -168,6 +168,12 @@ discovery_prefix = "homeassistant"
 # Built-in recognition (no other program): a YOLOX ONNX model you download,
 # e.g. yolox_nano.onnx (Apache-2.0) from the YOLOX releases on GitHub.
 # provider = { type = "onnx", model = "/var/lib/rustnvr/yolox_nano.onnx" }
+# device = "auto" (default): on the Intel graphics chip once OpenVINO is
+# downloaded in Paramètres → Intelligence artificielle, else the processor;
+# device = "cpu": the processor only (docs/AI.md, « Carte graphique »).
+# provider = { type = "onnx", model = "/var/lib/rustnvr/yolox_m.onnx", device = "cpu" }
+# On a Google Coral (USB or PCIe): an SSD model compiled for the Edge TPU.
+# provider = { type = "edgetpu", model = "/var/lib/rustnvr/models/ssdlite_mobiledet_coco_qat_postprocess_edgetpu.tflite", device = "usb" }
 min_score = 0.5               # objects below this confidence are ignored
 # A higher one at night (local time; across midnight when from is later).
 # when = "night_vision": the night of each camera is the one it films (night

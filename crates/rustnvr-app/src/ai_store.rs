@@ -47,6 +47,7 @@ mod tests {
         let settings = AiConfig {
             provider: Some(AiProviderConfig::Onnx {
                 model: model.clone(),
+                device: rustnvr_core::config::OnnxDevice::Cpu,
             }),
             min_score: 0.45,
             labels: vec!["person".into(), "car".into()],

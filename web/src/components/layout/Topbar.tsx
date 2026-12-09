@@ -184,7 +184,12 @@ export function Topbar() {
       <span title={status.detail} className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-[13px] font-medium ${PILL[status.tone]}`}>
         <span className={`size-2 rounded-full ${PILL_DOT[status.tone]}`} aria-hidden />
         {status.label}
-        {system && <span className="hidden sm:inline"> · {t(`${system.cameras_online} / ${system.cameras_enabled} caméras`, `${system.cameras_online} / ${system.cameras_enabled} cameras`)}</span>}
+        {status.counts && (
+          <span className="hidden sm:inline">
+            {status.counts.expected > 0 && t(` · ${status.counts.online} / ${status.counts.expected} caméras`, ` · ${status.counts.online} / ${status.counts.expected} cameras`)}
+            {status.counts.paused > 0 && t(` · ${status.counts.paused} en pause`, ` · ${status.counts.paused} paused`)}
+          </span>
+        )}
       </span>
 
       <div className="ml-auto flex items-center gap-2 sm:gap-6">

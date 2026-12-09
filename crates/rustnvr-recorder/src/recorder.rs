@@ -145,11 +145,21 @@ struct Active {
     /// Decode time of the next sample to be appended.
     next_decode_time: u64,
     last_duration: u32,
+    /// Added to the timestamps of the frames received: the small steps back
+    /// smoothed over in this segment (see [`MAX_BACKSTEP`]).
+    pts_offset: i64,
     sequence: u32,
     bytes: u64,
     frames: u64,
     fragments: u32,
 }
+
+/// Largest step back of the timestamps smoothed over instead of closing the
+/// segment. Some recorders (a Dahua NVR relaying another maker's camera)
+/// set their clock back a little every few seconds; closing the segment
+/// would then lose everything up to the next key frame, up to 2 s on most
+/// cameras, so a step back up to that is never worse to smooth over.
+const MAX_BACKSTEP: Duration = Duration::from_secs(2);
 
 enum State {
     WaitingForKey,
@@ -240,6 +250,8 @@ impl RecorderCore {
         let audio_on = self.record_audio.load(Ordering::Relaxed);
         let frame = match &mut self.state {
             State::Recording(active) => {
+                let mut frame = frame;
+                Self::smooth_backstep(active, &mut frame, &self.camera);
                 match Self::check_continuity(active, &frame, &self.settings) {
                     None => {
                         let result =
@@ -258,7 +270,9 @@ impl RecorderCore {
                         return;
                     }
                     Some(reason) => {
-                        tracing::info!(camera = %self.camera, ?reason, "discontinuity, closing segment");
+                        let rate = i64::from(active.params.clock_rate.max(1));
+                        let step_ms = (frame.pts - active.held.pts) * 1000 / rate;
+                        tracing::info!(camera = %self.camera, ?reason, step_ms, "discontinuity, closing segment");
                         self.metrics.discontinuities.fetch_add(1, Ordering::Relaxed);
                         self.close();
                         frame
@@ -290,6 +304,31 @@ impl RecorderCore {
         if self.is_recording() {
             self.close();
         }
+    }
+
+    /// A frame of the same run whose timestamp is at most [`MAX_BACKSTEP`]
+    /// behind (or equal to) the previous one: placed one frame after it, and
+    /// the next frames of the segment shifted as much.
+    fn smooth_backstep(active: &mut Active, frame: &mut VideoFrame, camera: &CameraId) {
+        frame.pts += active.pts_offset;
+        if frame.session != active.session || frame.seq != active.held.seq + 1 {
+            return;
+        }
+        let rate = active.params.clock_rate;
+        let back = active.held.pts - frame.pts;
+        if back < 0 || back > ticks(MAX_BACKSTEP, rate) {
+            return;
+        }
+        // One frame later: the last duration, else 1/30 s.
+        let step = if active.last_duration > 0 {
+            i64::from(active.last_duration)
+        } else {
+            i64::from(rate / 30).max(1)
+        };
+        let shift = back + step;
+        active.pts_offset += shift;
+        frame.pts += shift;
+        tracing::debug!(%camera, back_ms = back * 1000 / i64::from(rate.max(1)), "timestamp stepped back: smoothed over");
     }
 
     fn check_continuity(
@@ -451,6 +490,7 @@ impl RecorderCore {
             fragment_start: 0,
             next_decode_time: 0,
             last_duration: 0,
+            pts_offset: 0,
             sequence: 0,
             bytes: init.len() as u64,
             frames: 0,

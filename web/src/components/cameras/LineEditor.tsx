@@ -7,7 +7,6 @@ import { t } from '../../lib/i18n'
 
 const MAX_LINES = 4
 const W = 1000
-const H = 562.5
 
 const DIRECTIONS: { value: CrossingLine['direction']; label: string }[] = [
   { value: 'both', label: t('Les deux sens', 'Both ways') },
@@ -19,7 +18,7 @@ const DIRECTIONS: { value: CrossingLine['direction']; label: string }[] = [
 const LINE_OBJECTS = ['person', 'car', 'bicycle', 'motorcycle', 'truck', 'dog', 'cat']
 
 /** Arrow showing the « forward » side: from the left of a → b to its right. */
-function Arrow({ l }: { l: CrossingLine }) {
+function Arrow({ l, H }: { l: CrossingLine; H: number }) {
   const [ax, ay, bx, by] = [l.a[0] * W, l.a[1] * H, l.b[0] * W, l.b[1] * H]
   const [mx, my] = [(ax + bx) / 2, (ay + by) / 2]
   const len = Math.hypot(bx - ax, by - ay) || 1
@@ -46,7 +45,8 @@ function Arrow({ l }: { l: CrossingLine }) {
  * `objects`: labels the object recognition (optional AI) offers; empty when it
  * is off — the object choice of a line is then not offered.
  */
-export function LineEditor({ background, lines, onChange, objects = [], disabled = false }: { background: ReactNode; lines: CrossingLine[]; onChange: (lines: CrossingLine[]) => void; objects?: string[]; disabled?: boolean }) {
+export function LineEditor({ background, lines, onChange, objects = [], disabled = false, aspect = 16 / 9 }: { background: ReactNode; lines: CrossingLine[]; onChange: (lines: CrossingLine[]) => void; objects?: string[]; disabled?: boolean; /** Width / height of the camera picture. */ aspect?: number }) {
+  const H = W / aspect
   const offered = LINE_OBJECTS.filter((l) => objects.includes(l))
   const svgRef = useRef<SVGSVGElement>(null)
   const [first, setFirst] = useState<[number, number] | null>(null)
@@ -62,7 +62,7 @@ export function LineEditor({ background, lines, onChange, objects = [], disabled
 
   return (
     <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_280px]">
-      <div className="relative aspect-video overflow-hidden rounded-md border border-line bg-bg-2">
+      <div className="relative overflow-hidden rounded-md border border-line bg-bg-2" style={{ aspectRatio: aspect }}>
         <div className="absolute inset-0">{background}</div>
         <svg
           ref={svgRef}
@@ -86,7 +86,7 @@ export function LineEditor({ background, lines, onChange, objects = [], disabled
           {lines.map((l, i) => (
             <g key={i}>
               <line x1={l.a[0] * W} y1={l.a[1] * H} x2={l.b[0] * W} y2={l.b[1] * H} stroke="#22c55e" strokeWidth={4} strokeLinecap="round" />
-              <Arrow l={l} />
+              <Arrow l={l} H={H} />
               <text x={l.a[0] * W + 6} y={l.a[1] * H - 8} fill="#f9fafb" fontSize={16} stroke="#000" strokeWidth={0.6}>
                 {l.name}
               </text>
