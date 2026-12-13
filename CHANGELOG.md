@@ -5,6 +5,27 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## Prochaine version (non publiée)
+
+### Sécurité
+- **Mise à jour : plus de passage vers root depuis le compte rustnvr.**
+  `install.sh` (aussi lancé en root pour les mises à jour demandées depuis
+  l'interface) faisait confiance à des fichiers de `/etc/rustnvr`, un dossier
+  que le compte `rustnvr` peut modifier. Quelqu'un capable d'exécuter du code
+  sous ce compte (une faille de RustNVR ou de FFmpeg) pouvait devenir root :
+  - `rustnvr.env` était exécuté comme du shell : il est maintenant lu comme
+    systemd le lit (`NOM=valeur`), sans rien exécuter ;
+  - le serveur des mises à jour venait de `/etc/rustnvr/update.conf` : il est
+    maintenant gardé dans `/var/lib/rustnvr-update/update.conf`, un dossier de
+    root (l'ancien fichier n'est repris que s'il appartient encore à root) ;
+  - `chown` et `install -d` suivaient un lien symbolique mis à la place d'un
+    dossier ou de `config.toml` : un dossier remplacé par un lien est refusé,
+    `chown -h` ne suit plus les liens, et les fichiers de départ sont écrits
+    dans un dossier de root puis renommés.
+- **`p521` 0.14.1** (RUSTSEC-2026-0662, stockage SFTP) : la 0.14.0 pouvait
+  laisser fuir une clé privée P-521. Et `ecdsa` 0.17.1, `serde` 1.0.230 à la
+  place de versions retirées.
+
 ## 2026.12.01 (2026-12-09)
 
 ### Nouveautés
