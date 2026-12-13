@@ -42,13 +42,13 @@ export function RestreamSettings() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  if (demo) return <p className="px-5 py-4 text-sm text-muted">{t('Non modifiable en mode démo.', 'Cannot be changed in demo mode.')}</p>
-  if (!writable) return <p className="px-5 py-4 text-sm text-muted">{t("Ce serveur ne permet pas de modifier ces réglages depuis l'interface.", "This server does not allow changing these settings from the interface.")}</p>
+  if (demo) return <p className="px-5 py-4 text-sm text-muted">{t('restreamSettings.cannotBeChangedInDemo')}</p>
+  if (!writable) return <p className="px-5 py-4 text-sm text-muted">{t('common.thisServerDoesNotAllow')}</p>
   if (loaded.error) return <ErrorState error={loaded.error} onRetry={loaded.reload} compact />
   const s = saved ?? loaded.data
   if (!s) return <LoadingState compact />
   const current = s.restream
-  if (!current) return <p className="px-5 py-4 text-sm text-muted">{t('Ce serveur ne sait pas republier les flux en RTSP.', 'This server cannot republish the streams over RTSP.')}</p>
+  if (!current) return <p className="px-5 py-4 text-sm text-muted">{t('restreamSettings.thisServerCannotRepublishThe')}</p>
 
   const r: Draft = draft ?? { ...current, password: '' }
   // A server from before passwords: fields absent.
@@ -63,17 +63,17 @@ export function RestreamSettings() {
   const changed = draft !== null && JSON.stringify(draft) !== JSON.stringify({ ...current, password: '' })
   const invalid =
     port === null
-      ? t("Adresse d'écoute : de la forme 127.0.0.1:8554 ou 0.0.0.0:8554.", 'Listening address: like 127.0.0.1:8554 or 0.0.0.0:8554.')
+      ? t('restreamSettings.listeningAddressLike1270')
       : !Number.isInteger(r.max_clients) || r.max_clients < 1 || r.max_clients > 256
-        ? t('Clients simultanés : entre 1 et 256.', 'Simultaneous clients: between 1 and 256.')
+        ? t('restreamSettings.simultaneousClientsBetween1And')
         : !Number.isInteger(r.max_clients_per_address ?? 8) || (r.max_clients_per_address ?? 8) < 1 || (r.max_clients_per_address ?? 8) > r.max_clients
-          ? t('Clients par adresse : entre 1 et le nombre de clients simultanés.', 'Clients per address: between 1 and the number of simultaneous clients.')
+          ? t('restreamSettings.clientsPerAddressBetween1')
           : /[:"]/.test(user)
-            ? t('Identifiant : sans « : » ni guillemet.', 'User name: without « : » or quotation mark.')
+            ? t('restreamSettings.userNameWithoutOrQuotation')
             : user !== '' && !withPassword
-              ? t('Un mot de passe est requis avec cet identifiant.', 'A password is required with this user name.')
+              ? t('restreamSettings.aPasswordIsRequiredWith')
               : r.enabled && !local && !withPassword && !r.allow_unauthenticated_remote
-                ? t('Pour écouter sur le réseau : un identifiant et un mot de passe, ou cochez la case d’accès sans mot de passe.', 'To listen on the network: a user name and a password, or tick the box about access without a password.')
+                ? t('restreamSettings.toListenOnTheNetwork')
                 : null
 
   const save = async () => {
@@ -119,11 +119,10 @@ export function RestreamSettings() {
   return (
     <div className="space-y-3 px-5 py-4">
       <div>
-        <h3 className="text-sm font-semibold">{t('Republication RTSP', 'RTSP republication')}</h3>
+        <h3 className="text-sm font-semibold">{t('restreamSettings.rTSPRepublication')}</h3>
         <p className="mt-1 text-xs text-muted">
           {t(
-            'Home Assistant, Frigate, VLC… lisent les caméras depuis RustNVR au lieu de s’y connecter eux-mêmes : la caméra ne voit qu’une connexion. Les images sont renvoyées telles quelles (H.264 / H.265, son AAC ou Opus), sans conversion : presque aucun processeur, et rien du tout quand personne ne regarde.',
-            'Home Assistant, Frigate, VLC… read the cameras from RustNVR instead of connecting to them: the camera sees a single connection. Pictures are sent as they are (H.264 / H.265, AAC or Opus sound), without conversion: almost no processor, and nothing at all while nobody watches.',
+            'restreamSettings.homeAssistantFrigateVLCRead',
           )}{' '}
           <ConfigKey name="[restream]" />
         </p>
@@ -131,50 +130,50 @@ export function RestreamSettings() {
       <label className="flex items-start gap-2 text-sm">
         <input type="checkbox" className="mt-0.5 size-4 accent-accent" checked={r.enabled} onChange={(e) => edit({ enabled: e.target.checked })} />
         <span>
-          {t('Republier les flux des caméras en RTSP', 'Republish the camera streams over RTSP')}
-          <span className="block text-xs text-muted">{t('RTP dans la connexion RTSP (TCP) uniquement.', 'RTP inside the RTSP connection (TCP) only.')}</span>
+          {t('restreamSettings.republishTheCameraStreamsOver')}
+          <span className="block text-xs text-muted">{t('restreamSettings.rTPInsideTheRTSPConnection')}</span>
         </span>
       </label>
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="text-xs font-medium text-muted">
-          {t("Adresse d'écoute", 'Listening address')}
+          {t('restreamSettings.listeningAddress')}
           <input className={input} value={r.listen} spellCheck={false} onChange={(e) => edit({ listen: e.target.value })} />
           <span className="mt-1 block font-normal">
-            {t('127.0.0.1:8554 : cette machine seulement ; 0.0.0.0:8554 : tout le réseau.', '127.0.0.1:8554: this machine only; 0.0.0.0:8554: the whole network.')} <ConfigKey name="restream.listen" />
+            {t('restreamSettings.t1270018554')} <ConfigKey name="restream.listen" />
           </span>
         </label>
         <label className="text-xs font-medium text-muted">
-          {t('Clients simultanés (max.)', 'Simultaneous clients (max.)')}
+          {t('restreamSettings.simultaneousClientsMax')}
           <input className={input} inputMode="numeric" value={Number.isNaN(r.max_clients) ? '' : String(r.max_clients)} onChange={(e) => edit({ max_clients: e.target.value === '' ? NaN : Number(e.target.value) })} />
           <span className="mt-1 block font-normal">
-            {t('Chaque client reçoit le débit de la caméra. 1–256.', 'Each client receives the bit rate of the camera. 1–256.')} <ConfigKey name="restream.max_clients" />
+            {t('restreamSettings.eachClientReceivesTheBit')} <ConfigKey name="restream.max_clients" />
           </span>
         </label>
         <label className="text-xs font-medium text-muted">
-          {t('Identifiant (facultatif)', 'User name (optional)')}
+          {t('restreamSettings.userNameOptional')}
           <input className={input} value={r.username ?? ''} spellCheck={false} autoComplete="off" onChange={(e) => edit({ username: e.target.value })} />
           <span className="mt-1 block font-normal">
-            {t('Demandé aux logiciels qui lisent les caméras ; une caméra peut avoir le sien (dans sa fiche).', 'Asked to programs reading the cameras; a camera may have its own (in its settings).')} <ConfigKey name="restream.username" />
+            {t('restreamSettings.askedToProgramsReadingThe')} <ConfigKey name="restream.username" />
           </span>
         </label>
         <label className="text-xs font-medium text-muted">
-          {t('Mot de passe', 'Password')}
+          {t('common.password')}
           <input
             className={input}
             type="password"
             value={r.password}
             disabled={user === ''}
             autoComplete="new-password"
-            placeholder={current.has_password && user === (current.username ?? '') ? t('•••••••• (inchangé)', '•••••••• (unchanged)') : ''}
+            placeholder={current.has_password && user === (current.username ?? '') ? t('restreamSettings.unchanged') : ''}
             onChange={(e) => edit({ password: e.target.value })}
           />
-          <span className="mt-1 block font-normal">{t('Jamais réaffiché ni renvoyé par le serveur. Cinq erreurs : l’adresse est refusée 15 minutes.', 'Never shown again nor returned by the server. Five errors: the address is refused for 15 minutes.')}</span>
+          <span className="mt-1 block font-normal">{t('restreamSettings.neverShownAgainNorReturned')}</span>
         </label>
         <label className="text-xs font-medium text-muted">
-          {t('Clients par adresse (max.)', 'Clients per address (max.)')}
+          {t('restreamSettings.clientsPerAddressMax')}
           <input className={input} inputMode="numeric" value={Number.isNaN(r.max_clients_per_address) ? '' : String(r.max_clients_per_address ?? 8)} onChange={(e) => edit({ max_clients_per_address: e.target.value === '' ? NaN : Number(e.target.value) })} />
           <span className="mt-1 block font-normal">
-            {t('Une machine ne peut pas prendre toutes les places.', 'One machine cannot take every place.')} <ConfigKey name="restream.max_clients_per_address" />
+            {t('restreamSettings.oneMachineCannotTakeEvery')} <ConfigKey name="restream.max_clients_per_address" />
           </span>
         </label>
       </div>
@@ -182,22 +181,22 @@ export function RestreamSettings() {
         <label className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-sm">
           <input type="checkbox" className="mt-0.5 size-4 accent-accent" checked={r.allow_unauthenticated_remote} onChange={(e) => edit({ allow_unauthenticated_remote: e.target.checked })} />
           <span>
-            {t('Sans mot de passe général : j’accepte que toute machine du réseau qui joint cette adresse voie les caméras (sauf celles qui ont leur propre mot de passe)', 'Without a general password: I accept that any machine on the network reaching this address watches the cameras (except those with their own password)')}
+            {t('restreamSettings.withoutAGeneralPasswordI')}
             <span className="block text-xs text-muted">
-              {t('À réserver à un réseau local de confiance ; ne pas exposer ce port sur Internet.', 'Keep it to a trusted local network; do not expose this port to the Internet.')} <ConfigKey name="restream.allow_unauthenticated_remote" />
+              {t('restreamSettings.keepItToATrusted')} <ConfigKey name="restream.allow_unauthenticated_remote" />
             </span>
           </span>
         </label>
       )}
-      {s.restream_error && current.enabled && <p className="rounded-md border border-err/40 bg-err/10 px-3 py-2 text-sm text-err">{t('La republication n’a pas démarré : ', 'The republication did not start: ')}{s.restream_error}</p>}
+      {s.restream_error && current.enabled && <p className="rounded-md border border-err/40 bg-err/10 px-3 py-2 text-sm text-err">{t('restreamSettings.theRepublicationDidNotStart')}{s.restream_error}</p>}
       {served && (
         <p className="text-xs text-muted">
-          {t('Active. Adresses : ', 'Running. Addresses: ')}
-          <code>{base}/&lt;{t('identifiant de la caméra', 'camera id')}&gt;</code>
-          {t(' (flux principal) et ', ' (main stream) and ')}
-          <code>{base}/&lt;{t('identifiant', 'id')}&gt;/sub</code>
-          {t(' (sous-flux) ; elles figurent sur la page de chaque caméra.', ' (sub stream); they are shown on the page of each camera.')}
-          {isLocal(current.listen) && t(' Utilisables depuis cette machine seulement.', ' Usable from this machine only.')}
+          {t('restreamSettings.runningAddresses')}
+          <code>{base}/&lt;{t('restreamSettings.cameraId')}&gt;</code>
+          {t('restreamSettings.mainStreamAnd')}
+          <code>{base}/&lt;{t('restreamSettings.id')}&gt;/sub</code>
+          {t('restreamSettings.subStreamTheyAreShown')}
+          {isLocal(current.listen) && t('restreamSettings.usableFromThisMachineOnly')}
         </p>
       )}
       {error && <p className="rounded-md border border-err/40 bg-err/10 px-3 py-2 text-sm text-err">{error}</p>}
@@ -205,12 +204,12 @@ export function RestreamSettings() {
         <Button
           variant="primary"
           icon={<Save className="size-4" />}
-          disabledReason={viewerReason ? viewerReason : invalid ? invalid : !changed ? t('Aucun changement.', 'No change.') : busy ? t('Application…', 'Applying…') : null}
+          disabledReason={viewerReason ? viewerReason : invalid ? invalid : !changed ? t('common.noChange') : busy ? t('common.applying') : null}
           onClick={() => void save()}
         >
-          {t('Enregistrer', 'Save')}
+          {t('common.save')}
         </Button>
-        <span className="text-xs text-muted">{t('Appliqué tout de suite, sans redémarrage ; les clients RTSP connectés sont déconnectés.', 'Applied at once, without restart; connected RTSP clients are disconnected.')}</span>
+        <span className="text-xs text-muted">{t('restreamSettings.appliedAtOnceWithoutRestart')}</span>
       </div>
     </div>
   )

@@ -17,7 +17,7 @@ Argon2) et sessions par cookie `rustnvr_session` (`HttpOnly`,
 `SameSite=Strict`, 30 jours, `Secure` derrière un proxy qui envoie
 `X-Forwarded-Proto: https`). Toutes les routes `/api/` exigent une session ou
 des identifiants HTTP Basic d'un compte (scripts), sauf `/auth/status`,
-`/auth/login` et `/auth/setup`. Les fichiers de l'interface sont publics (ils
+`/auth/login`, `/auth/setup` et `/languages…` (fichiers de traduction). Les fichiers de l'interface sont publics (ils
 ne contiennent aucune donnée). Rôles : `admin` (tout) et `viewer` (lecture
 seule : `GET`, plus sa déconnexion, son mot de passe, sa double
 authentification, ses jetons et l'ouverture du
@@ -163,6 +163,27 @@ comptes ou non, et sans aucune information : c'est le contrôle de santé de
 l'image Docker (`rustnvr health -c config.toml` l'appelle sur le port de
 `web.listen`, en HTTPS si le serveur sert du TLS, certificat non vérifié
 puisque c'est la même machine ; code de sortie 0 ou 1).
+
+### `GET /api/v1/languages` · `GET /api/v1/languages/{code}`
+
+Fichiers de traduction de l'interface posés à côté de la configuration :
+`<dossier de config.toml>/lang/<code>.json`, un objet JSON « clé → texte »
+comme ceux de `web/src/locales/` (2 Mo au plus), prioritaire sur le fichier
+livré pour les clés qu'il a. **Publiques**, comme `/auth/status` : la page
+de connexion est traduite aussi, et ces fichiers ne contiennent rien de
+secret. Les fichiers livrés avec l'interface (`web/src/locales/`, installés
+dans `<static_dir>/lang/` avec leur liste `lang/index.json`) sont de simples
+fichiers statiques, hors de ces routes.
+
+- `GET /languages` → `{ "languages": [ { "code": "da", "name": "Dansk", "translated": 1840 } ] }`,
+  trié par code ; `code` : nom du fichier sans `.json` (`da`, `pt-br`,
+  `zh-hant`… : 2 ou 3 lettres minuscules, puis éventuellement `-` et 2 à 8
+  lettres ou chiffres ; `fr` et `en` compris, pour changer quelques mots) ;
+  `name` : le texte de la clé `language.name` (nom de la langue dans la
+  sienne), absent si le fichier n'en a pas ; `translated` : textes non vides. Un fichier illisible ou qui n'est pas un objet de textes est
+  ignoré (avertissement dans le journal). Sans dossier : liste vide.
+- `GET /languages/{code}` → l'objet du fichier ; 404 `not_found` si le code
+  est invalide ou le fichier absent, 400 s'il est illisible.
 
 ### `GET /api/v1/capabilities`
 
@@ -747,6 +768,15 @@ invalide, 404 sans enregistrement sur la période, 503 sans FFmpeg
 `<data_dir>/exports` et supprimés au bout de 15 minutes ; 404 ensuite ou pour
 tout autre nom.
 
+### `GET /api/v1/clips/{file}`
+
+Clip vidéo d'un événement terminé (voir `clips` de `GET /api/v1/mqtt`), nom
+`<32 chiffres hexadécimaux>.mp4`. **Sans compte** quand les comptes sont
+activés : le nom (128 bits tirés au hasard) sert de secret, donné seulement
+sur MQTT et aux webhooks JSON, comme les images publiées sur MQTT ; avec les
+identifiants de `config.toml` seuls (sans comptes), Basic reste demandé.
+`Range` pris en charge ; 404 pour tout autre nom ou un clip supprimé.
+
 ### `GET /api/v1/cameras/{id}/timelapses` · `GET|POST /api/v1/cameras/{id}/timelapses/{day}`
 
 Time-lapses quotidiens d'une caméra (`timelapse` de ses réglages de
@@ -787,6 +817,51 @@ H.264 libx264, sans son). Rangé dans
 `<point de stockage>/.timelapse/<caméra>/<AAAA-MM-JJ>.mp4` (celui du premier
 segment du jour, dossier à point ignoré par la rétention et l'index), effacé
 au bout de 30 jours. Deux essais au plus par jour et par caméra.
+
+### `GET /api/v1/cameras/{id}/timelapse-rules/{rule}` · `GET|POST|DELETE …/{rule}/{name}`
+
+Après la 2026.12.01. Vidéos d'un time-lapse au choix d'une caméra (`rule` :
+`id` d'une entrée de `timelapses` de ses réglages de détection). `{name}` est
+la période de la vidéo : `AAAA-MM-JJ` (jour), `AAAA-Wss` (semaine ISO, du
+lundi au dimanche), `AAAA-MM` (mois), `AAAA-Qn` (trimestre, 1 à 4),
+`AAAA-Hn` (semestre, 1 ou 2) ou `AAAA` (année).
+
+- `GET …/{rule}` : la liste, comme `GET …/timelapses` (`day` porte le nom de
+  la période), avec celles en chemin (`percent` : la part des jours de la
+  période déjà traités, puis 90 pendant l'assemblage). `coverage` (0 à 100,
+  absent s'il n'est pas connu) : la part des heures de la règle qui avaient
+  un enregistrement sur la période (une caméra qui n'enregistre que sur
+  mouvement laisse des trous, sautés dans la vidéo) ; gardée dans
+  `<période>.cover` à côté de la vidéo.
+- `GET …/{rule}/{name}` (ou `{name}.mp4`) : la vidéo (`Range` pris en
+  charge) ; `latest` : la plus récente (adresse fixe pour Home Assistant,
+  avec un compte).
+- `POST …/{rule}/{name}` (admin) : la fait maintenant avec les jours de la
+  période jusqu'à la veille (une période en cours donne une vidéo partielle,
+  refaite à sa fin), en arrière-plan ; 202, 400 sans FFmpeg, pour une règle
+  inconnue ou une période qui n'a pas commencé.
+- `DELETE …/{rule}/{name}` (admin) : l'arrête si elle se fait, sinon la
+  supprime ; 204, 404 s'il n'y a rien.
+- `POST /api/v1/cameras/{id}/timelapse-once/{name}` (admin) : fait la vidéo
+  `name` une fois avec les réglages envoyés (un objet de `timelapses` ; son
+  `id`, son `name` et `keep_days` ne servent pas), sans rien enregistrer
+  dans les réglages. Elle est rangée, listée, servie et supprimée comme la
+  règle `demande` (identifiant réservé), gardée 30 jours ; ses images sont
+  reprises à chaque fois puis effacées. Une à la fois par caméra (400
+  sinon) ; 202.
+
+Chaque nuit (vérifié toutes les 30 min), pour les trois derniers jours,
+une fois les heures de la règle passées (plus 15 min) : FFmpeg prend les
+images du jour en une passe (`nice -n 19`, images clés seulement, une toutes
+les `every_s` secondes au plus sans doublon, masques noircis, hauteur de la
+règle) dans `<stockage>/.timelapse/<caméra>/rules/<règle>/pictures/<jour>/`
+(un fichier `done` marque le jour fait, même sans image). Le jour où sa
+période finit, la vidéo `<nom>.mp4` est assemblée à côté (H.264, `fps` images
+par seconde), annoncée sur MQTT (`<p>/<caméra>/timelapse`) et aux webhooks
+JSON `timelapse`, puis les images de la période sont effacées. Les vidéos
+sont effacées `keep_days` jours après la fin de leur période ; celles d'une
+règle supprimée au bout de 30 jours, ses images tout de suite. Un time-lapse
+à la fois avec les quotidiens ; deux essais au plus par nuit.
 
 ### `GET /api/v1/cameras/{id}/live` (WebSocket)
 
@@ -912,8 +987,11 @@ d'écriture renvoient la liste à jour.
 - `local` : seule la rétention est modifiable (`name` et `path` ignorés) ;
   elle remplace celle de `config.toml`. Ne peut pas être supprimé.
 - Points de stockage de `config.toml` (`managed: false`) : 409 `read_only`.
-- `DELETE` : 409 `conflict` si des caméras l'utilisent encore ; les fichiers
-  déjà enregistrés ne sont jamais supprimés.
+- `DELETE` : 409 `conflict` si des caméras **qui enregistrent** l'utilisent
+  encore (celles de `used_by`) ; une caméra qui n'enregistre pas et le
+  nomme encore perd simplement ce nom (son prochain enregistrement prend le
+  point par défaut), sauf une caméra de `config.toml` (409 `read_only`). Les
+  fichiers déjà enregistrés ne sont jamais supprimés.
 - Persistance : `storage.ui.toml` à côté de `config.toml` (écriture atomique).
 
 **Rétention** (`retention_days`, `max_size_gb`, `null` = illimité) :
@@ -1086,7 +1164,11 @@ vaut `•••` et `kind` est toujours donné. Écrits dans `webhooks.ui.toml` 
   segment de nouveau écrit, donc jusqu'à une durée de segment plus tard ;
   filtré par `cameras`, pas par `objects`), et `ai` (la reconnaissance
   d'objets a échoué **3 fois de suite**, puis remarche ; ni caméras ni objets
-  ne le filtrent). `camera` annonce aussi l'image figée ou masquée d'une
+  ne le filtrent), et `clip` (webhooks JSON seulement : le clip de
+  l'événement terminé est prêt, voir `GET /api/v1/mqtt`, champ `clips` ;
+  filtré par `cameras` et `objects`), et `timelapse` (webhooks JSON
+  seulement, après la 2026.12.01 : une vidéo d'un time-lapse au choix est
+  prête, voir `/cameras/{id}/timelapse-rules` ; filtré par `cameras`). `camera` annonce aussi l'image figée ou masquée d'une
   caméra dont le flux arrive encore (corps `"type": "picture"`). Par défaut
   `motion` et `objects`.
 - `messages` (facultatif, Discord, ntfy et Telegram ; le JSON ne change
@@ -1178,6 +1260,15 @@ vaut `•••` et `kind` est toujours donné. Écrits dans `webhooks.ui.toml` 
   premier échec). Discord : « IA en panne » puis « IA rétablie » ;
   variables `{etat}`, `{erreur}`, `{echecs}`, `{duree}`. Les essais des
   réglages (`/ai/test`, `/ai/probe`) ne comptent pas.
+  Du clip d'un événement (`clip`, JSON seulement) : le corps des événements
+  ci-dessous sans `image`, avec `"type": "clip"`, `"clip_url"` (adresse du
+  MP4, absolue si `clips.base_url` est réglée) et `"clip_bytes"`.
+  D'un time-lapse (`timelapse`, JSON seulement ; le quotidien aussi après
+  la 2026.12.01, avec `"rule": ""` et `"rule_name": "Quotidien"`) : `{ "type":
+  "timelapse", "camera", "camera_name", "rule", "rule_name", "video" (la
+  période), "path" (adresse dans l'API, avec compte), "url" (copie sans
+  compte dans `/api/v1/clips/`, seulement avec les clips des événements ;
+  sinon `null`), "bytes" }`.
 - Corps envoyé : `{ "type", "camera", "camera_name", "event": { "id", "kind",
   "start_ms", "end_ms", "score", "zones", "objects" }, "image":
   "data:image/jpeg;base64,…" | null, "rustnvr" }`.
@@ -1528,6 +1619,32 @@ Images gardées par `keep_pictures` et rejeu de la reconnaissance dessus.
   la plaque des véhicules (`plate`, `plate_owner`), lue sur l'image gardée.
   400 si aucun fournisseur n'est actif.
 
+### `POST /api/v1/ai/captures/delete` · `POST /api/v1/ai/captures/delete/preview`
+
+*(Après la 2026.12.01.)* Administrateur. Supprime d'un coup les images
+gardées analysées dans `[from_ms, to_ms)` qui répondent à tous les filtres
+donnés, avec leur `.json` (un dossier de jour vidé part aussi) ; les
+événements et les vidéos restent. `…/preview` compte sans rien supprimer
+(absent du journal d'activité).
+
+Corps (champs facultatifs, inconnus refusés) :
+
+```json
+{ "camera": "jardin", "from_ms": null, "to_ms": 1796900000000,
+  "kept": "none", "objects": null }
+```
+
+- `camera` : `null` pour toutes ; `from_ms` : `null` depuis la plus
+  ancienne ; `to_ms` : `null` pour maintenant (400 si `to_ms <= from_ms`).
+- `kept` : `none`, les images où rien n'a compté pour la caméra (le bruit) ;
+  `some`, celles où un objet a compté ; `null`, les deux (400 pour une autre
+  valeur).
+- `objects` : les images où l'un de ces objets (`person`, `car`…) a compté.
+
+Réponse : `{ "count": 812, "bytes": 52428800, "deleted": true }` (`count` et
+`bytes`, `.json` compris : images prises ; `deleted` : `false` pour
+`…/preview`).
+
 ### `GET /api/v1/cameras/{id}/motion` · `PUT /api/v1/cameras/{id}/motion`
 
 Réglages de détection de mouvement d'une caméra (valeurs par défaut :
@@ -1564,6 +1681,21 @@ valent aussi pour les caméras de `config.toml`.
   `/cameras/{id}/timelapses`). Absent : `false` (écrit seulement s'il vaut
   `true`). Indépendant de `enabled` ; le changer seul ne relance pas la
   détection.
+- `timelapses` (après la 2026.12.01) : time-lapses au choix, 4 au plus,
+  absent s'il n'y en a pas. Chacun : `id` (`[a-z0-9_-]`, 1 à 32, unique),
+  `name`, `style` (`interval` : une image toutes les `every_s` secondes
+  entre `from_min` et `to_min` ; `same_time` : une image par jour à
+  `at_min` ; `action` : les moments avec un événement de détection, à ±1 s,
+  entre `from_min` et `to_min`, une image toutes les `every_s` secondes au
+  plus ; `full_day` : de minuit à minuit, une image toutes les `every_s`
+  secondes, `from_min` et `to_min` ignorés), `from_min` / `to_min` /
+  `at_min` (minutes après minuit, 0 à 1439 ;
+  `from_min` = `to_min` : toute la journée ; `to_min` plus tôt : jusqu'au
+  lendemain, rattaché au jour où il commence), `every_s` (1 à 86400, 60 par
+  défaut), `period` (`day`, `week`, `month`, `quarter`, `half_year`,
+  `year` ; pas `day` pour `same_time`), `keep_days` (1 à 3650, 30 par défaut), `height` (360, 480,
+  720, 1080 ou 0 pour celle de la caméra ; 720 par défaut), `fps` (1 à 60,
+  30 par défaut). Voir `/cameras/{id}/timelapse-rules/{rule}`.
 - `camera_photo` : `true` prend l'image des événements (vignette, IA,
   notifications, images gardées, passages vérifiés par l'IA) sur la photo
   que donne la caméra par ONVIF (`GetSnapshotUri`, 1920 px de large au plus,
@@ -1594,6 +1726,13 @@ valent aussi pour les caméras de `config.toml`.
   démarre quand même tout de suite. Sans IA en marche, sans effet. Absent :
   `false` (écrit seulement s'il vaut `true`). Le changer ne relance pas la
   détection.
+- `drop_video_without_objects` (après la 2026.12.01) : avec
+  `objects_required`, sur une caméra qui enregistre sur mouvement, la vidéo
+  d'un mouvement où l'IA n'a rien reconnu est effacée aussi, 30 s après la
+  fin de son post-enregistrement (segments entiers, retirés de l'index) ;
+  un segment qui touche un autre événement (fini ou en cours) ou une période
+  protégée reste. En continu, sans effet. Absent : `false` (écrit seulement
+  s'il vaut `true`). Le changer ne relance pas la détection.
 - `zones` : 8 au plus, 3 à 32 points chacune, coordonnées en fractions de
   l'image (0..1). Le mouvement n'est compté que dans les zones.
   Chaque zone peut avoir `objects` (IA optionnelle) : ces objets ne comptent
@@ -1603,7 +1742,13 @@ valent aussi pour les caméras de `config.toml`.
   reconnu (un objet sans cadre, qu'on ne peut placer, non plus). L'objet
   gardé porte alors `zone` (nom de la zone) dans l'événement et dans MQTT.
 - `masks` : masques de confidentialité, 8 au plus,
-  `{ "name": "Voisin", "rect": [x1, y1, x2, y2] }` en fractions de l'image.
+  `{ "name": "Voisin", "rect": [x1, y1, x2, y2] }` en fractions de l'image,
+  ou un polygone : `"points": [[x, y], …]` (3 à 32 coins, `rect` étant alors
+  la boîte qui l'entoure). FFmpeg ne noircissant que des rectangles, un
+  polygone l'est par bandes horizontales de 1/90 de la hauteur, chacune aussi
+  large que le polygone dans la bande (jamais moins : rien de masqué ne
+  passe), et ce sont ces bandes que donne `privacy_masks` ; la détection et
+  l'IA utilisent le vrai polygone.
   Noircis dans les captures (`/snapshot`), les vignettes, l'image analysée par
   l'IA (donc dans MQTT et les webhooks) et les exports (un export d'une caméra
   masquée est toujours converti en H.264 : les masques y sont incrustés) ;
@@ -1739,6 +1884,33 @@ contiennent d'autre), sauf ceux d'une période protégée :
 `{ "recordings_deleted": 1, "recordings_protected": 0 }`. 409 pour un
 événement en cours, 404 s'il n'existe pas.
 
+### `POST /api/v1/events/delete` · `POST /api/v1/events/delete/preview`
+
+*(Après la 2026.12.01.)* Administrateur. Supprime d'un coup les événements
+terminés qui ont **commencé** dans `[from_ms, to_ms)` et répondent à tous les
+filtres donnés, avec leurs vignettes, en une transaction (les trajets sont
+renommés comme pour `DELETE /events/{id}`) ; les enregistrements restent.
+`…/preview` compte sans rien supprimer (absent du journal d'activité).
+
+Corps (champs facultatifs, inconnus refusés) :
+
+```json
+{ "camera": "garage", "from_ms": null, "to_ms": 1796900000000,
+  "kind": "motion", "objects": ["person"], "zones": ["Allée"],
+  "keep_recognized": false }
+```
+
+- `camera` : `null` pour toutes ; `from_ms` : `null` depuis le plus ancien ;
+  `to_ms` : `null` pour maintenant (400 si `to_ms <= from_ms`).
+- `kind` : `motion`, `manual` ou `null` (les deux) ; `objects` : au moins un
+  de ces objets reconnus ; `zones` : au moins une de ces zones (zone du
+  mouvement ou d'un objet), comme `GET /events`. Une liste vide ne prend rien.
+- `keep_recognized` : laisse les événements où un objet a été reconnu.
+
+Réponse : `{ "matched": 312, "ongoing": 1, "deleted": 312 }` (`matched` :
+événements terminés pris par les filtres ; `ongoing` : en cours, jamais
+supprimés ; `deleted` : 0 pour `…/preview`).
+
 ### `GET /api/v1/events/{id}/thumbnail`
 
 JPEG (640 px de large au plus) pris 1 s après le début de l'événement,
@@ -1761,11 +1933,23 @@ compte, `username` à `null`, pour un compte lecteur) :
 { "enabled": true, "host": "192.168.1.10", "port": 8883, "tls": true, "ca_file": null, "username": "rustnvr",
   "has_password": true, "client_id": "rustnvr", "topic_prefix": "rustnvr",
   "discovery": true, "discovery_prefix": "homeassistant",
+  "clips": { "enabled": true, "before_s": 3, "after_s": 3, "max_s": 30, "height": 720,
+             "max_mb": 25, "retention_days": 7, "base_url": "http://192.168.1.20:8080" },
   "managed": true, "connected": true, "error": null }
 ```
 
+`clips` : clip vidéo de chaque événement terminé (`[mqtt.clips]`, désactivé
+par défaut), fait une fois l'enregistrement de sa fin écrit : de `before_s`
+(0 à 30) avant le début à `after_s` (0 à 60) après la fin, `max_s` (5 à
+300) au plus, H.264 de `height` lignes (0 : celle de la caméra, ou 360, 480,
+720, 1080), masques de confidentialité compris, abandonné au-delà de
+`max_mb` (1 à 500) ; gardé `retention_days` jours (1 à 90) dans
+`<data_dir>/event-clips`. Son adresse va sur MQTT (`<p>/<caméra>/clip`) et
+aux webhooks JSON `clip` ; `base_url` (facultatif, `http(s)://hôte:port`)
+la rend absolue. Les clips sont servis par `GET /api/v1/clips/{file}`.
+
 Corps de `PUT` : les mêmes champs modifiables, plus `password` (absent ou
-`null` : conservé ; `""` : supprimé). Les réglages sont écrits dans
+`null` : conservé ; `""` : supprimé) ; `clips` absent : conservés. Les réglages sont écrits dans
 `mqtt.ui.toml` (permissions 0600), qui remplace alors `[mqtt]` de
 `config.toml`, et le client se reconnecte. Topics et entités Home Assistant :
 voir [docs/MQTT.md](docs/MQTT.md).

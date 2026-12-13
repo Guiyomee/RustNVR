@@ -19,7 +19,9 @@ use base64::Engine as _;
 use bytes::Bytes;
 use rustnvr_api::{ControlError, WebhookTestResult};
 use rustnvr_core::config::{MANAGED_WEBHOOKS_FILE, WebhookConfig, WebhookEvent, WebhookKind};
-use rustnvr_core::{CameraId, DetectionEvent, NvrEvent, PictureProblem, StreamRole, StreamState};
+use rustnvr_core::{
+    CameraId, DetectionEvent, EventClipState, NvrEvent, PictureProblem, StreamRole, StreamState,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -663,6 +665,21 @@ fn wanted(hook: &WebhookConfig, kind: WebhookEvent, event: &DetectionEvent) -> b
             .any(|o| hook.objects.contains(&o.label))
 }
 
+/// JSON sent when a time-lapse video is ready.
+fn timelapse_body(t: &rustnvr_core::TimelapseReady, camera_name: &str) -> Value {
+    json!({
+        "type": "timelapse",
+        "camera": t.camera.as_str(),
+        "camera_name": camera_name,
+        "rule": t.rule,
+        "rule_name": t.rule_name,
+        "video": t.video,
+        "path": t.path,
+        "url": t.url,
+        "bytes": t.bytes,
+    })
+}
+
 fn kind_name(kind: WebhookEvent) -> &'static str {
     match kind {
         WebhookEvent::Motion => "motion",
@@ -673,6 +690,8 @@ fn kind_name(kind: WebhookEvent) -> &'static str {
         WebhookEvent::Camera => "camera",
         WebhookEvent::Recording => "recording",
         WebhookEvent::Ai => "ai",
+        WebhookEvent::Clip => "clip",
+        WebhookEvent::Timelapse => "timelapse",
     }
 }
 
@@ -697,6 +716,17 @@ fn body(kind: &str, event: &DetectionEvent, camera_name: &str, image: Option<&[u
         )),
         "rustnvr": rustnvr_core::release_version(),
     })
+}
+
+/// JSON sent when the clip of `event` is ready: the event, then the clip.
+fn clip_body(event: &DetectionEvent, camera_name: &str, url: &str, bytes: u64) -> Value {
+    let mut v = body("clip", event, camera_name, None);
+    if let Some(o) = v.as_object_mut() {
+        o.remove("image");
+        o.insert("clip_url".into(), url.into());
+        o.insert("clip_bytes".into(), bytes.into());
+    }
+    v
 }
 
 /// French name of the usual object labels (the others stay in English).
@@ -1684,6 +1714,8 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
                     | NvrEvent::RecorderError { .. }
                     | NvrEvent::SegmentFinished(_)
                     | NvrEvent::PictureState { .. }
+                    | NvrEvent::EventClip { state: EventClipState::Ready { .. }, .. }
+                    | NvrEvent::Timelapse(_)
                     | NvrEvent::StreamState { role: StreamRole::Main, .. })) => Some(e),
                 Ok(_) => continue,
                 Err(RecvError::Lagged(n)) => {
@@ -1817,6 +1849,34 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
         let Some(event) = event else { continue };
         let event = match event {
             NvrEvent::Detection(e) => e,
+            NvrEvent::EventClip {
+                event,
+                state: EventClipState::Ready { url, bytes },
+            } => {
+                if muted(&shared, &event.camera).await {
+                    continue;
+                }
+                let name = camera_name(&shared, &event.camera).await;
+                for hook in hooks
+                    .iter()
+                    .filter(|h| !gets_messages(h) && wanted(h, WebhookEvent::Clip, &event))
+                {
+                    queues.push(hook, Body::Json(clip_body(&event, &name, &url, bytes)));
+                }
+                continue;
+            }
+            NvrEvent::Timelapse(t) => {
+                if muted(&shared, &t.camera).await {
+                    continue;
+                }
+                let name = camera_name(&shared, &t.camera).await;
+                for hook in hooks.iter().filter(|h| {
+                    !gets_messages(h) && wants_about(h, WebhookEvent::Timelapse, t.camera.as_str())
+                }) {
+                    queues.push(hook, Body::Json(timelapse_body(&t, &name)));
+                }
+                continue;
+            }
             NvrEvent::Crossing {
                 camera,
                 line,
@@ -2393,6 +2453,7 @@ struct StoredFile<'a> {
 /// Writes `hooks` to `path`, atomically, readable by its owner only.
 fn save(path: &Path, hooks: &[WebhookConfig]) -> io::Result<()> {
     let body = toml::to_string(&StoredFile { webhooks: hooks }).map_err(io::Error::other)?;
+    let body = rustnvr_core::sealed::seal_current(body).map_err(io::Error::other)?;
     let tmp = path.with_file_name(format!("{MANAGED_WEBHOOKS_FILE}.tmp"));
     let mut opts = OpenOptions::new();
     opts.write(true).create(true).truncate(true);
@@ -2722,6 +2783,57 @@ mod tests {
         assert_eq!(b["camera_name"], "Jardin");
         assert_eq!(b["event"]["objects"][0]["label"], "person");
         assert_eq!(b["image"], "data:image/jpeg;base64,/9g=");
+        // The clip call: only if ticked, with the objects filter.
+        assert!(!wanted(&all, WebhookEvent::Clip, &event("jardin", &[])));
+        let clips = WebhookConfig {
+            events: vec![WebhookEvent::Clip],
+            objects: vec!["person".into()],
+            ..hook()
+        };
+        assert!(wanted(
+            &clips,
+            WebhookEvent::Clip,
+            &event("jardin", &["person"])
+        ));
+        assert!(!wanted(
+            &clips,
+            WebhookEvent::Clip,
+            &event("jardin", &["car"])
+        ));
+        let c = clip_body(
+            &event("jardin", &["person"]),
+            "Jardin",
+            "http://nvr:8080/api/v1/clips/ab.mp4",
+            99,
+        );
+        assert_eq!(c["type"], "clip");
+        assert_eq!(c["clip_url"], "http://nvr:8080/api/v1/clips/ab.mp4");
+        assert_eq!(c["clip_bytes"], 99);
+        assert!(c.get("image").is_none());
+        // The time-lapse call: only if ticked, for its cameras.
+        assert!(!wants_about(&all, WebhookEvent::Timelapse, "jardin"));
+        let timelapses = WebhookConfig {
+            events: vec![WebhookEvent::Timelapse],
+            cameras: vec!["jardin".into()],
+            ..hook()
+        };
+        assert!(wants_about(&timelapses, WebhookEvent::Timelapse, "jardin"));
+        assert!(!wants_about(&timelapses, WebhookEvent::Timelapse, "garage"));
+        let t = timelapse_body(
+            &rustnvr_core::TimelapseReady {
+                camera: CameraId::new("jardin").expect("id"),
+                rule: "nuit".into(),
+                rule_name: "Nuit".into(),
+                video: "2026-12".into(),
+                path: "/api/v1/cameras/jardin/timelapse-rules/nuit/2026-12".into(),
+                url: Some("http://nvr:8080/api/v1/clips/cd.mp4".into()),
+                bytes: 5,
+            },
+            "Jardin",
+        );
+        assert_eq!(t["type"], "timelapse");
+        assert_eq!(t["video"], "2026-12");
+        assert_eq!(t["url"], "http://nvr:8080/api/v1/clips/cd.mp4");
     }
 
     #[test]

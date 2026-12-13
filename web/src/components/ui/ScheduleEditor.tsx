@@ -1,20 +1,20 @@
 import { Plus, Trash2 } from 'lucide-react'
 import type { TimeRange } from '../../types/api'
 import { Button, IconButton } from './Button'
-import { t } from '../../lib/i18n'
+import { locale, t } from '../../lib/i18n'
 
 /** Most ranges in one schedule (as the server). */
 const MAX_RANGES = 16
 
-const DAYS: { day: number; short: [string, string]; name: [string, string] }[] = [
-  { day: 1, short: ['L', 'M'], name: ['lundi', 'Monday'] },
-  { day: 2, short: ['M', 'T'], name: ['mardi', 'Tuesday'] },
-  { day: 3, short: ['M', 'W'], name: ['mercredi', 'Wednesday'] },
-  { day: 4, short: ['J', 'T'], name: ['jeudi', 'Thursday'] },
-  { day: 5, short: ['V', 'F'], name: ['vendredi', 'Friday'] },
-  { day: 6, short: ['S', 'S'], name: ['samedi', 'Saturday'] },
-  { day: 7, short: ['D', 'S'], name: ['dimanche', 'Sunday'] },
-]
+// Monday (1) to Sunday (7), named by the browser in the language in use.
+const DAYS = [1, 2, 3, 4, 5, 6, 7].map((day) => {
+  const date = new Date(2024, 0, day) // 1 January 2024 was a Monday.
+  return {
+    day,
+    short: new Intl.DateTimeFormat(locale(), { weekday: 'narrow' }).format(date),
+    name: new Intl.DateTimeFormat(locale(), { weekday: 'long' }).format(date),
+  }
+})
 
 /**
  * Weekly time ranges (local time of the server). Without any range, the
@@ -33,12 +33,12 @@ export function ScheduleEditor({ value, onChange, disabled, what }: { value: Tim
   return (
     <div className="space-y-2 text-sm">
       {value.length === 0 ? (
-        <p className="text-xs text-muted">{t(`Aucune plage : ${what} tout le temps.`, `No range: ${what} all the time.`)}</p>
+        <p className="text-xs text-muted">{t('scheduleEditor.noRangeWhatAllThe', { what })}</p>
       ) : (
         <ul className="space-y-2">
           {value.map((r, i) => (
             <li key={i} className="flex flex-wrap items-center gap-2 rounded-md border border-line p-2">
-              <div className="flex gap-1" role="group" aria-label={t('Jours', 'Days')}>
+              <div className="flex gap-1" role="group" aria-label={t('scheduleEditor.days')}>
                 {DAYS.map((d) => {
                   const on = r.days.length === 0 || r.days.includes(d.day)
                   return (
@@ -47,25 +47,25 @@ export function ScheduleEditor({ value, onChange, disabled, what }: { value: Tim
                       type="button"
                       disabled={disabled}
                       aria-pressed={on}
-                      title={t(d.name[0], d.name[1])}
+                      title={d.name}
                       onClick={() => toggleDay(i, d.day)}
                       className={`size-7 rounded-full border text-xs font-medium disabled:opacity-60 ${on ? 'border-accent bg-accent/15 text-fg' : 'border-line text-muted hover:text-fg'}`}
                     >
-                      {t(d.short[0], d.short[1])}
+                      {d.short}
                     </button>
                   )
                 })}
               </div>
               <label className="flex items-center gap-1">
-                <span className="text-xs text-muted">{t('de', 'from')}</span>
-                <input type="time" className={input} value={r.from} disabled={disabled} onChange={(e) => set(i, { from: e.target.value })} aria-label={t('Début', 'Start')} />
+                <span className="text-xs text-muted">{t('scheduleEditor.from')}</span>
+                <input type="time" className={input} value={r.from} disabled={disabled} onChange={(e) => set(i, { from: e.target.value })} aria-label={t('common.start')} />
               </label>
               <label className="flex items-center gap-1">
-                <span className="text-xs text-muted">{t('à', 'to')}</span>
-                <input type="time" className={input} value={r.to} disabled={disabled} onChange={(e) => set(i, { to: e.target.value })} aria-label={t('Fin', 'End')} />
+                <span className="text-xs text-muted">{t('common.to')}</span>
+                <input type="time" className={input} value={r.to} disabled={disabled} onChange={(e) => set(i, { to: e.target.value })} aria-label={t('common.end')} />
               </label>
-              <span className="text-xs text-muted">{r.from === r.to ? t('toute la journée', 'all day') : r.to < r.from ? t('jusqu’au lendemain', 'until the next day') : ''}</span>
-              <IconButton className="ml-auto" label={t('Supprimer la plage', 'Remove the range')} icon={<Trash2 className="size-3.5" />} disabledReason={disabled ? t('Lecture seule', 'Read only') : null} onClick={() => onChange(value.filter((_, j) => j !== i))} />
+              <span className="text-xs text-muted">{r.from === r.to ? t('scheduleEditor.allDay') : r.to < r.from ? t('scheduleEditor.untilTheNextDay') : ''}</span>
+              <IconButton className="ml-auto" label={t('scheduleEditor.removeTheRange')} icon={<Trash2 className="size-3.5" />} disabledReason={disabled ? t('common.readOnly') : null} onClick={() => onChange(value.filter((_, j) => j !== i))} />
             </li>
           ))}
         </ul>
@@ -73,10 +73,10 @@ export function ScheduleEditor({ value, onChange, disabled, what }: { value: Tim
       <Button
         size="sm"
         icon={<Plus className="size-3.5" />}
-        disabledReason={disabled ? t('Lecture seule', 'Read only') : value.length >= MAX_RANGES ? t(`${MAX_RANGES} plages au plus`, `${MAX_RANGES} ranges at most`) : null}
+        disabledReason={disabled ? t('common.readOnly') : value.length >= MAX_RANGES ? t('scheduleEditor.mAXRANGESRangesAtMost', { MAX_RANGES }) : null}
         onClick={() => onChange([...value, { days: [], from: '22:00', to: '06:00' }])}
       >
-        {t('Ajouter une plage', 'Add a range')}
+        {t('scheduleEditor.addARange')}
       </Button>
     </div>
   )

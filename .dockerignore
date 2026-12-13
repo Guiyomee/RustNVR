@@ -13,3 +13,4 @@ docker-data
 .vscode
 dist-release
 .release-leaks
+.mcp.json

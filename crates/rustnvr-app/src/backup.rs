@@ -165,6 +165,39 @@ pub fn path_of(config_file: &Path, name: &str) -> PathBuf {
     }
 }
 
+/// The text of `path`, its encrypted passwords in clear (a backup carries
+/// them in clear inside its own encryption, so that it restores anywhere).
+fn read_clear(path: &Path) -> io::Result<String> {
+    let text = std::fs::read_to_string(path)?;
+    rustnvr_core::sealed::open_text(&text, rustnvr_core::sealed::current())
+        .map_err(io::Error::other)
+}
+
+/// Encrypts the passwords left in clear in the files written by the
+/// interface (not in `config.toml`, written by hand), with the key of the
+/// program; the names of the files changed. Nothing without a key.
+pub fn seal_files(config_file: &Path) -> Vec<String> {
+    let Some(key) = rustnvr_core::sealed::current() else {
+        return Vec::new();
+    };
+    let mut changed = Vec::new();
+    for name in FILES.iter().filter(|n| **n != CONFIG_FILE) {
+        let path = path_of(config_file, name);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        match rustnvr_core::sealed::seal_text(&text, key) {
+            Ok((sealed, n)) if n > 0 => match write_private(&path, &sealed) {
+                Ok(()) => changed.push((*name).to_owned()),
+                Err(e) => tracing::warn!(file = name, error = %e, "passwords not encrypted"),
+            },
+            Ok(_) => {}
+            Err(e) => tracing::warn!(file = name, error = %e, "passwords not encrypted"),
+        }
+    }
+    changed
+}
+
 /// Gathers the files of the configuration `config_file` and the detection
 /// settings `motion`. Blocking.
 pub fn collect(
@@ -174,7 +207,7 @@ pub fn collect(
 ) -> io::Result<Backup> {
     let mut files = BTreeMap::new();
     for name in FILES {
-        match std::fs::read_to_string(path_of(config_file, name)) {
+        match read_clear(&path_of(config_file, name)) {
             Ok(text) => {
                 files.insert(name.to_owned(), text);
             }
@@ -236,7 +269,7 @@ pub fn preview(config_file: &Path, backup: &Backup, models_dir: &Path) -> Previe
     let backup = &adapt(backup, models_dir);
     let mut states = Vec::new();
     for name in FILES {
-        let current = std::fs::read_to_string(path_of(config_file, name)).ok();
+        let current = read_clear(&path_of(config_file, name)).ok();
         let state = match (backup.files.get(name), current) {
             (Some(b), Some(c)) if *b == c => FileState::Same,
             (Some(_), Some(_)) => FileState::Changed,
@@ -359,7 +392,7 @@ fn check(config_file: &Path, backup: &Backup, chosen: &[String]) -> Result<Confi
                 .filter(|_| chosen.iter().any(|c| c == name))
             {
                 Some(t) => Some(t.clone()),
-                None => std::fs::read_to_string(path_of(config_file, name)).ok(),
+                None => read_clear(&path_of(config_file, name)).ok(),
             };
             if let Some(text) = text {
                 // Not read by `Config::load`: checked here.

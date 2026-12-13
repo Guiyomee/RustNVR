@@ -11,6 +11,7 @@ import { useCapability, useIsDemo, useLive } from '../data/DataContext'
 import { deleteEvent, getMotion } from '../api/endpoints'
 import { useAuth, useReadOnly } from '../auth/AuthGate'
 import { ConfirmDialog } from '../components/ui/Modal'
+import { DeleteEventsDialog, type DeletePeriod } from '../components/events/DeleteEventsDialog'
 import { formatTime } from '../lib/format'
 import { useAsync } from '../hooks/useAsync'
 import { useEvents } from '../hooks/useEvents'
@@ -23,8 +24,8 @@ const PERIODS = [
   { value: 1, label: '1 h' },
   { value: 6, label: '6 h' },
   { value: 24, label: '24 h' },
-  { value: 168, label: t('7 j', '7 d') },
-  { value: 720, label: t('30 j', '30 d') },
+  { value: 168, label: t('events.t7D') },
+  { value: 720, label: t('events.t30D') },
 ] as const
 type PeriodHours = (typeof PERIODS)[number]['value']
 const PAGE = 60
@@ -65,6 +66,14 @@ export function EventsPage() {
   const admin = !readOnly && !demo && (!user || user.role === 'admin')
   const [toDelete, setToDelete] = useState<NvrEvent | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
+  // Deleting many events at once, in a dialog opened with the page's filters.
+  const [bulkOpen, setBulkOpen] = useState(false)
+  const [bulkDone, setBulkDone] = useState<number | null>(null)
+  const bulkInitial = useMemo(() => {
+    const period: DeletePeriod = ({ 1: 'h1', 6: 'h6', 24: 'h24', 168: 'd7', 720: 'd30' } as const)[hours]
+    const objects = kinds.includes('motion') ? [] : kinds.filter((k): k is 'person' | 'vehicle' | 'animal' => k === 'person' || k === 'vehicle' || k === 'animal')
+    return { camera, period, objects, zone }
+  }, [camera, hours, kinds, zone])
   const removeEvent = async (e: NvrEvent) => {
     setToDelete(null)
     setDeleteError(null)
@@ -81,8 +90,8 @@ export function EventsPage() {
       <button
         type="button"
         disabled={e.end_ms === null}
-        aria-label={t(`Supprimer l’événement de ${formatTime(e.start_ms)}`, `Delete the event of ${formatTime(e.start_ms)}`)}
-        title={e.end_ms === null ? t('Événement en cours : attendez sa fin.', 'Event still going on: wait for its end.') : t('Supprimer cet événement (la vidéo reste, voir Vidéos)', 'Delete this event (the video stays, see Videos)')}
+        aria-label={t('events.deleteTheEventOfStart', { start_ms: formatTime(e.start_ms) })}
+        title={e.end_ms === null ? t('events.eventStillGoingOnWait') : t('events.deleteThisEventTheVideo')}
         onClick={() => setToDelete(e)}
         className={`z-10 flex size-8 items-center justify-center rounded-md bg-black/60 text-white opacity-0 transition-opacity group-hover:opacity-100 hover:bg-err focus-visible:opacity-100 disabled:cursor-not-allowed disabled:hover:bg-black/60 ${className}`}
       >
@@ -95,10 +104,10 @@ export function EventsPage() {
   if (events.error instanceof UnavailableError) {
     return (
       <>
-        <PageHeader title={t('Événements', 'Events')} />
+        <PageHeader title={t('common.events')} />
         <Card>
-          <Unavailable title={t('Aucun événement disponible', 'No event available')} route="GET /api/v1/events">
-            {t("Ce serveur n'enregistre pas d'événements : sa base de données n'a pas pu être ouverte au démarrage (voir le journal de RustNVR). Les enregistrements continus restent consultables dans « Lecture ».", "This server does not record events: its database could not be opened at startup (see the RustNVR log). Continuous recordings can still be watched in « Playback ».")}
+          <Unavailable title={t('events.noEventAvailable')} route="GET /api/v1/events">
+            {t('events.thisServerDoesNotRecord')}
           </Unavailable>
         </Card>
       </>
@@ -112,21 +121,21 @@ export function EventsPage() {
   return (
     <>
       <PageHeader
-        title={t('Événements', 'Events')}
-        description={t("Mouvements détectés. L'IA est optionnelle et désactivée par défaut.", "Detected motion. AI is optional and off by default.")}
+        title={t('common.events')}
+        description={t('events.detectedMotionAIIsOptional')}
         actions={
           <div className="flex items-center gap-2">
           {!demo && (
             <Button size="sm" variant={showStats ? 'primary' : 'secondary'} icon={<BarChart3 className="size-3.5" />} onClick={() => setShowStats(!showStats)} aria-pressed={showStats}>
-              {t('Activité', 'Activity')}
+              {t('events.activity')}
             </Button>
           )}
           <div className="flex rounded-md border border-line bg-bg-2 p-0.5">
             <Button size="sm" variant={listView ? 'ghost' : 'primary'} icon={<LayoutGrid className="size-3.5" />} onClick={() => setListView(false)} aria-pressed={!listView}>
-              {t('Grille', 'Grid')}
+              {t('events.grid')}
             </Button>
             <Button size="sm" variant={listView ? 'primary' : 'ghost'} icon={<List className="size-3.5" />} onClick={() => setListView(true)} aria-pressed={listView}>
-              {t('Liste', 'List')}
+              {t('events.list')}
             </Button>
           </div>
           </div>
@@ -135,9 +144,9 @@ export function EventsPage() {
       {showStats && !demo && <ActivityStats names={(id) => names.get(id) ?? id} />}
       <Card className="mb-4 flex flex-wrap items-center gap-4 p-3">
         <label className="flex items-center gap-2 text-sm">
-          <span className="text-muted">{t('Caméra', 'Camera')}</span>
+          <span className="text-muted">{t('common.camera')}</span>
           <select className="h-8 rounded-md border border-line bg-bg-2 px-2 text-sm" value={camera} onChange={(e) => (setCamera(e.target.value), setZone(''), setLimit(PAGE))}>
-            <option value="">{t('Toutes', 'All')}</option>
+            <option value="">{t('common.all')}</option>
             {cameras.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
@@ -147,9 +156,9 @@ export function EventsPage() {
         </label>
         {zoneNames.length > 0 && (
           <label className="flex items-center gap-2 text-sm">
-            <span className="text-muted">{t('Zone', 'Zone')}</span>
+            <span className="text-muted">{t('events.zone')}</span>
             <select className="h-8 rounded-md border border-line bg-bg-2 px-2 text-sm" value={zone} onChange={(e) => (setZone(e.target.value), setLimit(PAGE))}>
-              <option value="">{t('Toutes', 'All')}</option>
+              <option value="">{t('common.all')}</option>
               {zoneNames.map((z) => (
                 <option key={z} value={z}>
                   {z}
@@ -160,28 +169,28 @@ export function EventsPage() {
         )}
         {ai && (
           <label className="flex items-center gap-2 text-sm">
-            <span className="text-muted">{t('Plaque', 'Plate')}</span>
+            <span className="text-muted">{t('events.plate')}</span>
             <input
               className="h-8 w-32 rounded-md border border-line bg-bg-2 px-2 text-sm uppercase"
               value={plateInput}
               placeholder="AB-123"
               maxLength={16}
-              aria-label={t('Rechercher une plaque', 'Search a plate')}
+              aria-label={t('events.searchAPlate')}
               onChange={(e) => setPlateInput(e.target.value)}
             />
           </label>
         )}
         <div className="flex items-center gap-2 text-sm">
-          <span className="text-muted">{t('Période', 'Period')}</span>
-          <Segmented label={t('Période', 'Period')} options={[...PERIODS]} value={hours} onChange={(h) => (setHours(h), setLimit(PAGE))} />
+          <span className="text-muted">{t('common.period')}</span>
+          <Segmented label={t('common.period')} options={[...PERIODS]} value={hours} onChange={(h) => (setHours(h), setLimit(PAGE))} />
         </div>
         <fieldset className="flex flex-wrap items-center gap-3 text-sm">
-          <legend className="sr-only">{t("Type d'événement", "Event type")}</legend>
-          <span className="text-muted">{t('Type', 'Type')}</span>
+          <legend className="sr-only">{t('events.eventType')}</legend>
+          <span className="text-muted">{t('common.type')}</span>
           {KINDS.map(({ kind, needsAi }) => {
             const disabled = needsAi && !ai
             return (
-              <label key={kind} className={`flex items-center gap-1.5 ${disabled ? 'opacity-45' : ''}`} title={disabled ? t("Nécessite un fournisseur d'IA (désactivé).", "Needs an AI provider (off).") : undefined}>
+              <label key={kind} className={`flex items-center gap-1.5 ${disabled ? 'opacity-45' : ''}`} title={disabled ? t('events.needsAnAIProviderOff') : undefined}>
                 <input
                   type="checkbox"
                   className="size-4 accent-accent"
@@ -194,7 +203,12 @@ export function EventsPage() {
             )
           })}
         </fieldset>
-        <span className="ml-auto text-xs text-muted tabular">{events.data ? t(`${list.length} événement(s)`, `${list.length} event(s)`) : ''}</span>
+        <span className="ml-auto text-xs text-muted tabular">{events.data ? t('events.listEventS', { list: list.length }) : ''}</span>
+        {admin && (
+          <Button size="sm" variant="danger" icon={<Trash2 className="size-3.5" />} onClick={() => (setBulkDone(null), setBulkOpen(true))}>
+            {t('events.deleteEvents')}
+          </Button>
+        )}
       </Card>
 
       {events.error ? (
@@ -205,7 +219,7 @@ export function EventsPage() {
         <LoadingState />
       ) : list.length === 0 ? (
         <Card>
-          <EmptyState title={t('Aucun événement pour ces filtres', 'No event for these filters')} />
+          <EmptyState title={t('events.noEventForTheseFilters')} />
         </Card>
       ) : listView ? (
         <Card>
@@ -237,18 +251,33 @@ export function EventsPage() {
         </div>
       )}
       {deleteError && <p className="mt-3 rounded-md border border-err/40 bg-err/10 px-3 py-2 text-sm text-err">{deleteError}</p>}
+      {bulkDone !== null && <p className="mt-3 rounded-md border border-line bg-bg-2 px-3 py-2 text-sm">{t('events.bulkDoneEventSDeleted', { bulkDone })}</p>}
       <ConfirmDialog
         open={toDelete !== null}
         danger
-        title={t('Supprimer cet événement ?', 'Delete this event?')}
-        message={toDelete ? t(`L’événement de ${formatTime(toDelete.start_ms)} et son image sont effacés pour de bon. La vidéo reste (page Vidéos pour la supprimer).`, `The event of ${formatTime(toDelete.start_ms)} and its picture are erased for good. The video stays (Videos page to delete it).`) : ''}
-        confirmLabel={t('Supprimer', 'Delete')}
+        title={t('events.deleteThisEvent')}
+        message={toDelete ? t('events.theEventOfStartMs', { start_ms: formatTime(toDelete.start_ms) }) : ''}
+        confirmLabel={t('common.delete')}
         onConfirm={() => toDelete && void removeEvent(toDelete)}
         onCancel={() => setToDelete(null)}
       />
+      {admin && (
+        <DeleteEventsDialog
+          open={bulkOpen}
+          initial={bulkInitial}
+          cameras={cameras}
+          ai={Boolean(ai)}
+          onClose={() => setBulkOpen(false)}
+          onDeleted={(r) => {
+            setBulkOpen(false)
+            setBulkDone(r.deleted)
+            events.reload()
+          }}
+        />
+      )}
       {items.length > limit && (
         <div className="mt-4 flex justify-center">
-          <Button onClick={() => setLimit((l) => l + PAGE)}>{t('Afficher plus (', 'Show more (')}{items.length - limit}{t(' restants)', ' left)')}</Button>
+          <Button onClick={() => setLimit((l) => l + PAGE)}>{t('events.showMore')}{items.length - limit}{t('events.left')}</Button>
         </div>
       )}
     </>

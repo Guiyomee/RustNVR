@@ -8,11 +8,11 @@ import { t } from './i18n'
 
 /** Pages every account can open (no administrator page). */
 export const HOME_PAGES = [
-  { to: '/', label: t("Vue d'ensemble", 'Overview') },
-  { to: '/mur', label: t("Mur d'écrans", 'Video wall') },
-  { to: '/events', label: t('Événements', 'Events') },
-  { to: '/images', label: t('Images', 'Pictures') },
-  { to: '/playback', label: t('Lecture', 'Playback') },
+  { to: '/', label: t('common.overview') },
+  { to: '/mur', label: t('home.videoWall') },
+  { to: '/events', label: t('common.events') },
+  { to: '/images', label: t('common.pictures') },
+  { to: '/playback', label: t('common.playback') },
 ] as const
 
 const KEY = 'rustnvr.home'

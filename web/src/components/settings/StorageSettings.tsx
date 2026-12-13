@@ -54,32 +54,32 @@ function RetentionEditor({ dest, onSaved, disabledReason }: { dest: Destination;
     <div className="space-y-1">
       <div className="flex flex-wrap items-end gap-2">
         <label className="text-xs text-muted">
-          {t('Conserver (jours)', 'Keep (days)')}
-          <input className={`${inputCls.replace('w-full', 'w-32')} mt-1`} inputMode="numeric" placeholder={t('illimité', 'unlimited')} value={days} disabled={disabledReason !== null} onChange={(e) => setDays(e.target.value)} />
+          {t('storageSettings.keepDays')}
+          <input className={`${inputCls.replace('w-full', 'w-32')} mt-1`} inputMode="numeric" placeholder={t('storageSettings.unlimited')} value={days} disabled={disabledReason !== null} onChange={(e) => setDays(e.target.value)} />
         </label>
         <label className="text-xs text-muted">
-          {t('Taille max. (Go)', 'Max. size (GB)')}
-          <input className={`${inputCls.replace('w-full', 'w-32')} mt-1`} inputMode="numeric" placeholder={t('illimitée', 'unlimited')} value={gb} disabled={disabledReason !== null} onChange={(e) => setGb(e.target.value)} />
+          {t('storageSettings.maxSizeGB')}
+          <input className={`${inputCls.replace('w-full', 'w-32')} mt-1`} inputMode="numeric" placeholder={t('storageSettings.unlimited2')} value={gb} disabled={disabledReason !== null} onChange={(e) => setGb(e.target.value)} />
         </label>
-        <label className="text-xs text-muted" title={t("Si l'espace libre passe en dessous, les vidéos les plus anciennes sont supprimées (vérifié chaque minute).", "If free space drops below it, the oldest videos are deleted (checked every minute).")}>
-          {t('Espace libre min. (Go)', 'Min. free space (GB)')}
+        <label className="text-xs text-muted" title={t('storageSettings.ifFreeSpaceDropsBelow')}>
+          {t('storageSettings.minFreeSpaceGB')}
           <input className={`${inputCls.replace('w-full', 'w-32')} mt-1`} inputMode="numeric" placeholder="aucun" value={free} disabled={disabledReason !== null} onChange={(e) => setFree(e.target.value)} />
         </label>
         <Button
           size="sm"
           icon={<Save className="size-3.5" />}
           onClick={() => void save()}
-          disabledReason={disabledReason ?? (invalid ? t('Nombres entiers positifs, ou vide pour illimité.', 'Positive whole numbers, or empty for unlimited.') : !changed ? t('Aucun changement.', 'No change.') : busy ? t('Enregistrement…', 'Saving…') : null)}
+          disabledReason={disabledReason ?? (invalid ? t('storageSettings.positiveWholeNumbersOrEmpty') : !changed ? t('common.noChange') : busy ? t('common.saving') : null)}
         >
-          {t('Appliquer', 'Apply')}
+          {t('storageSettings.apply')}
         </Button>
       </div>
-      {invalid && <p className="text-xs text-err">{t('Entrez un nombre entier positif, ou laissez vide pour ne pas limiter.', 'Enter a positive whole number, or leave empty for no limit.')}</p>}
+      {invalid && <p className="text-xs text-err">{t('storageSettings.enterAPositiveWholeNumber')}</p>}
       {error && <p className="text-xs text-err">{error}</p>}
       <p className="text-xs text-muted">
         {d === null && g === null && m === null
-          ? t('Aucune limite : les vidéos ne sont jamais supprimées automatiquement.', 'No limit: videos are never deleted automatically.')
-          : t('Les segments les plus anciens sont supprimés automatiquement (vérification toutes les 10 minutes).', 'The oldest segments are deleted automatically (checked every 10 minutes).')}
+          ? t('storageSettings.noLimitVideosAreNever')
+          : t('storageSettings.theOldestSegmentsAreDeleted')}
       </p>
     </div>
   )
@@ -187,19 +187,19 @@ function DestinationForm({ open, dest, onClose, onSaved }: { open: boolean; dest
   const d = parseLimit(f.days)
   const g = parseLimit(f.gb)
   const problems = [
-    !f.name.trim() && t('Le nom est obligatoire.', 'The name is required.'),
-    !editing && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(f.id) && t("L'identifiant doit utiliser a-z, 0-9, - et _.", "The identifier must use a-z, 0-9, - and _."),
-    !editing && f.id === 'local' && t("L'identifiant « local » est réservé.", "The « local » identifier is reserved."),
-    (f.kind === 'nas' ? !f.path.startsWith('/') : f.path.trim() !== '' && !f.path.startsWith('/')) && t('Le chemin doit être absolu (commencer par /).', 'The path must be absolute (start with /).'),
-    f.kind === 's3' && (!f.bucket.trim() || !f.accessKey.trim()) && t('Bucket et identifiant de clé obligatoires.', 'Bucket and key identifier are required.'),
-    f.kind === 's3' && !(dest?.remote?.type === 's3' && dest.remote.has_secret) && !f.secret && t('La clé secrète est obligatoire.', 'The secret key is required.'),
-    f.kind === 's3' && f.endpoint.trim() !== '' && !/^https?:\/\//.test(f.endpoint.trim()) && t("L'adresse du service doit commencer par https://.", "The service address must start with https://."),
-    f.kind === 'sftp' && (!f.host.trim() || !f.username.trim()) && t('Serveur et utilisateur obligatoires.', 'Server and user are required.'),
-    f.kind === 'sftp' && !(Number.isInteger(Number(f.port)) && Number(f.port) > 0 && Number(f.port) < 65536) && t('Port invalide.', 'Invalid port.'),
-    f.kind === 'sftp' && f.auth === 'key' && !f.privateKey.startsWith('/') && t('Chemin absolu de la clé privée obligatoire.', 'Absolute path of the private key required.'),
-    f.kind === 'sftp' && f.auth === 'password' && !(dest?.remote?.type === 'sftp' && dest.remote.has_password) && !f.password && t('Le mot de passe est obligatoire.', 'The password is required.'),
-    f.kind === 'sftp' && f.hostKey.trim() !== '' && !f.hostKey.trim().startsWith('SHA256:') && t("L'empreinte doit commencer par SHA256:.", "The fingerprint must start with SHA256:."),
-    (d === 'invalid' || g === 'invalid') && t('Rétention : nombres entiers positifs, ou vide.', 'Retention: positive whole numbers, or empty.'),
+    !f.name.trim() && t('storageSettings.theNameIsRequired'),
+    !editing && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(f.id) && t('storageSettings.theIdentifierMustUseA'),
+    !editing && f.id === 'local' && t('storageSettings.theLocalIdentifierIsReserved'),
+    (f.kind === 'nas' ? !f.path.startsWith('/') : f.path.trim() !== '' && !f.path.startsWith('/')) && t('storageSettings.thePathMustBeAbsolute'),
+    f.kind === 's3' && (!f.bucket.trim() || !f.accessKey.trim()) && t('storageSettings.bucketAndKeyIdentifierAre'),
+    f.kind === 's3' && !(dest?.remote?.type === 's3' && dest.remote.has_secret) && !f.secret && t('storageSettings.theSecretKeyIsRequired'),
+    f.kind === 's3' && f.endpoint.trim() !== '' && !/^https?:\/\//.test(f.endpoint.trim()) && t('storageSettings.theServiceAddressMustStart'),
+    f.kind === 'sftp' && (!f.host.trim() || !f.username.trim()) && t('storageSettings.serverAndUserAreRequired'),
+    f.kind === 'sftp' && !(Number.isInteger(Number(f.port)) && Number(f.port) > 0 && Number(f.port) < 65536) && t('storageSettings.invalidPort'),
+    f.kind === 'sftp' && f.auth === 'key' && !f.privateKey.startsWith('/') && t('storageSettings.absolutePathOfThePrivate'),
+    f.kind === 'sftp' && f.auth === 'password' && !(dest?.remote?.type === 'sftp' && dest.remote.has_password) && !f.password && t('storageSettings.thePasswordIsRequired'),
+    f.kind === 'sftp' && f.hostKey.trim() !== '' && !f.hostKey.trim().startsWith('SHA256:') && t('storageSettings.theFingerprintMustStartWith'),
+    (d === 'invalid' || g === 'invalid') && t('storageSettings.retentionPositiveWholeNumbersOr'),
   ].filter(Boolean) as string[]
 
   const save = async () => {
@@ -231,20 +231,20 @@ function DestinationForm({ open, dest, onClose, onSaved }: { open: boolean; dest
     <Modal
       open={open}
       wide
-      title={editing ? t(`Modifier ${dest.name}`, `Edit ${dest.name}`) : t('Ajouter un point de stockage', 'Add a storage destination')}
+      title={editing ? t('storageSettings.editName', { name: dest.name }) : t('storageSettings.addAStorageDestination')}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>{t('Annuler', 'Cancel')}</Button>
-          <Button variant="primary" disabledReason={problems[0] ?? (busy ? t('Vérification…', 'Checking…') : null)} onClick={() => void save()}>
-            {busy ? t('Vérification…', 'Checking…') : t('Enregistrer', 'Save')}
+          <Button onClick={onClose}>{t('common.cancel')}</Button>
+          <Button variant="primary" disabledReason={problems[0] ?? (busy ? t('common.checking') : null)} onClick={() => void save()}>
+            {busy ? t('common.checking') : t('common.save')}
           </Button>
         </>
       }
     >
       <div className="grid gap-4 sm:grid-cols-2">
         <label className="text-xs font-medium text-muted">
-          {t('Nom', 'Name')}
+          {t('common.name')}
           <input
             className={`${inputCls} mt-1`}
             value={f.name}
@@ -253,7 +253,7 @@ function DestinationForm({ open, dest, onClose, onSaved }: { open: boolean; dest
           />
         </label>
         <label className="text-xs font-medium text-muted">
-          {t('Identifiant', 'Username')}
+          {t('common.username')}
           <input
             className={`${inputCls} mt-1`}
             value={f.id}
@@ -265,13 +265,13 @@ function DestinationForm({ open, dest, onClose, onSaved }: { open: boolean; dest
           />
         </label>
         <fieldset className="sm:col-span-2">
-          <legend className="mb-1 text-xs font-medium text-muted">{t('Type', 'Type')}</legend>
+          <legend className="mb-1 text-xs font-medium text-muted">{t('common.type')}</legend>
           <div className="flex flex-wrap gap-4 text-sm">
             {(
               [
-                ['nas', t('Dossier / partage NAS monté', 'Folder / mounted NAS share')],
-                ['s3', t('Stockage S3 (cloud)', 'S3 storage (cloud)')],
-                ['sftp', t('Serveur SFTP (SSH)', 'SFTP server (SSH)')],
+                ['nas', t('storageSettings.folderMountedNASShare')],
+                ['s3', t('storageSettings.s3StorageCloud')],
+                ['sftp', t('storageSettings.sFTPServerSSH')],
               ] as const
             ).map(([k, label]) => (
               <label key={k} className="flex items-center gap-2">
@@ -282,41 +282,41 @@ function DestinationForm({ open, dest, onClose, onSaved }: { open: boolean; dest
           </div>
           {f.kind !== 'nas' && (
             <p className="mt-1 text-xs text-muted">
-              {t("Les vidéos sont d'abord écrites dans un dossier d'attente local, puis envoyées segment par segment (toutes les minutes avec des segments de 60 s) et supprimées du dossier d'attente une fois envoyées. La relecture dans RustNVR n'est possible que pour les segments encore en attente.", "Videos are first written to a local outbox folder, then sent segment by segment (every minute with 60 s segments) and deleted from the outbox once sent. Playback in RustNVR is only possible for segments still waiting.")}
+              {t('storageSettings.videosAreFirstWrittenTo')}
             </p>
           )}
         </fieldset>
         {f.kind === 's3' && (
           <>
             <label className="text-xs font-medium text-muted sm:col-span-2">
-              {t('Adresse du service (vide pour Amazon S3)', 'Service address (empty for Amazon S3)')}
+              {t('storageSettings.serviceAddressEmptyForAmazon')}
               <input className={`${inputCls} mt-1 font-mono`} value={f.endpoint} placeholder="https://s3.eu-central-003.backblazeb2.com" spellCheck={false} onChange={(e) => setF((p) => ({ ...p, endpoint: e.target.value }))} />
             </label>
             <label className="text-xs font-medium text-muted">
-              {t('Bucket', 'Bucket')}
+              {t('storageSettings.bucket')}
               <input className={`${inputCls} mt-1 font-mono`} value={f.bucket} spellCheck={false} onChange={(e) => setF((p) => ({ ...p, bucket: e.target.value }))} />
             </label>
             <label className="text-xs font-medium text-muted">
-              {t('Région', 'Region')}
+              {t('storageSettings.region')}
               <input className={`${inputCls} mt-1 font-mono`} value={f.region} spellCheck={false} onChange={(e) => setF((p) => ({ ...p, region: e.target.value }))} />
             </label>
             <label className="text-xs font-medium text-muted">
-              {t('Identifiant de clé (access key)', 'Key identifier (access key)')}
+              {t('storageSettings.keyIdentifierAccessKey')}
               <input className={`${inputCls} mt-1 font-mono`} value={f.accessKey} autoComplete="off" spellCheck={false} onChange={(e) => setF((p) => ({ ...p, accessKey: e.target.value }))} />
             </label>
             <label className="text-xs font-medium text-muted">
-              {t('Clé secrète', 'Secret key')}
+              {t('storageSettings.secretKey')}
               <input
                 className={`${inputCls} mt-1`}
                 type="password"
                 autoComplete="new-password"
                 value={f.secret}
-                placeholder={dest?.remote?.type === 's3' && dest.remote.has_secret ? t('Inchangée (laisser vide)', 'Unchanged (leave empty)') : ''}
+                placeholder={dest?.remote?.type === 's3' && dest.remote.has_secret ? t('storageSettings.unchangedLeaveEmpty') : ''}
                 onChange={(e) => setF((p) => ({ ...p, secret: e.target.value }))}
               />
             </label>
             <label className="text-xs font-medium text-muted sm:col-span-2">
-              {t('Préfixe des fichiers', 'File prefix')}
+              {t('storageSettings.filePrefix')}
               <input className={`${inputCls} mt-1 font-mono`} value={f.prefix} spellCheck={false} onChange={(e) => setF((p) => ({ ...p, prefix: e.target.value }))} />
             </label>
           </>
@@ -324,64 +324,64 @@ function DestinationForm({ open, dest, onClose, onSaved }: { open: boolean; dest
         {f.kind === 'sftp' && (
           <>
             <label className="text-xs font-medium text-muted">
-              {t('Serveur', 'Server')}
+              {t('storageSettings.server')}
               <input className={`${inputCls} mt-1 font-mono`} value={f.host} placeholder="192.168.1.20" spellCheck={false} onChange={(e) => setF((p) => ({ ...p, host: e.target.value }))} />
             </label>
             <label className="text-xs font-medium text-muted">
-              {t('Port', 'Port')}
+              {t('storageSettings.port')}
               <input className={`${inputCls} mt-1`} inputMode="numeric" value={f.port} onChange={(e) => setF((p) => ({ ...p, port: e.target.value }))} />
             </label>
             <label className="text-xs font-medium text-muted">
-              {t('Utilisateur', 'User')}
+              {t('storageSettings.user')}
               <input className={`${inputCls} mt-1`} value={f.username} autoComplete="off" onChange={(e) => setF((p) => ({ ...p, username: e.target.value }))} />
             </label>
             <label className="text-xs font-medium text-muted">
-              {t('Dossier distant', 'Remote folder')}
+              {t('storageSettings.remoteFolder')}
               <input className={`${inputCls} mt-1 font-mono`} value={f.remoteDir} spellCheck={false} onChange={(e) => setF((p) => ({ ...p, remoteDir: e.target.value }))} />
             </label>
             <div className="flex gap-4 text-sm sm:col-span-2">
               <label className="flex items-center gap-2">
                 <input type="radio" name="sftp-auth" className="accent-accent" checked={f.auth === 'password'} onChange={() => setF((p) => ({ ...p, auth: 'password' }))} />
-                {t('Mot de passe', 'Password')}
+                {t('common.password')}
               </label>
               <label className="flex items-center gap-2">
                 <input type="radio" name="sftp-auth" className="accent-accent" checked={f.auth === 'key'} onChange={() => setF((p) => ({ ...p, auth: 'key' }))} />
-                {t('Clé privée', 'Private key')}
+                {t('storageSettings.privateKey')}
               </label>
             </div>
             {f.auth === 'password' ? (
               <label className="text-xs font-medium text-muted sm:col-span-2">
-                {t('Mot de passe', 'Password')}
+                {t('common.password')}
                 <input
                   className={`${inputCls} mt-1`}
                   type="password"
                   autoComplete="new-password"
                   value={f.password}
-                  placeholder={dest?.remote?.type === 'sftp' && dest.remote.has_password ? t('Inchangé (laisser vide)', 'Unchanged (leave empty)') : ''}
+                  placeholder={dest?.remote?.type === 'sftp' && dest.remote.has_password ? t('storageSettings.unchangedLeaveEmpty2') : ''}
                   onChange={(e) => setF((p) => ({ ...p, password: e.target.value }))}
                 />
               </label>
             ) : (
               <label className="text-xs font-medium text-muted sm:col-span-2">
-                {t('Fichier de clé privée (format OpenSSH, sans phrase de passe)', 'Private key file (OpenSSH format, without passphrase)')}
+                {t('storageSettings.privateKeyFileOpenSSHFormat')}
                 <input className={`${inputCls} mt-1 font-mono`} value={f.privateKey} placeholder="/home/user/.ssh/rustnvr_ed25519" spellCheck={false} onChange={(e) => setF((p) => ({ ...p, privateKey: e.target.value }))} />
               </label>
             )}
             <label className="text-xs font-medium text-muted sm:col-span-2">
-              {t('Empreinte de la clé du serveur (facultatif)', 'Server key fingerprint (optional)')}
+              {t('storageSettings.serverKeyFingerprintOptional')}
               <input className={`${inputCls} mt-1 font-mono`} value={f.hostKey} placeholder="SHA256:…" spellCheck={false} onChange={(e) => setF((p) => ({ ...p, hostKey: e.target.value }))} />
               <span className="mt-1 block font-normal">
-                {t('Sans empreinte, la clé vue à la première connexion est retenue puis exigée (comme ssh). Sur le serveur : ', 'Without a fingerprint, the key seen at the first connection is kept then required (like ssh). On the server: ')}<code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>
+                {t('storageSettings.withoutAFingerprintTheKey')}<code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>
               </span>
             </label>
           </>
         )}
         <label className="text-xs font-medium text-muted sm:col-span-2">
-          {f.kind === 'nas' ? t('Dossier (dans Linux)', 'Folder (in Linux)') : t("Dossier d'attente local (facultatif)", "Local outbox folder (optional)")}
+          {f.kind === 'nas' ? t('storageSettings.folderInLinux') : t('storageSettings.localOutboxFolderOptional')}
           <input
             className={`${inputCls} mt-1 font-mono`}
             value={f.path}
-            placeholder={f.kind === 'nas' ? '/mnt/nas/rustnvr' : t('automatique (dans le dossier de données)', 'automatic (in the data folder)')}
+            placeholder={f.kind === 'nas' ? '/mnt/nas/rustnvr' : t('storageSettings.automaticInTheDataFolder')}
             spellCheck={false}
             onChange={(e) => setF((p) => ({ ...p, path: e.target.value }))}
           />
@@ -390,27 +390,27 @@ function DestinationForm({ open, dest, onClose, onSaved }: { open: boolean; dest
           <label className="flex items-start gap-2 text-sm sm:col-span-2">
             <input type="checkbox" className="mt-0.5 size-4 accent-accent" checked={f.requireMount} onChange={(e) => setF((p) => ({ ...p, requireMount: e.target.checked }))} />
             <span>
-              {t('Partage réseau monté obligatoire (NAS)', 'Mounted network share required (NAS)')}
+              {t('storageSettings.mountedNetworkShareRequiredNAS')}
               <span className="block text-xs text-muted">
-                {t("Recommandé : RustNVR refuse d'écrire si le dossier se trouve sur le disque système, ce qui arrive quand le partage est démonté. Décochez pour un second disque local.", "Recommended: RustNVR refuses to write if the folder is on the system disk, which happens when the share is unmounted. Untick for a second local disk.")}
+                {t('storageSettings.recommendedRustNVRRefusesToWrite')}
               </span>
             </span>
           </label>
         )}
         <label className="text-xs font-medium text-muted">
-          {t('Conserver (jours)', 'Keep (days)')}
-          <input className={`${inputCls} mt-1`} inputMode="numeric" placeholder={t('illimité', 'unlimited')} value={f.days} onChange={(e) => setF((p) => ({ ...p, days: e.target.value }))} />
+          {t('storageSettings.keepDays')}
+          <input className={`${inputCls} mt-1`} inputMode="numeric" placeholder={t('storageSettings.unlimited')} value={f.days} onChange={(e) => setF((p) => ({ ...p, days: e.target.value }))} />
         </label>
         <label className="text-xs font-medium text-muted">
-          {t('Taille max. (Go)', 'Max. size (GB)')}
-          <input className={`${inputCls} mt-1`} inputMode="numeric" placeholder={t('illimitée', 'unlimited')} value={f.gb} onChange={(e) => setF((p) => ({ ...p, gb: e.target.value }))} />
+          {t('storageSettings.maxSizeGB')}
+          <input className={`${inputCls} mt-1`} inputMode="numeric" placeholder={t('storageSettings.unlimited2')} value={f.gb} onChange={(e) => setF((p) => ({ ...p, gb: e.target.value }))} />
         </label>
       </div>
       {error && <p className="mt-4 rounded-md border border-err/40 bg-err/10 px-3 py-2 text-sm text-err">{error}</p>}
       <details className="mt-4 text-xs text-muted">
-        <summary className="cursor-pointer hover:text-fg">{t('Comment monter un partage NAS dans Linux / WSL ?', 'How to mount a NAS share in Linux / WSL?')}</summary>
+        <summary className="cursor-pointer hover:text-fg">{t('storageSettings.howToMountANAS')}</summary>
         <div className="mt-2 space-y-2">
-          <p>{t('Partage SMB (Windows, Synology, TrueNAS…), dans le terminal Linux :', 'SMB share (Windows, Synology, TrueNAS…), in the Linux terminal:')}</p>
+          <p>{t('storageSettings.sMBShareWindowsSynologyTrueNAS')}</p>
           <pre className="overflow-x-auto rounded border border-line bg-bg-2 p-2 text-[11px] text-fg">
             {`sudo apt install cifs-utils
 sudo mkdir -p /mnt/nas
@@ -418,7 +418,7 @@ sudo mount -t cifs //192.168.1.10/videos /mnt/nas \\
   -o username=UTILISATEUR,uid=$(id -u),gid=$(id -g),soft
 mkdir -p /mnt/nas/rustnvr`}
           </pre>
-          <p>{t('Partage NFS : ', 'NFS share: ')}<code>sudo mount -t nfs -o soft 192.168.1.10:/volume1/videos /mnt/nas</code>{t('. Pour un montage permanent, ajoutez-le à /etc/fstab.', '. For a permanent mount, add it to /etc/fstab.')}</p>
+          <p>{t('storageSettings.nFSShare')}<code>sudo mount -t nfs -o soft 192.168.1.10:/volume1/videos /mnt/nas</code>{t('storageSettings.forAPermanentMountAdd')}</p>
         </div>
       </details>
     </Modal>
@@ -466,10 +466,10 @@ export function StorageSettings() {
       setSavingDefault(false)
     }
   }
-  const reason = demo ? t('Indisponible en mode démo.', 'Not available in demo mode.') : viewerReason ? viewerReason : !canManage ? t("Ce serveur ne permet pas de modifier le stockage depuis l'interface.", "This server does not allow changing storage from the interface.") : null
+  const reason = demo ? t('common.notAvailableInDemoMode') : viewerReason ? viewerReason : !canManage ? t('storageSettings.thisServerDoesNotAllow') : null
 
   if (demo) {
-    return <p className="px-5 py-4 text-sm text-muted">{t("La gestion du stockage n'est pas disponible en mode démo.", "Storage management is not available in demo mode.")}</p>
+    return <p className="px-5 py-4 text-sm text-muted">{t('storageSettings.storageManagementIsNotAvailable')}</p>
   }
   if (list.error && !dests) return <ErrorState error={list.error} onRetry={list.reload} compact />
   if (!dests) return <LoadingState compact />
@@ -477,16 +477,16 @@ export function StorageSettings() {
   return (
     <div className="space-y-3 px-5 py-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm text-muted">{t("Chaque caméra choisit ses lieux d'enregistrement dans sa fiche (Caméras → Modifier). Le point « par défaut » est proposé pour les nouvelles caméras et utilisé quand on active l'enregistrement sans en choisir.", "Each camera chooses where it records in its settings (Cameras → Edit). The « default » destination is offered for new cameras and used when recording is turned on without choosing one.")}</p>
+        <p className="text-sm text-muted">{t('storageSettings.eachCameraChoosesWhereIt')}</p>
         <Button variant="primary" size="sm" icon={<Plus className="size-4" />} disabledReason={reason} onClick={() => setForm({ open: true, dest: null })}>
-          {t('Ajouter un point de stockage', 'Add a storage destination')}
+          {t('storageSettings.addAStorageDestination')}
         </Button>
       </div>
-      {defaultError && <p className="text-sm text-err">{t('Point par défaut non modifié : ', 'Default destination not changed: ')}{defaultError}</p>}
+      {defaultError && <p className="text-sm text-err">{t('storageSettings.defaultDestinationNotChanged')}{defaultError}</p>}
       {dests.map((d) => {
         const pct = d.disk && d.disk.total_bytes > 0 ? (100 * d.disk.used_bytes) / d.disk.total_bytes : null
         const editable = d.managed && d.kind !== 'local'
-        const fromFile = t('Déclaré dans config.toml : modifiez ce fichier puis redémarrez RustNVR.', 'Declared in config.toml: edit this file then restart RustNVR.')
+        const fromFile = t('storageSettings.declaredInConfigTomlEdit')
         return (
           <div key={d.id} className="space-y-3 rounded-md border border-line p-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -497,11 +497,11 @@ export function StorageSettings() {
                     {d.name}
                     {d.id === effectiveDefault && (
                       <Badge tone="info">
-                        <Star className="size-3" aria-hidden />{t(' Par défaut', ' Default')}
+                        <Star className="size-3" aria-hidden />{t('storageSettings.default')}
                       </Badge>
                     )}
-                    {d.low_space && <Badge tone="warn">{t('Espace faible', 'Low space')}</Badge>}
-                    {d.available ? <Badge tone="ok">{t('Disponible', 'Available')}</Badge> : <Badge tone="err">{t('Indisponible', 'Unavailable')}</Badge>}
+                    {d.low_space && <Badge tone="warn">{t('storageSettings.lowSpace')}</Badge>}
+                    {d.available ? <Badge tone="ok">{t('storageSettings.available')}</Badge> : <Badge tone="err">{t('common.unavailable')}</Badge>}
                     {!d.managed && <Badge>config.toml</Badge>}
                   </div>
                   <p className="truncate font-mono text-xs text-muted">{d.path}</p>
@@ -513,24 +513,24 @@ export function StorageSettings() {
                       variant="ghost"
                       className="-ml-2.5"
                       icon={<Star className="size-3.5" />}
-                      disabledReason={demo ? t('Indisponible en mode démo.', 'Not available in demo mode.') : viewerReason ? viewerReason : !canSetDefault ? t("Ce serveur ne permet pas de modifier les réglages depuis l'interface.", "This server does not allow changing the settings from the interface.") : savingDefault ? t('Enregistrement…', 'Saving…') : null}
+                      disabledReason={demo ? t('common.notAvailableInDemoMode') : viewerReason ? viewerReason : !canSetDefault ? t('storageSettings.thisServerDoesNotAllow2') : savingDefault ? t('common.saving') : null}
                       onClick={() => void makeDefault(d.id)}
                     >
-                      {t('Utiliser par défaut', 'Use by default')}
+                      {t('storageSettings.useByDefault')}
                     </Button>
                   )}
                   <p className="text-xs text-muted">
-                    {t('Caméras : ', 'Cameras: ')}{d.used_by.length === 0 ? 'aucune' : d.used_by.map((id) => names.get(id) ?? id).join(', ')}
+                    {t('storageSettings.cameras')}{d.used_by.length === 0 ? 'aucune' : d.used_by.map((id) => names.get(id) ?? id).join(', ')}
                   </p>
                 </div>
               </div>
               {d.kind !== 'local' && (
                 <div className="flex gap-1">
-                  <IconButton label={t('Modifier', 'Edit')} icon={<Pencil className="size-4" />} disabledReason={reason ?? (editable ? null : fromFile)} onClick={() => setForm({ open: true, dest: d })} />
+                  <IconButton label={t('common.edit')} icon={<Pencil className="size-4" />} disabledReason={reason ?? (editable ? null : fromFile)} onClick={() => setForm({ open: true, dest: d })} />
                   <IconButton
-                    label={t('Supprimer', 'Delete')}
+                    label={t('common.delete')}
                     icon={<Trash className="size-4" />}
-                    disabledReason={reason ?? (!editable ? fromFile : d.used_by.length > 0 ? t('Utilisé par des caméras : retirez-le d’abord de leur fiche.', 'Used by cameras: first remove it from their settings.') : null)}
+                    disabledReason={reason ?? (!editable ? fromFile : d.used_by.length > 0 ? t('storageSettings.usedByCamerasFirstRemove') : null)}
                     onClick={() => setToDelete({ dest: d, error: null })}
                   />
                 </div>
@@ -538,9 +538,9 @@ export function StorageSettings() {
             </div>
             {d.disk && (
               <div className="max-w-md space-y-1">
-                <Meter value={pct} label={t(`Occupation de ${d.name}`, `Usage of ${d.name}`)} />
+                <Meter value={pct} label={t('storageSettings.usageOfName', { name: d.name })} />
                 <p className="text-xs text-muted tabular">
-                  {formatPercent(pct)}{t(' utilisés · ', ' used · ')}{formatBytes(d.disk.free_bytes)}{t(' libres sur ', ' free of ')}{formatBytes(d.disk.total_bytes)}
+                  {formatPercent(pct)}{t('storageSettings.used')}{formatBytes(d.disk.free_bytes)}{t('storageSettings.freeOf')}{formatBytes(d.disk.total_bytes)}
                 </p>
               </div>
             )}
@@ -551,14 +551,14 @@ export function StorageSettings() {
       <DestinationForm open={form.open} dest={form.dest} onClose={() => setForm({ open: false, dest: null })} onSaved={setOverride} />
       <ConfirmDialog
         open={toDelete !== null}
-        title={t('Supprimer ce point de stockage ?', 'Delete this storage destination?')}
+        title={t('storageSettings.deleteThisStorageDestination')}
         danger
-        confirmLabel={t('Supprimer', 'Delete')}
+        confirmLabel={t('common.delete')}
         message={
           toDelete && (
             <>
-              <strong className="text-fg">{toDelete.dest.name}</strong>{t(' ne sera plus utilisé. Les vidéos déjà enregistrées dans ', ' will no longer be used. The videos already recorded in ')}{toDelete.dest.path}{t(' ne sont pas supprimées.', ' are not deleted.')}
-              {toDelete.error && <span className="mt-2 block text-err">{t('Échec : ', 'Failed: ')}{toDelete.error}</span>}
+              <strong className="text-fg">{toDelete.dest.name}</strong>{t('storageSettings.willNoLongerBeUsed')}{toDelete.dest.path}{t('storageSettings.areNotDeleted')}
+              {toDelete.error && <span className="mt-2 block text-err">{t('common.failed')}{toDelete.error}</span>}
             </>
           )
         }
@@ -586,11 +586,11 @@ function UploadLine({ dest }: { dest: Destination }) {
   return (
     <div className="space-y-0.5 text-xs">
       <p className="text-muted">
-        {t('Envoi vers ', 'Upload to ')}{target} : {u.uploaded}{t(' segment(s) envoyé(s) (', ' segment(s) sent (')}{formatBytes(u.uploaded_bytes)}{t(') depuis le démarrage', ') since startup')}
-        {u.last_upload_ms ? t(`, dernier à ${new Date(u.last_upload_ms).toLocaleTimeString(locale())}`, `, last at ${new Date(u.last_upload_ms).toLocaleTimeString(locale())}`) : ''} · {u.pending}{t(' en attente', ' waiting')}
+        {t('storageSettings.uploadTo')}{target} : {u.uploaded}{t('storageSettings.segmentSSent')}{formatBytes(u.uploaded_bytes)}{t('storageSettings.sinceStartup')}
+        {u.last_upload_ms ? t('storageSettings.lastAtTime', { time: new Date(u.last_upload_ms).toLocaleTimeString(locale()) }) : ''} · {u.pending}{t('storageSettings.waiting')}
       </p>
       {u.error && <p className="text-err">{u.error}</p>}
-      {u.host_key && <p className="font-mono text-muted">{t('Clé du serveur : ', 'Server key: ')}{u.host_key}</p>}
+      {u.host_key && <p className="font-mono text-muted">{t('storageSettings.serverKey')}{u.host_key}</p>}
     </div>
   )
 }

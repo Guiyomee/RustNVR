@@ -69,11 +69,12 @@ pub(super) const PAUSED_FILE: &str = "detection-paused";
 /// Width of the pictures taken on command (Home Assistant button).
 const CAPTURE_WIDTH: u32 = 1920;
 
-/// A manual event asked for (Home Assistant button, MQTT command).
+/// A manual event asked for (Home Assistant button, MQTT command), or the
+/// end of those running on a camera (`seconds` 0, MQTT `OFF`).
 pub(super) struct Manual {
     pub(super) camera: CameraId,
     pub(super) seconds: u32,
-    /// Its identifier, or why it was not created.
+    /// Its identifier (or how many were ended), or why it was not created.
     pub(super) reply: tokio::sync::oneshot::Sender<Result<i64, String>>,
 }
 
@@ -184,6 +185,14 @@ pub(super) async fn run_events(
                                     Ok(_) => info!(%camera, id = e.id, "motion without any object recognized: no event"),
                                     Err(err) => warn!(%camera, id = e.id, error = %err, "cannot remove motion without objects"),
                                 }
+                                if camera_settings(&shared, &camera).await.drop_video_without_objects {
+                                    tokio::spawn(super::unrecognized::drop_video(
+                                        shared.clone(),
+                                        db.clone(),
+                                        camera.clone(),
+                                        (e.start_ms, end_ms),
+                                    ));
+                                }
                                 continue;
                             }
                             info!(%camera, id = e.id, duration_s = (end_ms - e.start_ms) / 1000, score = format!("{:.3}", e.score), "motion ended");
@@ -202,6 +211,28 @@ pub(super) async fn run_events(
                 }
             }
             Some(Manual { camera, seconds, reply }) = manual.recv() => {
+                if seconds == 0 {
+                // `OFF`: the manual events of the camera end now, its
+                // recording goes back to its motion (post-roll kept).
+                let now = jiff::Timestamp::now().as_millisecond();
+                let ids: Vec<i64> = open_manual
+                    .iter()
+                    .filter(|(_, c)| **c == camera)
+                    .map(|(id, _)| *id)
+                    .collect();
+                for id in &ids {
+                    open_manual.remove(id);
+                    end_manual(&db, *id, now, &announce).await;
+                }
+                if manual_until.remove(&camera).is_some()
+                    && !ongoing.contains_key(&camera)
+                    && let Some(t) = shared.engine.trigger(&camera)
+                {
+                    t.release_at(now.saturating_add(post_roll_ms(&shared)));
+                }
+                let _ = reply.send(Ok(i64::try_from(ids.len()).unwrap_or(i64::MAX)));
+                continue;
+                }
                 let start_ms = jiff::Timestamp::now().as_millisecond();
                 let until = start_ms.saturating_add(i64::from(seconds) * 1000);
                 if let Some(t) = shared.engine.trigger(&camera) {
@@ -1009,8 +1040,10 @@ pub(super) async fn set_motion(
         let mut same = old.clone();
         same.mute_notifications = settings.mute_notifications;
         same.timelapse = settings.timelapse;
+        same.timelapses.clone_from(&settings.timelapses);
         same.camera_photo = settings.camera_photo;
         same.objects_required = settings.objects_required;
+        same.drop_video_without_objects = settings.drop_video_without_objects;
         same != settings
     });
     state.motion.insert(id.clone(), settings);
@@ -1051,6 +1084,7 @@ pub(super) async fn mqtt_view(shared: &Arc<Shared>) -> MqttView {
         topic_prefix: c.topic_prefix.clone(),
         discovery: c.discovery,
         discovery_prefix: c.discovery_prefix.clone(),
+        clips: c.clips.clone(),
         managed: rt.managed,
         connected: status.connected,
         error: if c.enabled {
@@ -1099,6 +1133,16 @@ pub(super) async fn set_mqtt(shared: &Arc<Shared>, input: MqttInput) -> Result<(
         topic_prefix: input.topic_prefix.trim().to_owned(),
         discovery: input.discovery,
         discovery_prefix: input.discovery_prefix.trim().to_owned(),
+        clips: match input.clips {
+            Some(mut clips) => {
+                clips.base_url = clips
+                    .base_url
+                    .map(|u| u.trim().to_owned())
+                    .filter(|u| !u.is_empty());
+                clips
+            }
+            None => previous.clips.clone(),
+        },
     };
     let problems = config.problems(|n| std::env::var(n).ok());
     if !problems.is_empty() {
@@ -1407,6 +1451,27 @@ impl NvrView for MqttBridge {
         })
     }
 
+    fn end_manual_events(&self, camera: CameraId) -> BoxFuture<'_, Result<usize, String>> {
+        Box::pin(async move {
+            let shared = self.0.upgrade().ok_or("NVR arrêté")?;
+            let manual = shared
+                .manual
+                .clone()
+                .ok_or("base de données indisponible : pas d'événements")?;
+            let (reply, answer) = tokio::sync::oneshot::channel();
+            manual
+                .send(Manual {
+                    camera,
+                    seconds: 0,
+                    reply,
+                })
+                .await
+                .map_err(|_| "NVR arrêté")?;
+            let n = answer.await.map_err(|_| "NVR arrêté")??;
+            Ok(usize::try_from(n).unwrap_or(0))
+        })
+    }
+
     fn reboot_camera(&self, camera: CameraId) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
             let shared = self.0.upgrade().ok_or("NVR arrêté")?;
@@ -1582,6 +1647,7 @@ pub(super) fn settings_view(shared: &Arc<Shared>) -> SettingsView {
 /// Writes `settings.ui.toml` atomically.
 fn save_settings(path: &std::path::Path, s: &ManagedSettings) -> std::io::Result<()> {
     let body = toml::to_string(s).map_err(std::io::Error::other)?;
+    let body = rustnvr_core::sealed::seal_current(body).map_err(std::io::Error::other)?;
     let tmp = path.with_file_name(format!("{MANAGED_SETTINGS_FILE}.tmp"));
     // May hold the password of the RTSP republication: its owner only.
     let _ = std::fs::remove_file(&tmp);

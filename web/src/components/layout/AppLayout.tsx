@@ -15,9 +15,9 @@ function DemoBanner() {
   return (
     <div role="status" className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 bg-warn px-4 py-1.5 text-center text-xs font-semibold text-bg-2">
       <FlaskConical className="size-4" aria-hidden />
-      {t("DÉMO — caméras, images et événements fictifs : rien n'est enregistré ni envoyé.", 'DEMO — fictional cameras, pictures and events: nothing is saved or sent.')}
+      {t('appLayout.dEMOFictionalCamerasPicturesAnd')}
       <a className="underline underline-offset-2" href="https://github.com/Guiyomee/RustNVR" target="_blank" rel="noreferrer">
-        {t('Installer RustNVR', 'Install RustNVR')}
+        {t('appLayout.installRustNVR')}
       </a>
     </div>
   )
@@ -29,7 +29,7 @@ function NoAuthBanner() {
   return (
     <div role="alert" className="flex items-center justify-center gap-2 border-b border-warn/40 bg-warn/10 px-4 py-1.5 text-center text-xs text-warn">
       <ShieldAlert className="size-4 shrink-0" aria-hidden />
-      {t("Interface accessible sans authentification. Configurez web.username et web.password_env avant de l'exposer au réseau.", "Interface reachable without authentication. Set web.username and web.password_env before exposing it to the network.")}
+      {t('appLayout.interfaceReachableWithoutAuthenticationSet')}
     </div>
   )
 }
@@ -54,12 +54,12 @@ function PausedBanner() {
   return (
     <div role="status" className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-warn/40 bg-warn/10 px-4 py-1.5 text-center text-xs text-warn">
       <CirclePause className="size-4 shrink-0" aria-hidden />
-      {t('Détection de mouvement en pause sur toutes les caméras : pas d’événements, et rien n’est enregistré par les caméras « sur mouvement ».', 'Motion detection paused on every camera: no events, and cameras recording « on motion » record nothing.')}
+      {t('appLayout.motionDetectionPausedOnEvery')}
       {readOnly ? (
-        <span>{t('Un administrateur peut la reprendre.', 'An administrator can resume it.')}</span>
+        <span>{t('appLayout.anAdministratorCanResumeIt')}</span>
       ) : (
         <button type="button" className="rounded border border-warn/60 px-2 py-0.5 font-medium hover:bg-warn/20" onClick={() => void resume()}>
-          {busy ? t('Reprise…', 'Resuming…') : t('Reprendre', 'Resume')}
+          {busy ? t('appLayout.resuming') : t('common.resume')}
         </button>
       )}
     </div>
@@ -74,9 +74,9 @@ function RestartBanner() {
     return (
       <div role="alert" className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 border-b border-accent/40 bg-accent/10 px-4 py-1.5 text-center text-xs text-accent">
         <RefreshCw className="size-4 shrink-0" aria-hidden />
-        {t('Configuration restaurée : redémarrez RustNVR pour l’utiliser (', 'Configuration restored: restart RustNVR to use it (')}
-        <code className="font-mono">docker restart rustnvr</code>{t(', ou ', ', or ')}<code className="font-mono">systemctl restart rustnvr</code>
-        {t('). D’ici là, RustNVR garde la configuration précédente.', '). Until then, RustNVR keeps the previous configuration.')}
+        {t('appLayout.configurationRestoredRestartRustNVRTo')}
+        <code className="font-mono">docker restart rustnvr</code>{t('appLayout.or')}<code className="font-mono">systemctl restart rustnvr</code>
+        {t('appLayout.untilThenRustNVRKeepsThe')}
       </div>
     )
   }
@@ -84,8 +84,8 @@ function RestartBanner() {
   return (
     <div role="alert" className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 border-b border-accent/40 bg-accent/10 px-4 py-1.5 text-center text-xs text-accent">
       <RefreshCw className="size-4 shrink-0" aria-hidden />
-      {t("Une nouvelle version de RustNVR est installée : redémarrez le serveur pour l'utiliser (Ctrl+C puis", "A new version of RustNVR is installed: restart the server to use it (Ctrl+C then")}
-      <code className="font-mono">rustnvr run -c config.toml</code>{t(', ou ', ', or ')}<code className="font-mono">systemctl restart rustnvr</code>{t("). D'ici là, certaines fonctions de l'interface peuvent échouer.", "). Until then, some functions of the interface may fail.")}
+      {t('appLayout.aNewVersionOfRustNVR')}
+      <code className="font-mono">rustnvr run -c config.toml</code>{t('appLayout.or')}<code className="font-mono">systemctl restart rustnvr</code>{t('appLayout.untilThenSomeFunctionsOf')}
     </div>
   )
 }
@@ -126,7 +126,7 @@ function UpdatedBanner() {
       setSeen(version)
     } else if (seen !== version && noted !== version) {
       setNoted(version)
-      source.store.notify('info', t(`RustNVR mis à jour : ${seen} → ${version}`, `RustNVR updated: ${seen} → ${version}`))
+      source.store.notify('info', t('appLayout.rustNVRUpdatedSeenVersion', { seen, version }))
     }
   }, [version, seen, noted, source])
   if (!version || seen === null || seen === version) return null
@@ -137,11 +137,11 @@ function UpdatedBanner() {
   return (
     <div role="status" className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-ok/40 bg-ok/10 px-4 py-1.5 text-center text-xs text-ok">
       <CircleCheck className="size-4 shrink-0" aria-hidden />
-      {t(`RustNVR a été mis à jour : ${seen} → ${version}.`, `RustNVR was updated: ${seen} → ${version}.`)}
+      {t('appLayout.rustNVRWasUpdatedSeenVersion', { seen, version })}
       <Link to="/about" className="font-medium underline" onClick={close}>
-        {t('Voir les nouveautés', "See what's new")}
+        {t('appLayout.seeWhatsNew')}
       </Link>
-      <button type="button" aria-label={t('Fermer', 'Close')} title={t('Fermer', 'Close')} className="rounded p-0.5 hover:bg-ok/20" onClick={close}>
+      <button type="button" aria-label={t('common.close')} title={t('common.close')} className="rounded p-0.5 hover:bg-ok/20" onClick={close}>
         <X className="size-3.5" aria-hidden />
       </button>
     </div>
@@ -158,14 +158,14 @@ function UpdateBanner() {
   return (
     <div role="status" className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-warn/40 bg-warn/10 px-4 py-1.5 text-center text-xs text-warn">
       <CircleArrowUp className="size-4 shrink-0" aria-hidden />
-      RustNVR {version}{t(' est disponible.', ' is available.')}
+      RustNVR {version}{t('appLayout.isAvailable')}
       <Link to="/about" className="font-medium underline">
-        {t("Voir les nouveautés et comment mettre à jour", "See what's new and how to update")}
+        {t('appLayout.seeWhatsNewAndHow')}
       </Link>
       <button
         type="button"
-        aria-label={t('Masquer jusqu’à la prochaine version', 'Hide until the next version')}
-        title={t('Masquer jusqu’à la prochaine version', 'Hide until the next version')}
+        aria-label={t('appLayout.hideUntilTheNextVersion')}
+        title={t('appLayout.hideUntilTheNextVersion')}
         className="rounded p-0.5 hover:bg-warn/20"
         onClick={() => {
           window.localStorage.setItem(DISMISSED_UPDATE_KEY, version)

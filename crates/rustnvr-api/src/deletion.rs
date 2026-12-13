@@ -210,3 +210,131 @@ pub(crate) async fn delete_event(
     tracing::info!(event = id, camera = %event.camera, recordings = done.recordings_deleted, "event deleted by hand");
     Ok(Json(done))
 }
+
+/// Body of `POST /events/delete` and `POST /events/delete/preview`: the
+/// events that started in `[from_ms, to_ms)` and match every filter given.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EventSelectionBody {
+    /// One camera (`null`: all of them).
+    #[serde(default)]
+    camera: Option<String>,
+    /// Started at or after (ms; default: the oldest).
+    #[serde(default)]
+    from_ms: Option<i64>,
+    /// Started before (ms; default: now).
+    #[serde(default)]
+    to_ms: Option<i64>,
+    /// `motion` or `manual` (`null`: both).
+    #[serde(default)]
+    kind: Option<String>,
+    /// Recognized objects, one of them at least (labels).
+    #[serde(default)]
+    objects: Option<Vec<String>>,
+    /// Zones, one of them at least.
+    #[serde(default)]
+    zones: Option<Vec<String>>,
+    /// Leave the events where something was recognized.
+    #[serde(default)]
+    keep_recognized: bool,
+}
+
+impl EventSelectionBody {
+    fn selection(self) -> Result<rustnvr_storage::EventSelection, ApiError> {
+        let to_ms = self
+            .to_ms
+            .unwrap_or_else(|| crate::state::unix_ms(std::time::SystemTime::now()));
+        let from_ms = self.from_ms.unwrap_or(0);
+        if to_ms <= from_ms {
+            return Err(ApiError::bad_request("`to_ms` must be after `from_ms`"));
+        }
+        let camera = self
+            .camera
+            .filter(|c| !c.is_empty())
+            .map(|c| CameraId::new(c).map_err(|e| ApiError::bad_request(e.to_string())))
+            .transpose()?;
+        let kind = match self.kind.as_deref() {
+            None | Some("") => None,
+            Some("motion") => Some(rustnvr_core::EventKind::Motion),
+            Some("manual") => Some(rustnvr_core::EventKind::Manual),
+            Some(other) => {
+                return Err(ApiError::bad_request(format!(
+                    "unknown event kind `{other}` (motion, manual)"
+                )));
+            }
+        };
+        Ok(rustnvr_storage::EventSelection {
+            camera,
+            from_ms,
+            to_ms,
+            kind,
+            objects: self.objects,
+            zones: self.zones,
+            keep_recognized: self.keep_recognized,
+        })
+    }
+}
+
+/// What `POST /events/delete` (or its preview) found and did.
+#[derive(Serialize)]
+pub(crate) struct EventsDeleted {
+    /// Finished events of the selection (before the deletion).
+    matched: u64,
+    /// Events of the selection still going on: never deleted.
+    ongoing: u64,
+    /// Events deleted (0 for the preview).
+    deleted: u64,
+}
+
+/// `POST /events/delete/preview`: how many events the selection takes,
+/// deleting nothing.
+pub(crate) async fn preview_events_deletion(
+    State(state): State<Arc<ApiState>>,
+    Json(body): Json<EventSelectionBody>,
+) -> Result<Json<EventsDeleted>, ApiError> {
+    let db = state
+        .database
+        .get()
+        .ok_or_else(|| ApiError::unavailable("events are not available on this server"))?;
+    let selection = body.selection()?;
+    let n = db
+        .count_selected_events(&selection)
+        .await
+        .map_err(db_error)?;
+    Ok(Json(EventsDeleted {
+        matched: n.finished,
+        ongoing: n.ongoing,
+        deleted: 0,
+    }))
+}
+
+/// `POST /events/delete`: deletes the finished events of the selection with
+/// their thumbnails, in one go (the recordings stay).
+pub(crate) async fn delete_events(
+    State(state): State<Arc<ApiState>>,
+    Json(body): Json<EventSelectionBody>,
+) -> Result<Json<EventsDeleted>, ApiError> {
+    let db = state
+        .database
+        .get()
+        .ok_or_else(|| ApiError::unavailable("events are not available on this server"))?;
+    let selection = body.selection()?;
+    let n = db
+        .count_selected_events(&selection)
+        .await
+        .map_err(db_error)?;
+    let deleted = db
+        .delete_selected_events(&selection)
+        .await
+        .map_err(db_error)?;
+    tracing::info!(
+        deleted,
+        camera = selection.camera.as_ref().map(CameraId::as_str),
+        "events deleted by hand"
+    );
+    Ok(Json(EventsDeleted {
+        matched: n.finished,
+        ongoing: n.ongoing,
+        deleted,
+    }))
+}

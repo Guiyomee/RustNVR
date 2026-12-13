@@ -37,6 +37,7 @@ struct Stored<'a> {
     topic_prefix: &'a str,
     discovery: bool,
     discovery_prefix: &'a str,
+    clips: &'a rustnvr_core::config::EventClipConfig,
 }
 
 /// Writes `config` to `path`.
@@ -55,9 +56,11 @@ pub fn save(path: &Path, c: &MqttConfig) -> io::Result<()> {
             topic_prefix: &c.topic_prefix,
             discovery: c.discovery,
             discovery_prefix: &c.discovery_prefix,
+            clips: &c.clips,
         },
     };
     let body = toml::to_string(&file).map_err(io::Error::other)?;
+    let body = rustnvr_core::sealed::seal_current(body).map_err(io::Error::other)?;
     let tmp = path.with_file_name(format!("{MANAGED_MQTT_FILE}.tmp"));
     let mut opts = OpenOptions::new();
     opts.write(true).create(true).truncate(true);
@@ -87,6 +90,12 @@ mod tests {
             host: "192.168.1.10".into(),
             username: Some("ha".into()),
             password: Some(Secret::new("p\"w")),
+            clips: rustnvr_core::config::EventClipConfig {
+                enabled: true,
+                height: 480,
+                base_url: Some("http://192.168.1.20:8080".into()),
+                ..Default::default()
+            },
             ..MqttConfig::default()
         };
         let path = dir.path().join(MANAGED_MQTT_FILE);

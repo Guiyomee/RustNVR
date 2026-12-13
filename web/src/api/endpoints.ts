@@ -4,6 +4,10 @@
 
 import { API_BASE, apiGet, apiGetFile, apiSend, apiSendForFile } from './client'
 import type {
+  CaptureSelection,
+  CapturesSelected,
+  EventSelection,
+  EventsDeleted,
   UsageView,
   WallSettings,
   AutoBackupInput,
@@ -51,6 +55,7 @@ import type {
   SystemInfo,
   PowerInfo,
   Timelapse,
+  TimelapseRule,
   UpdateStatus,
   Webhook,
   WebhookTestResult,
@@ -123,6 +128,16 @@ export const getEvents = (q: { camera: string | null; fromMs: number; toMs: numb
   return apiGet<NvrEvent[]>(`/events?${p.toString()}`, 20_000, signal)
 }
 
+/** How many kept pictures a bulk deletion takes (deletes nothing; administrators). */
+export const previewCapturesDeletion = (s: CaptureSelection) => apiSend<CapturesSelected>('POST', '/ai/captures/delete/preview', s, 30_000)
+/** Deletes the kept pictures of the selection (administrators). */
+export const deleteCaptures = (s: CaptureSelection) => apiSend<CapturesSelected>('POST', '/ai/captures/delete', s, 120_000)
+
+/** How many events a bulk deletion takes (deletes nothing; administrators). */
+export const previewEventsDeletion = (s: EventSelection) => apiSend<EventsDeleted>('POST', '/events/delete/preview', s)
+/** Deletes the finished events of the selection with their pictures, in one go (administrators). */
+export const deleteEvents = (s: EventSelection) => apiSend<EventsDeleted>('POST', '/events/delete', s, 60_000)
+
 // Motion detection settings (capabilities.motion_detection).
 export const getMotion = (id: string) => apiGet<MotionSettings>(`/cameras/${encodeURIComponent(id)}/motion`)
 export const setMotion = (id: string, settings: MotionSettings) =>
@@ -142,6 +157,20 @@ export const deleteTimelapse = (id: string, day: string) =>
   apiSend<null>('DELETE', `/cameras/${encodeURIComponent(id)}/timelapses/${encodeURIComponent(day)}`, undefined, 20_000)
 export const makeTimelapse = (id: string, day: string) =>
   apiSend<null>('POST', `/cameras/${encodeURIComponent(id)}/timelapses/${encodeURIComponent(day)}`, undefined, 20_000)
+
+// Videos of the time-lapse rules (motion settings `timelapses`), named by period.
+const rulePath = (id: string, rule: string) => `/cameras/${encodeURIComponent(id)}/timelapse-rules/${encodeURIComponent(rule)}`
+export const getTimelapseRuleVideos = (id: string, rule: string) => apiGet<Timelapse[]>(rulePath(id, rule), 20_000)
+export const timelapseRuleUrl = (id: string, rule: string, name: string) => `${API_BASE}${rulePath(id, rule)}/${encodeURIComponent(name)}`
+/** Stops that video if it is on its way, else removes it. */
+export const deleteTimelapseRuleVideo = (id: string, rule: string, name: string) =>
+  apiSend<null>('DELETE', `${rulePath(id, rule)}/${encodeURIComponent(name)}`, undefined, 20_000)
+/** Makes a video once with settings of its own (listed as the rule `demande`). */
+export const makeTimelapseOnce = (id: string, name: string, rule: TimelapseRule) =>
+  apiSend<null>('POST', `/cameras/${encodeURIComponent(id)}/timelapse-once/${encodeURIComponent(name)}`, rule, 20_000)
+/** Makes that video now from the days of its period up to yesterday. */
+export const makeTimelapseRuleVideo = (id: string, rule: string, name: string) =>
+  apiSend<null>('POST', `${rulePath(id, rule)}/${encodeURIComponent(name)}`, undefined, 20_000)
 
 /** Current picture of a camera as a JPEG (capabilities.snapshots); `t` defeats caching. */
 export const snapshotUrl = (id: string, t = Date.now()) => `${API_BASE}/cameras/${encodeURIComponent(id)}/snapshot?t=${t}`

@@ -107,7 +107,7 @@ function Viewer({ items, index, codec, onIndex, onClose, onDelete, admin }: { it
   const canConvert = useCapability('live_transcode') === true
   // H.265 that this browser cannot decode: its H.264 copy, made by the server.
   const convert = codec === 'h265' && !decodesHevc() && canConvert
-  const deleteReason = !admin ? t('Réservé aux administrateurs.', 'Administrators only.') : it?.locked ? t('Période protégée : retirez d’abord sa protection (Lecture).', 'Protected period: remove its protection first (Playback).') : null
+  const deleteReason = !admin ? t('common.administratorsOnly') : it?.locked ? t('videos.protectedPeriodRemoveItsProtection') : null
   useEffect(() => {
     pauseThumbs(true)
     return () => pauseThumbs(false)
@@ -136,21 +136,21 @@ function Viewer({ items, index, codec, onIndex, onClose, onDelete, admin }: { it
       footer={
         <div className="flex w-full flex-wrap items-center gap-2">
           {/* Newest first: « Précédente » is the later recording. */}
-          <Button size="sm" icon={<ChevronLeft className="size-4" />} disabledReason={index === 0 ? t('Première vidéo.', 'First video.') : null} onClick={() => onIndex(index - 1)}>
-            {t('Précédente', 'Previous')}
+          <Button size="sm" icon={<ChevronLeft className="size-4" />} disabledReason={index === 0 ? t('videos.firstVideo') : null} onClick={() => onIndex(index - 1)}>
+            {t('videos.previous')}
           </Button>
           <span className="tabular px-1 text-xs text-muted">
             {index + 1} / {items.length}
           </span>
-          <Button size="sm" icon={<ChevronRight className="size-4" />} disabledReason={index >= items.length - 1 ? t('Dernière vidéo.', 'Last video.') : null} onClick={() => onIndex(index + 1)}>
-            {t('Suivante', 'Next')}
+          <Button size="sm" icon={<ChevronRight className="size-4" />} disabledReason={index >= items.length - 1 ? t('videos.lastVideo') : null} onClick={() => onIndex(index + 1)}>
+            {t('videos.next')}
           </Button>
           <span className="flex-1" />
           <Button size="sm" icon={<CirclePlay className="size-4" />} onClick={() => navigate(`/playback?camera=${encodeURIComponent(rec.camera)}&t=${rec.start_ms}`)}>
-            {t('Ouvrir dans Lecture', 'Open in Playback')}
+            {t('videos.openInPlayback')}
           </Button>
           <Button size="sm" variant="danger" icon={<Trash2 className="size-4" />} disabledReason={deleteReason} onClick={() => onDelete(it)}>
-            {t('Supprimer', 'Delete')}
+            {t('common.delete')}
           </Button>
         </div>
       }
@@ -158,9 +158,9 @@ function Viewer({ items, index, codec, onIndex, onClose, onDelete, admin }: { it
       <div className="space-y-2">
         <video key={rec.url} src={withBase(rec.url) + (convert ? '?transcode=h264' : '')} controls autoPlay muted playsInline className="mx-auto block max-h-[58vh] w-full rounded-md bg-black" />
         <p className="text-xs text-muted">
-          {it.events > 0 ? t(`${it.events} événement(s) dans cette vidéo. `, `${it.events} event(s) in this video. `) : ''}
-          {convert ? t('Convertie en H.264 pour ce navigateur (quelques secondes au premier affichage). ', 'Converted to H.264 for this browser (a few seconds the first time). ') : ''}
-          {t('Clavier : ← → vidéos, Suppr supprimer.', 'Keyboard: ← → videos, Delete delete.')}
+          {it.events > 0 ? t('videos.eventsEventSInThis', { events: it.events }) : ''}
+          {convert ? t('videos.convertedToH264For') : ''}
+          {t('videos.keyboardVideosDeleteDelete')}
         </p>
       </div>
     </Modal>
@@ -219,8 +219,8 @@ export function VideosPage() {
 
   const header = (
     <PageHeader
-      title={t('Vidéos', 'Videos')}
-      description={t('Les enregistrements d’une caméra, jour par jour. Cliquez sur une vidéo pour la regarder ; la corbeille la supprime (sauf dans une période protégée).', 'The recordings of a camera, day by day. Click a video to watch it; the trash deletes it (except in a protected period).')}
+      title={t('common.videos')}
+      description={t('videos.theRecordingsOfACamera')}
     />
   )
   if (demo) {
@@ -228,7 +228,7 @@ export function VideosPage() {
       <>
         {header}
         <Card>
-          <EmptyState title={t('Non disponible en mode démo', 'Not available in demo mode')} icon={<Film className="size-7" />} />
+          <EmptyState title={t('videos.notAvailableInDemoMode')} icon={<Film className="size-7" />} />
         </Card>
       </>
     )
@@ -239,7 +239,7 @@ export function VideosPage() {
       <div className="space-y-4">
         <div className="flex flex-wrap items-end gap-3">
           <label className="text-sm">
-            {t('Caméra', 'Camera')}
+            {t('common.camera')}
             <select className="mt-1 block h-9 rounded-md border border-line bg-bg-2 px-2 text-sm" value={cam ?? ''} onChange={(e) => (setCamera(e.target.value), setOpen(null))}>
               {cameras.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -249,15 +249,15 @@ export function VideosPage() {
             </select>
           </label>
           <label className="text-sm">
-            {t('Jour', 'Day')}
+            {t('common.day')}
             <input type="date" className="mt-1 block h-9 rounded-md border border-line bg-bg-2 px-2 text-sm" value={day} max={dayOf(Date.now())} onChange={(e) => e.target.value && (setDay(e.target.value), setOpen(null))} />
           </label>
           <label className="flex h-9 items-center gap-2 text-sm">
             <input type="checkbox" className="size-4 accent-accent" checked={onlyEvents} onChange={(e) => setOnlyEvents(e.target.checked)} />
-            {t('Seulement avec un événement', 'Only with an event')}
+            {t('videos.onlyWithAnEvent')}
           </label>
           <span className="ml-auto h-9 text-xs leading-9 text-muted">
-            {items.length} {t('vidéos', 'videos')} · {formatBytes(total)}
+            {items.length} {t('videos.videos')} · {formatBytes(total)}
           </span>
         </div>
         {error && <p className="rounded-md border border-err/40 bg-err/10 px-3 py-2 text-sm text-err">{error}</p>}
@@ -267,7 +267,7 @@ export function VideosPage() {
           <LoadingState />
         ) : items.length === 0 ? (
           <Card>
-            <EmptyState title={t('Aucune vidéo ce jour-là', 'No video that day')} icon={<Film className="size-7" />} />
+            <EmptyState title={t('videos.noVideoThatDay')} icon={<Film className="size-7" />} />
           </Card>
         ) : (
           <ul className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
@@ -277,8 +277,8 @@ export function VideosPage() {
                   <button
                     type="button"
                     disabled={it.locked}
-                    aria-label={t(`Supprimer la vidéo de ${formatTime(it.rec.start_ms)}`, `Delete the video of ${formatTime(it.rec.start_ms)}`)}
-                    title={it.locked ? t('Période protégée : retirez d’abord sa protection (Lecture).', 'Protected period: remove its protection first (Playback).') : t('Supprimer cette vidéo', 'Delete this video')}
+                    aria-label={t('videos.deleteTheVideoOfStart', { start_ms: formatTime(it.rec.start_ms) })}
+                    title={it.locked ? t('videos.protectedPeriodRemoveItsProtection') : t('videos.deleteThisVideo')}
                     onClick={() => setToDelete(it)}
                     className="absolute top-2 right-2 z-10 flex size-8 items-center justify-center rounded-md bg-black/60 text-white opacity-0 transition-opacity group-hover:opacity-100 hover:bg-err focus-visible:opacity-100 disabled:cursor-not-allowed disabled:hover:bg-black/60"
                   >
@@ -292,10 +292,10 @@ export function VideosPage() {
                     {it.locked && (
                       <span className="absolute top-2 left-2 flex items-center gap-1 rounded bg-black/60 px-1.5 py-0.5 text-[11px] text-white">
                         <Lock className="size-3" aria-hidden />
-                        {t('Protégée', 'Protected')}
+                        {t('videos.protected')}
                       </span>
                     )}
-                    {it.events > 0 && <span className="absolute right-2 bottom-2 rounded bg-motion px-1.5 py-0.5 text-[11px] font-bold text-[#1a1407]">{t(`${it.events} évén.`, `${it.events} ev.`)}</span>}
+                    {it.events > 0 && <span className="absolute right-2 bottom-2 rounded bg-motion px-1.5 py-0.5 text-[11px] font-bold text-[#1a1407]">{t('videos.eventsEv', { events: it.events })}</span>}
                   </div>
                   <div className="flex items-center justify-between px-2 py-1.5 text-xs">
                     <span className="font-mono">
@@ -312,16 +312,13 @@ export function VideosPage() {
       <ConfirmDialog
         open={toDelete !== null}
         danger
-        title={t('Supprimer cette vidéo ?', 'Delete this video?')}
+        title={t('videos.deleteThisVideo2')}
         message={
           toDelete
-            ? t(
-                `La vidéo de ${formatTime(toDelete.rec.start_ms)} à ${formatTime(toDelete.rec.end_ms)} est effacée pour de bon de ce stockage. Les événements restent, sans cette vidéo.`,
-                `The video from ${formatTime(toDelete.rec.start_ms)} to ${formatTime(toDelete.rec.end_ms)} is erased for good from this storage. The events stay, without this video.`,
-              )
+            ? t('videos.theVideoFromStartMs', { start_ms: formatTime(toDelete.rec.start_ms), end_ms: formatTime(toDelete.rec.end_ms) })
             : ''
         }
-        confirmLabel={t('Supprimer', 'Delete')}
+        confirmLabel={t('common.delete')}
         onConfirm={() => toDelete && void remove(toDelete)}
         onCancel={() => setToDelete(null)}
       />

@@ -9,9 +9,9 @@ const MAX_LINES = 4
 const W = 1000
 
 const DIRECTIONS: { value: CrossingLine['direction']; label: string }[] = [
-  { value: 'both', label: t('Les deux sens', 'Both ways') },
-  { value: 'forward', label: t('Sens de la flèche', 'Arrow direction') },
-  { value: 'backward', label: t('Sens inverse', 'Opposite direction') },
+  { value: 'both', label: t('lineEditor.bothWays') },
+  { value: 'forward', label: t('lineEditor.arrowDirection') },
+  { value: 'backward', label: t('lineEditor.oppositeDirection') },
 ]
 
 /** Objects offered first for a line (when the AI recognizes them). */
@@ -70,7 +70,7 @@ export function LineEditor({ background, lines, onChange, objects = [], disabled
           preserveAspectRatio="none"
           className={`absolute inset-0 h-full w-full touch-none ${!disabled && !full ? 'cursor-crosshair' : ''}`}
           role="application"
-          aria-label={t('Éditeur de lignes de passage : cliquez deux points pour tracer une ligne', 'Crossing line editor: click two points to draw a line')}
+          aria-label={t('lineEditor.crossingLineEditorClickTwo')}
           onPointerDown={(e) => {
             if (disabled || full) return
             const p = toNorm(e)
@@ -79,7 +79,7 @@ export function LineEditor({ background, lines, onChange, objects = [], disabled
               return
             }
             setFirst(null)
-            if (Math.hypot(p[0] - first[0], p[1] - first[1]) >= 0.02) onChange([...lines, { name: t(`Ligne ${lines.length + 1}`, `Line ${lines.length + 1}`), a: first, b: p, direction: 'both' }])
+            if (Math.hypot(p[0] - first[0], p[1] - first[1]) >= 0.02) onChange([...lines, { name: t('lineEditor.lineLines', { lines: lines.length + 1 }), a: first, b: p, direction: 'both' }])
           }}
           onPointerMove={(e) => first && setHover(toNorm(e))}
         >
@@ -98,7 +98,7 @@ export function LineEditor({ background, lines, onChange, objects = [], disabled
       </div>
       <div className="space-y-3 text-sm">
         {lines.length === 0 ? (
-          <p className="text-xs text-muted">{t('Aucune ligne. Cliquez deux points sur l’image (portail, porte, allée) : chaque passage de ce qui bouge par-dessus sera compté. Tracez-la en travers du passage, vers le milieu de l’image, là où passe le milieu du corps : près du bord, ce qui bouge sort de l’image avant de la franchir.', 'No line. Click two points on the picture (gate, door, path): each crossing of what moves over it will be counted. Draw it across the way, towards the middle of the picture, where the middle of the body passes: near the edge, what moves leaves the picture before crossing it.')}</p>
+          <p className="text-xs text-muted">{t('lineEditor.noLineClickTwoPoints')}</p>
         ) : (
           lines.map((l, i) => (
             <div key={i} className="space-y-1.5">
@@ -108,16 +108,16 @@ export function LineEditor({ background, lines, onChange, objects = [], disabled
                   value={l.name}
                   maxLength={64}
                   disabled={disabled}
-                  aria-label={t('Nom de la ligne', 'Line name')}
+                  aria-label={t('lineEditor.lineName')}
                   onChange={(e) => set(i, { name: e.target.value })}
                 />
-                <Button size="sm" icon={<Trash className="size-3.5" />} disabledReason={disabled ? t('Lecture seule', 'Read only') : null} aria-label={t(`Supprimer ${l.name}`, `Delete ${l.name}`)} onClick={() => onChange(lines.filter((_, k) => k !== i))} />
+                <Button size="sm" icon={<Trash className="size-3.5" />} disabledReason={disabled ? t('common.readOnly') : null} aria-label={t('lineEditor.deleteName', { name: l.name })} onClick={() => onChange(lines.filter((_, k) => k !== i))} />
               </div>
               <select
                 className="h-8 w-full rounded-md border border-line bg-bg-2 px-2 text-sm"
                 value={l.direction}
                 disabled={disabled}
-                aria-label={t('Passages comptés', 'Crossings counted')}
+                aria-label={t('lineEditor.crossingsCounted')}
                 // Counting who is inside needs both directions.
                 onChange={(e) => {
                   const direction = e.target.value as CrossingLine['direction']
@@ -139,15 +139,15 @@ export function LineEditor({ background, lines, onChange, objects = [], disabled
                   onChange={(e) => set(i, { presence: e.target.checked, direction: e.target.checked ? 'both' : l.direction })}
                 />
                 <span>
-                  {t('Compter les présences', 'Count who is inside')}
+                  {t('lineEditor.countWhoIsInside')}
                   <span className="block text-muted">
-                    {t('La flèche indique l’entrée : entrées − sorties depuis minuit (ou la remise à zéro). Visible dans Événements → Activité et Home Assistant (« Présents »).', 'The arrow shows the way in: entries − exits since midnight (or the reset). Shown in Events → Activity and Home Assistant (« Present »).')}
+                    {t('lineEditor.theArrowShowsTheWay')}
                   </span>
                 </span>
               </label>
               {(offered.length > 0 || (l.objects ?? []).length > 0) && (
                 <div className="space-y-1">
-                  <span className="block text-xs text-muted">{t('Compter seulement (vérifié par l’IA)', 'Count only (checked by the AI)')}</span>
+                  <span className="block text-xs text-muted">{t('lineEditor.countOnlyCheckedByThe')}</span>
                   <div className="flex flex-wrap gap-1">
                     {[...new Set([...offered, ...(l.objects ?? [])])].map((label) => {
                       const on = (l.objects ?? []).includes(label)
@@ -170,10 +170,10 @@ export function LineEditor({ background, lines, onChange, objects = [], disabled
                   </div>
                   <span className={`block text-xs ${(l.objects ?? []).length > 0 && objects.length === 0 ? 'text-warn' : 'text-muted'}`}>
                     {(l.objects ?? []).length === 0
-                      ? t('Aucun coché : tout ce qui bouge compte.', 'None ticked: anything moving counts.')
+                      ? t('lineEditor.noneTickedAnythingMovingCounts')
                       : objects.length === 0
-                        ? t('Reconnaissance d’objets arrêtée : tout ce qui bouge compte en attendant.', 'Object recognition off: anything moving counts meanwhile.')
-                        : t('Une image est analysée à chaque passage : il ne compte (et ne notifie) que si l’un de ces objets est sur la ligne.', 'A picture is analysed at each crossing: it counts (and notifies) only when one of these objects is at the line.')}
+                        ? t('lineEditor.objectRecognitionOffAnythingMoving')
+                        : t('lineEditor.aPictureIsAnalysedAt')}
                   </span>
                 </div>
               )}
@@ -181,7 +181,7 @@ export function LineEditor({ background, lines, onChange, objects = [], disabled
           ))
         )}
         <p className="text-xs text-muted">
-          {t('Compte le passage du centre de ce qui bouge au-dessus de la ligne (5 images par seconde, sans IA) ; nécessite la détection activée. Fiable pour une personne ou un véhicule à la fois (portail, porte) ; plusieurs mouvements simultanés se confondent. Compteurs : Événements → Activité, et MQTT. Notifications : cloche (passages vérifiés par l’IA) et Paramètres → Webhooks (« Passage de ligne »).', 'Counts when the centre of what moves passes over the line (5 pictures per second, no AI); needs detection on. Reliable for one person or vehicle at a time (gate, door); several simultaneous movements get mixed up. Counters: Events → Activity, and MQTT. Notifications: bell (crossings checked by the AI) and Settings → Webhooks (« Line crossing »).')}
+          {t('lineEditor.countsWhenTheCentreOf')}
         </p>
       </div>
     </div>

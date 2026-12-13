@@ -384,11 +384,13 @@ mod tests {
             schedule: Vec::new(),
             mute_notifications: false,
             timelapse: false,
+            timelapses: Vec::new(),
             camera_photo: false,
             camera_photo_width: 1920,
             no_picture_check: false,
             ignore_specks: false,
             objects_required: false,
+            drop_video_without_objects: false,
         }
     }
 
@@ -472,6 +474,7 @@ mod tests {
         // The left half is hidden: motion there does not count.
         let masked = MotionSettings {
             masks: vec![rustnvr_core::PrivacyMask {
+                points: Vec::new(),
                 name: "voisin".into(),
                 rect: [0.0, 0.0, 0.5, 1.0],
             }],

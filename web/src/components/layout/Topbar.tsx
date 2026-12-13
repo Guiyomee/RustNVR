@@ -44,7 +44,7 @@ function Notifications() {
       onOpen={() => source.store.markAllRead()}
       trigger={(_, toggle) => (
         <div className="relative">
-          <IconButton label={t(`Notifications${unread ? ` (${unread} non lues)` : ''}`, `Notifications${unread ? ` (${unread} unread)` : ''}`)} icon={<Bell className="size-[18px]" />} onClick={toggle} />
+          <IconButton label={unread ? t('topbar.notificationsUnreadUnread', { unread }) : t('topbar.notifications')} icon={<Bell className="size-[18px]" />} onClick={toggle} />
           {unread > 0 && (
             <span className="pointer-events-none absolute -top-0.5 -right-0.5 flex min-w-4 items-center justify-center rounded-full bg-err px-1 text-[10px] font-semibold text-white">
               {unread > 9 ? '9+' : unread}
@@ -54,19 +54,19 @@ function Notifications() {
       )}
     >
       <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
-        <span className="text-sm font-semibold">{t('Notifications', 'Notifications')}</span>
+        <span className="text-sm font-semibold">{t('topbar.notifications')}</span>
         {notifications.length > 0 && (
           <button type="button" className="text-xs text-accent hover:underline" onClick={() => source.store.clearNotifications()}>
-            {t('Effacer', 'Clear')}
+            {t('topbar.clear')}
           </button>
         )}
       </div>
       <div className="max-h-80 overflow-y-auto">
         {notifications.length === 0 ? (
           <p className="px-4 py-6 text-center text-sm text-muted">
-            {t("Aucune notification depuis l'ouverture de la page.", "No notification since the page was opened.")}
+            {t('topbar.noNotificationSinceThePage')}
             <br />
-            <span className="text-xs">{t("Pertes et retours de flux, erreurs d'écriture.", "Streams lost and back, write errors.")}</span>
+            <span className="text-xs">{t('topbar.streamsLostAndBackWrite')}</span>
           </p>
         ) : (
           <ul className="divide-y divide-line">
@@ -95,9 +95,9 @@ function Profile() {
   return (
     <Popover
       trigger={(_, toggle) => (
-        <button type="button" onClick={toggle} className="flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-card" aria-label={t('Profil utilisateur', 'User profile')}>
+        <button type="button" onClick={toggle} className="flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-card" aria-label={t('topbar.userProfile')}>
           {auth === false ? <ShieldAlert className="size-5 text-warn" aria-hidden /> : <CircleUser className="size-5 text-muted" aria-hidden />}
-          <span className="hidden max-w-44 truncate text-sm sm:inline">{auth ? name : auth === false ? t('Sans authentification', 'No authentication') : '…'}</span>
+          <span className="hidden max-w-44 truncate text-sm sm:inline">{auth ? name : auth === false ? t('topbar.noAuthentication') : '…'}</span>
         </button>
       )}
     >
@@ -105,29 +105,29 @@ function Profile() {
         {auth ? (
           <>
             <p>
-              {t('Connecté en tant que ', 'Signed in as ')}<strong>{name}</strong>
+              {t('topbar.signedInAs')}<strong>{name}</strong>
               {role && ` (${role})`}.
             </p>
             {status?.accounts && user?.username ? (
               <div className="flex flex-wrap gap-2">
                 <Button size="sm" onClick={() => navigate('/settings?section=users')}>
-                  {t('Mon mot de passe', 'My password')}
+                  {t('topbar.myPassword')}
                 </Button>
                 <Button size="sm" variant="danger" onClick={() => void signOut()}>
-                  {t('Se déconnecter', 'Sign out')}
+                  {t('topbar.signOut')}
                 </Button>
               </div>
             ) : (
-              <p className="text-xs text-muted">{t('Authentification HTTP Basic : fermez le navigateur pour oublier les identifiants.', 'HTTP Basic authentication: close the browser to forget the credentials.')}</p>
+              <p className="text-xs text-muted">{t('topbar.hTTPBasicAuthenticationCloseThe')}</p>
             )}
           </>
         ) : (
           <>
-            <p className="font-medium text-warn">{t('Accès sans authentification', 'Access without authentication')}</p>
-            <p className="text-xs text-muted">{t('Toute personne pouvant joindre cette adresse voit les caméras et les enregistrements.', 'Anyone who can reach this address sees the cameras and the recordings.')}</p>
+            <p className="font-medium text-warn">{t('topbar.accessWithoutAuthentication')}</p>
+            <p className="text-xs text-muted">{t('topbar.anyoneWhoCanReachThis')}</p>
             {status?.setup && (
               <Button size="sm" variant="primary" onClick={startSetup}>
-                {t('Créer le compte administrateur', 'Create the administrator account')}
+                {t('common.createTheAdministratorAccount')}
               </Button>
             )}
           </>
@@ -147,12 +147,12 @@ export function Topbar() {
   const scope = system?.service_scope
   const who =
     scope === 'container'
-      ? t('Conteneur RustNVR (FFmpeg compris), comme docker stats', 'RustNVR container (FFmpeg included), as docker stats')
+      ? t('topbar.rustNVRContainerFFmpegIncludedAs')
       : scope === 'service'
-        ? t('Service RustNVR (FFmpeg compris)', 'RustNVR service (FFmpeg included)')
+        ? t('topbar.rustNVRServiceFFmpegIncluded')
         : scope === 'processes'
-          ? t('RustNVR et ses FFmpeg', 'RustNVR and its FFmpeg')
-          : t('Processus RustNVR', 'RustNVR process')
+          ? t('topbar.rustNVRAndItsFFmpeg')
+          : t('topbar.rustNVRProcess')
   const cpu = system?.service_cpu_percent ?? system?.process_cpu_percent
   const mem = system?.service_memory_bytes ?? system?.process_rss_bytes
   // Out of the container's limit, or of the machine's memory without one (as docker stats).
@@ -165,7 +165,7 @@ export function Topbar() {
         .filter((d) => d.recordings_bytes != null)
         .map((d) => {
           const pct = diskPercent(d.disk)
-          return `${d.name} : ${formatBytes(d.recordings_bytes)}${pct !== null ? t(` (disque à ${formatNumber(pct)} %)`, ` (disk at ${formatNumber(pct)} %)`) : ''}`
+          return `${d.name} : ${formatBytes(d.recordings_bytes)}${pct !== null ? t('topbar.diskAtPct', { pct: formatNumber(pct) }) : ''}`
         })
         .join('\n')
     : ''
@@ -173,7 +173,7 @@ export function Topbar() {
   return (
     <header className="sticky top-0 z-30 flex min-h-[60px] flex-wrap items-center gap-x-3 gap-y-2 sm:gap-x-7 lg:min-h-[72px] border-b border-line bg-bg/95 px-4 py-3 backdrop-blur lg:px-6">
       {/* Phones: the mark leads home; the menu is « Plus » in the bottom bar. */}
-      <Link to="/" className="lg:hidden" aria-label={t("Vue d'ensemble", 'Overview')}>
+      <Link to="/" className="lg:hidden" aria-label={t('common.overview')}>
         <Logo compact />
       </Link>
 
@@ -186,8 +186,8 @@ export function Topbar() {
         {status.label}
         {status.counts && (
           <span className="hidden sm:inline">
-            {status.counts.expected > 0 && t(` · ${status.counts.online} / ${status.counts.expected} caméras`, ` · ${status.counts.online} / ${status.counts.expected} cameras`)}
-            {status.counts.paused > 0 && t(` · ${status.counts.paused} en pause`, ` · ${status.counts.paused} paused`)}
+            {status.counts.expected > 0 && t('topbar.onlineExpectedCameras', { online: status.counts.online, expected: status.counts.expected })}
+            {status.counts.paused > 0 && t('topbar.pausedPaused', { paused: status.counts.paused })}
           </span>
         )}
       </span>
@@ -197,15 +197,15 @@ export function Topbar() {
           <Metric
             label="CPU"
             value={formatPercent(cpu)}
-            title={t(`${who} : pourcentage d’un cœur (200 % = deux cœurs occupés).`, `${who}: percent of one core (200 % = two busy cores).`)}
+            title={t('topbar.whoPercentOfOneCore', { who })}
           />
           <Metric
             label="RAM"
             value={mem == null ? '—' : memPct === null ? formatBytes(mem) : `${formatBytes(mem)} · ${formatPercent(memPct)}`}
             title={
               system?.service_memory_limit_bytes != null
-                ? t(`${who} : ${formatBytes(mem)} sur la limite de ${formatBytes(system.service_memory_limit_bytes)}.`, `${who}: ${formatBytes(mem)} out of the ${formatBytes(system.service_memory_limit_bytes)} limit.`)
-                : t(`${who} : ${formatBytes(mem)}, pourcentage de la mémoire de la machine (${formatBytes(system?.memory_total_bytes)}, aucune limite fixée).`, `${who}: ${formatBytes(mem)}, percent of the machine's memory (${formatBytes(system?.memory_total_bytes)}, no limit set).`)
+                ? t('topbar.whoMemOutOfThe', { who, mem: formatBytes(mem), service_memory_limit_bytes: formatBytes(system.service_memory_limit_bytes) })
+                : t('topbar.whoMemPercentOfThe', { who, mem: formatBytes(mem), memory_total_bytes: formatBytes(system?.memory_total_bytes) })
             }
           />
           {gpus.length > 0 && (
@@ -213,20 +213,20 @@ export function Topbar() {
               label="GPU"
               value={formatPercent(busiest?.busy_percent)}
               title={[
-                t('Occupation de toute la carte (tous ses utilisateurs, CodeProject.AI compris) :', 'Busy share of the whole card (all its users, CodeProject.AI included):'),
-                ...gpus.map((g) => `${g.name} : ${g.busy_percent === null ? t('occupation inconnue', 'busy share unknown') : formatPercent(g.busy_percent)} · ${gpuStatusLabel(g)}`),
+                t('topbar.busyShareOfTheWhole'),
+                ...gpus.map((g) => `${g.name} : ${g.busy_percent === null ? t('topbar.busyShareUnknown') : formatPercent(g.busy_percent)} · ${gpuStatusLabel(g)}`),
               ].join('\n')}
             />
           )}
           <Metric
-            label={t('Vidéos', 'Videos')}
-            value={storage ? `${formatBytes(storage.recordings_bytes)}${system?.storage_problems?.length ? t(' · dégradé', ' · degraded') : system?.low_space.length ? t(' · espace faible', ' · low space') : ''}` : '—'}
+            label={t('common.videos')}
+            value={storage ? `${formatBytes(storage.recordings_bytes)}${system?.storage_problems?.length ? t('topbar.degraded') : system?.low_space.length ? t('topbar.lowSpace') : ''}` : '—'}
             warn={Boolean(system?.low_space.length || system?.storage_problems?.length)}
             title={[
-              t('Enregistrements de RustNVR, tous points de stockage :', 'RustNVR recordings, every destination:'),
+              t('topbar.rustNVRRecordingsEveryDestination'),
               perDestination,
-              ...(system?.storage_problems ?? []).map((p) => t(`Dégradé : ${p.name} — ${p.problem}`, `Degraded: ${p.name} — ${p.problem}`)),
-              system?.low_space.length ? t(`Espace faible : ${system.low_space.join(', ')}`, `Low space: ${system.low_space.join(', ')}`) : '',
+              ...(system?.storage_problems ?? []).map((p) => t('topbar.degradedNameProblem', { name: p.name, problem: p.problem })),
+              system?.low_space.length ? t('topbar.lowSpaceLowSpace', { low_space: system.low_space.join(', ') }) : '',
             ]
               .filter(Boolean)
               .join('\n')}

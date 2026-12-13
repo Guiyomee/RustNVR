@@ -90,7 +90,8 @@ cargo run --release -p rustnvr-ai --example onnx_check --features onnx -- yolox_
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cd web && npm run build   # inclut la vérification TypeScript
+cd web && npm run build   # inclut la vérification TypeScript et celle des traductions
+cd web && npm run i18n    # après avoir retiré des textes : enlève les clés inutilisées, trie en.json, fr.json…
 ```
 
 Les tests incluent un serveur RTSP factice (`crates/rustnvr-testkit`) servant

@@ -7,6 +7,7 @@ mod backups;
 mod clips;
 mod coral;
 mod detection;
+mod event_clips;
 pub use detection::restart_with_intel_driver;
 mod index;
 mod journeys;
@@ -17,6 +18,8 @@ mod ptz;
 mod replay;
 mod restream;
 mod timelapse;
+mod timelapse_rules;
+mod unrecognized;
 mod updates;
 mod usb;
 mod webhooks;
@@ -935,7 +938,9 @@ impl Nvr {
             )),
             tokio::spawn(run_alive(shared.data_dir.clone(), cancel.child_token())),
             tokio::spawn(timelapse::run(shared.clone(), cancel.child_token())),
+            tokio::spawn(timelapse_rules::run(shared.clone(), cancel.child_token())),
             tokio::spawn(journeys::run(shared.clone(), cancel.child_token())),
+            tokio::spawn(event_clips::run(shared.clone(), cancel.child_token())),
             tokio::spawn(autobackup::run(shared.clone(), cancel.child_token())),
         ];
         if let Some(db) = &database {
@@ -1015,6 +1020,22 @@ impl Nvr {
     /// returns false if some component did not stop in time.
     pub async fn shutdown(self) -> bool {
         info!("shutting down");
+        // Detection first. systemd sends SIGTERM to the FFmpeg processes too:
+        // a detection whose FFmpeg died started a fresh one two seconds
+        // later, while the web server was still finishing (an event on the
+        // way out, when fresh decoders still made false motion).
+        let detections: Vec<MotionHandle> = self
+            .shared
+            .state
+            .lock()
+            .await
+            .running
+            .values_mut()
+            .filter_map(|r| r.motion.take())
+            .collect();
+        for m in detections {
+            m.stop().await;
+        }
         if let Some(web) = self.web {
             web.shutdown().await;
         }
@@ -1428,25 +1449,71 @@ fn destination_from_input(
         root: d.path.clone(),
         require_mount: d.require_mount,
     };
+    // A missing folder first: said plainly, rather than as a mount problem.
+    if let Err(e) = std::fs::metadata(&d.path)
+        && e.kind() == std::io::ErrorKind::NotFound
+    {
+        let mount = if d.require_mount {
+            " ; pour un partage réseau, montez-le d'abord dans Linux"
+        } else {
+            ""
+        };
+        return Err(ControlError::Invalid(format!(
+            "RustNVR ne peut pas écrire dans {} : {}{mount}",
+            d.path.display(),
+            write_problem(&e)
+        )));
+    }
     if let Some(reason) = check.unavailable_reason() {
         return Err(ControlError::Invalid(format!(
             "{reason}. Montez d'abord le partage réseau dans Linux, ou décochez « partage réseau obligatoire » pour un second disque local."
         )));
     }
-    if !is_writable(&d.path) {
+    if let Err(e) = write_test(&d.path) {
         return Err(ControlError::Invalid(format!(
-            "RustNVR ne peut pas écrire dans {}",
-            d.path.display()
+            "RustNVR ne peut pas écrire dans {} : {}",
+            d.path.display(),
+            write_problem(&e)
         )));
     }
     Ok(d)
 }
 
-fn is_writable(dir: &Path) -> bool {
+/// Writes and removes a small file in `dir`.
+fn write_test(dir: &Path) -> std::io::Result<()> {
     let probe = dir.join(".rustnvr-write-test");
-    let ok = std::fs::write(&probe, b"ok").is_ok();
+    let written = std::fs::write(&probe, b"ok");
     let _ = std::fs::remove_file(&probe);
-    ok
+    written
+}
+
+/// Why a folder cannot be written to, in words (what to do about it).
+fn write_problem(e: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+    match e.kind() {
+        ErrorKind::NotFound => {
+            "ce dossier n'existe pas (RustNVR ne le crée pas : créez-le sur le disque ou le partage, ou choisissez un dossier existant)".to_owned()
+        }
+        ErrorKind::PermissionDenied => format!(
+            "permission refusée : le compte de RustNVR ({}) n'a pas le droit d'y écrire (droits du dossier, ou options du partage réseau : uid/gid, file_mode, dir_mode)",
+            run_as()
+        ),
+        ErrorKind::ReadOnlyFilesystem => "le disque ou le partage est en lecture seule".to_owned(),
+        ErrorKind::StorageFull => "le disque est plein".to_owned(),
+        _ => e.to_string(),
+    }
+}
+
+/// The account RustNVR runs as, `uid 1000` (`/proc/self/status`).
+fn run_as() -> String {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("Uid:"))
+                .and_then(|v| v.split_whitespace().nth(1).map(str::to_owned))
+        })
+        .map_or_else(|| "son utilisateur".to_owned(), |uid| format!("uid {uid}"))
 }
 
 impl Controller {
@@ -1749,17 +1816,49 @@ impl NvrControl for Controller {
                     "le point de stockage {id:?} est déclaré dans config.toml : retirez-le de ce fichier puis redémarrez RustNVR"
                 )));
             }
+            let name = |c: &CameraConfig| c.name.clone().unwrap_or_else(|| c.id.to_string());
+            // Cameras recording there keep it (the interface shows them and
+            // greys the button). Those that do not record only name it: the
+            // name is dropped, and the default destination is taken again
+            // when their recording is turned on.
             let users: Vec<String> = state
                 .configs
                 .iter()
-                .filter(|c| c.record.destinations.contains(&id))
-                .map(|c| c.name.clone().unwrap_or_else(|| c.id.to_string()))
+                .filter(|c| c.record.enabled && c.record.destinations.contains(&id))
+                .map(name)
                 .collect();
             if !users.is_empty() {
                 return Err(ControlError::Conflict(format!(
                     "utilisé par : {} — retirez-le d'abord de ces caméras",
                     users.join(", ")
                 )));
+            }
+            let in_file: Vec<String> = state
+                .configs
+                .iter()
+                .filter(|c| !c.managed && c.record.destinations.contains(&id))
+                .map(name)
+                .collect();
+            if !in_file.is_empty() {
+                return Err(ControlError::ReadOnly(format!(
+                    "nommé dans config.toml par : {} — retirez-le de ce fichier puis redémarrez RustNVR",
+                    in_file.join(", ")
+                )));
+            }
+            let mut configs = state.configs.clone();
+            let mut released = Vec::new();
+            for c in &mut configs {
+                if c.record.destinations.contains(&id) {
+                    c.record.destinations.retain(|d| *d != id);
+                    released.push(c.id.to_string());
+                }
+            }
+            // Cameras first: one naming a destination that no longer exists
+            // would make the configuration refused at the next start.
+            if !released.is_empty() {
+                self.0.save_cameras(&configs)?;
+                state.configs = configs;
+                info!(destination = %id, cameras = ?released, "storage destination dropped from cameras that do not record");
             }
             let mut storage = state.storage.clone();
             storage.destinations.remove(index);
@@ -1986,6 +2085,60 @@ impl NvrControl for Controller {
         Box::pin(async move { timelapse::stop(&camera, &day) })
     }
 
+    fn make_timelapse_rule(
+        &self,
+        camera: String,
+        rule: String,
+        name: String,
+    ) -> BoxFuture<'_, Result<(), ControlError>> {
+        Box::pin(async move {
+            if !self.0.ffmpeg_ok {
+                return Err(ControlError::Invalid(
+                    "FFmpeg n'a pas pu être lancé sur le serveur (voir live.ffmpeg)".to_owned(),
+                ));
+            }
+            let id = {
+                let state = self.0.state.lock().await;
+                state
+                    .configs
+                    .iter()
+                    .find(|c| c.id.as_str() == camera)
+                    .map(|c| c.id.clone())
+            }
+            .ok_or_else(|| ControlError::NotFound(format!("aucune caméra {camera:?}")))?;
+            timelapse_rules::make_now(self.0.clone(), id, rule, name)
+                .await
+                .map_err(ControlError::Invalid)
+        })
+    }
+
+    fn make_timelapse_once(
+        &self,
+        camera: String,
+        rule: rustnvr_core::timelapse::TimelapseRule,
+        name: String,
+    ) -> BoxFuture<'_, Result<(), ControlError>> {
+        Box::pin(async move {
+            if !self.0.ffmpeg_ok {
+                return Err(ControlError::Invalid(
+                    "FFmpeg n'a pas pu être lancé sur le serveur (voir live.ffmpeg)".to_owned(),
+                ));
+            }
+            let id = {
+                let state = self.0.state.lock().await;
+                state
+                    .configs
+                    .iter()
+                    .find(|c| c.id.as_str() == camera)
+                    .map(|c| c.id.clone())
+            }
+            .ok_or_else(|| ControlError::NotFound(format!("aucune caméra {camera:?}")))?;
+            timelapse_rules::make_once(self.0.clone(), id, rule, name)
+                .await
+                .map_err(ControlError::Invalid)
+        })
+    }
+
     fn set_updates(
         &self,
         check: bool,
@@ -2021,6 +2174,14 @@ impl NvrControl for Controller {
         file: Option<String>,
     ) -> BoxFuture<'_, Result<usize, ControlError>> {
         Box::pin(async move { replay::delete(&self.0, camera, day, file).await })
+    }
+
+    fn select_captures(
+        &self,
+        selection: rustnvr_api::CaptureSelection,
+        delete: bool,
+    ) -> BoxFuture<'_, Result<rustnvr_api::CapturesSelected, ControlError>> {
+        Box::pin(async move { replay::select(&self.0, selection, delete).await })
     }
 
     fn replay(
@@ -2239,6 +2400,9 @@ async fn start_web(
     }
     state.set_ffmpeg_available(shared.ffmpeg_ok);
     state.set_trusted_proxies(web.proxies().map_err(anyhow::Error::msg)?);
+    if let Some(dir) = shared.config_file.as_deref().and_then(|f| f.parent()) {
+        state.set_lang_dir(dir.join("lang"));
+    }
     // Test conversion on the graphics card (live.hwaccel), in the background.
     tokio::spawn(
         state
@@ -2375,7 +2539,9 @@ async fn log_events(mut rx: tokio::sync::broadcast::Receiver<NvrEvent>, cancel: 
                 | NvrEvent::StorageState { .. }
                 | NvrEvent::Presence { .. }
                 | NvrEvent::PictureState { .. }
-                | NvrEvent::MotionSettingsChanged { .. },
+                | NvrEvent::MotionSettingsChanged { .. }
+                | NvrEvent::EventClip { .. }
+                | NvrEvent::Timelapse(_),
             ) => {}
             Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                 warn!(skipped = n, "event logger lagging");
@@ -2703,4 +2869,24 @@ fn unix_now_ms() -> i64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn says_why_a_folder_cannot_be_written_to() {
+        let dir = tempfile::tempdir().expect("dir");
+        assert!(write_test(dir.path()).is_ok());
+        let missing = dir.path().join("rustnvr");
+        let e = write_test(&missing).expect_err("missing folder");
+        assert!(write_problem(&e).contains("n'existe pas"), "{e}");
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(
+            write_problem(&denied).contains("uid "),
+            "{}",
+            write_problem(&denied)
+        );
+    }
 }

@@ -118,9 +118,17 @@ async fn main() -> ExitCode {
 }
 
 async fn run(command: Command) -> anyhow::Result<ExitCode> {
+    // The key of the encrypted passwords, before any configuration is read.
+    rustnvr_core::sealed::init_from_env().map_err(anyhow::Error::msg)?;
     match command {
         Command::Run { config } => {
             let config = Config::load(&config)?;
+            if let Some(file) = &config.config_file {
+                let sealed = rustnvr_app::backup::seal_files(file);
+                if !sealed.is_empty() {
+                    tracing::info!(files = ?sealed, "passwords encrypted with the key of the environment");
+                }
+            }
             // Returns only when there is nothing to restart for.
             rustnvr_app::nvr::restart_with_intel_driver(&config);
             if config.cameras.is_empty() {

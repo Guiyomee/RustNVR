@@ -66,7 +66,7 @@ export function LivePlayer({
     const video = videoRef.current
     if (!video) return
     if (typeof MediaSource === 'undefined') {
-      setStatus({ kind: 'error', message: t('Ce navigateur ne prend pas en charge Media Source Extensions (iPhone notamment).', 'This browser does not support Media Source Extensions (iPhone in particular).') })
+      setStatus({ kind: 'error', message: t('livePlayer.thisBrowserDoesNotSupport') })
       return
     }
     let stopped = false
@@ -207,7 +207,7 @@ export function LivePlayer({
               // Conversion failure (e.g. FFmpeg missing): retrying will not help.
               stopped = true
               teardown()
-              setStatus({ kind: 'error', message: t(`Conversion H.264 impossible (${ev.reason.slice('transcode:'.length).trim()}).`, `H.264 conversion failed (${ev.reason.slice('transcode:'.length).trim()}).`) })
+              setStatus({ kind: 'error', message: t('livePlayer.h264ConversionFailedReason', { reason: ev.reason.slice('transcode:'.length).trim() }) })
               return
             }
             if (!opened) refusals += 1
@@ -249,8 +249,8 @@ export function LivePlayer({
             setMuted((m) => !m)
           }}
           onKeyDown={(e) => e.stopPropagation()}
-          aria-label={muted ? t('Activer le son du direct', 'Turn live sound on') : t('Couper le son du direct', 'Mute live sound')}
-          title={muted ? t('Activer le son', 'Turn sound on') : t('Couper le son', 'Mute')}
+          aria-label={muted ? t('livePlayer.turnLiveSoundOn') : t('livePlayer.muteLiveSound')}
+          title={muted ? t('livePlayer.turnSoundOn') : t('common.mute')}
           // About 44 px, easy to hit with a finger; above the wall's clock.
           className="absolute right-3 bottom-8 rounded-lg bg-black/60 p-2.5 text-white hover:bg-black/80"
         >
@@ -264,9 +264,9 @@ export function LivePlayer({
           {(
             <span
               className="rounded bg-black/60 px-1.5 py-0.5 text-[11px] text-fg/90"
-              title={t("Ce navigateur ne décode pas le codec de la caméra : le serveur convertit le direct en H.264 (l'enregistrement reste d'origine).", "This browser cannot decode the camera codec: the server converts the live view to H.264 (the recording stays original).")}
+              title={t('livePlayer.thisBrowserCannotDecodeThe')}
             >
-              {t('converti H.264', 'converted H.264')}
+              {t('livePlayer.convertedH264')}
             </span>
           )}
         </div>
@@ -276,10 +276,10 @@ export function LivePlayer({
           {status.kind === 'connecting' ? (
             <>
               <LoaderCircle className={`${large ? 'size-8' : 'size-6'} animate-spin text-muted`} aria-hidden />
-              <p className="text-sm text-muted">{t('Connexion au direct…', 'Connecting to the live view…')}</p>
+              <p className="text-sm text-muted">{t('livePlayer.connectingToTheLiveView')}</p>
               {status.refused && (
                 <p className={`max-w-md text-xs text-warn ${large ? '' : 'line-clamp-3'}`}>
-                  {t('Le serveur refuse la connexion du direct (WebSocket). Derrière un mandataire inverse, activez les WebSockets : case « Websockets Support » dans Nginx Proxy Manager.', 'The server refuses the live connection (WebSocket). Behind a reverse proxy, turn WebSockets on: « Websockets Support » in Nginx Proxy Manager.')}
+                  {t('livePlayer.theServerRefusesTheLive')}
                 </p>
               )}
             </>
@@ -287,11 +287,11 @@ export function LivePlayer({
             <>
               <MonitorX className={`${large ? 'size-9' : 'size-7'} text-warn`} aria-hidden />
               <p className="text-sm font-medium">
-                {status.kind === 'unsupported' ? t(`Ce navigateur ne décode pas le ${codecLabel(status.codec)}`, `This browser cannot decode ${codecLabel(status.codec)}`) : t('Direct impossible', 'Live view impossible')}
+                {status.kind === 'unsupported' ? t('livePlayer.thisBrowserCannotDecodeCodec', { codec: codecLabel(status.codec) }) : t('livePlayer.liveViewImpossible')}
               </p>
               <p className={`max-w-md text-xs text-muted ${large ? '' : 'line-clamp-3'}`}>
                 {status.kind === 'unsupported'
-                  ? t(`Codec ${status.codec}. Activez la conversion côté serveur (live.transcode), réglez la caméra en H.264, ou utilisez un navigateur qui décode ce codec.`, `Codec ${status.codec}. Turn on server-side conversion (live.transcode), set the camera to H.264, or use a browser that decodes this codec.`)
+                  ? t('livePlayer.codecCodecTurnOnServer', { codec: status.codec })
                   : status.message}
               </p>
             </>

@@ -35,7 +35,7 @@ const ATTEMPTS: u32 = 2;
 const CONVERT_TIMEOUT: Duration = Duration::from_secs(3 * 3600);
 
 /// One time-lapse at a time (the nightly ones and those asked from the API).
-static ONE_AT_A_TIME: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+pub(super) static ONE_AT_A_TIME: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
 /// Start and end (ms since the Unix epoch) of a local day.
 fn day_bounds(day: jiff::civil::Date) -> Option<(i64, i64)> {
@@ -61,7 +61,7 @@ fn yesterday() -> Option<jiff::civil::Date> {
 }
 
 /// Storage destinations with a folder of their own: `(id, root)`.
-fn roots(shared: &Shared) -> Vec<(String, PathBuf)> {
+pub(super) fn roots(shared: &Shared) -> Vec<(String, PathBuf)> {
     shared
         .api
         .get()
@@ -119,7 +119,18 @@ pub(super) async fn make(
         }
     }
     match &result {
-        Ok(_) => report(shared, camera, &name, None),
+        Ok(path) => {
+            report(shared, camera, &name, None);
+            super::timelapse_rules::announce(
+                shared,
+                camera,
+                ("", "Quotidien"),
+                &name,
+                path,
+                &format!("/api/v1/cameras/{camera}/timelapses/{name}"),
+            )
+            .await;
+        }
         Err(e) if e == STOPPED => {
             report(shared, camera, &name, None);
             // What it left behind, wherever the day was being made.
@@ -139,12 +150,12 @@ pub(super) async fn make(
 pub(super) const STOPPED: &str = "arrêté";
 
 /// Time-lapses waiting or being made: `(camera, day)` → their stop.
-type Running = HashMap<(String, String), (u64, CancellationToken)>;
+pub(super) type Running = HashMap<(String, String), (u64, CancellationToken)>;
 static RUNNING: std::sync::LazyLock<std::sync::Mutex<Running>> =
     std::sync::LazyLock::new(Default::default);
-static NEXT_JOB: AtomicU64 = AtomicU64::new(1);
+pub(super) static NEXT_JOB: AtomicU64 = AtomicU64::new(1);
 
-fn running() -> std::sync::MutexGuard<'static, Running> {
+pub(super) fn running() -> std::sync::MutexGuard<'static, Running> {
     RUNNING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -441,7 +452,12 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
             {
                 continue;
             }
-            match make(&shared, &camera, day).await {
+            // Stopped at once on shutdown (FFmpeg is killed with its future).
+            let made = tokio::select! {
+                () = cancel.cancelled() => return,
+                m = make(&shared, &camera, day) => m,
+            };
+            match made {
                 // Stopped from the interface: not made again tonight.
                 Err(e) if e == STOPPED => {
                     failed.insert(key, ATTEMPTS);

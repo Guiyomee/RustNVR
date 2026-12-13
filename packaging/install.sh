@@ -184,6 +184,25 @@ SRC=$(find "$WORK" -mindepth 1 -maxdepth 1 -type d -name 'rustnvr-*' | head -n 1
 NEW_VERSION=$("$SRC/bin/rustnvr" --version 2>/dev/null | awk '{print $2}') \
     || die "le programme de l'archive ne démarre pas sur ce système"
 
+# The install.sh of the archive does the installation when it differs from
+# this one (the rustnvr-update of the previous version): a fix of the
+# installation (rights of the service, devices…) applies with the update that
+# brings it, not one update later. It runs as a child: this script keeps its
+# folder to remove and the state of an update asked from the interface. The
+# whole block is read before it runs: the child replaces this file.
+if [ -z "${RUSTNVR_HANDED_OVER:-}" ] && [ -f "$SRC/install.sh" ] && ! cmp -s "$SRC/install.sh" "$0"; then
+    HANDOVER=(--archive "$ARCHIVE" --port "$PORT")
+    if [ "$ROOT" != / ]; then
+        HANDOVER+=(--root "$ROOT")
+    elif [ "$START" = 0 ]; then
+        HANDOVER+=(--no-start)
+    fi
+    code=0
+    RUSTNVR_HANDED_OVER=1 RUSTNVR_SOURCE=$SOURCE RUSTNVR_REPO=$REPO \
+        bash "$SRC/install.sh" "${HANDOVER[@]}" || code=$?
+    exit "$code"
+fi
+
 FIRST=1
 [ -x "$BIN/rustnvr" ] && FIRST=0
 OLD_VERSION=""
@@ -287,16 +306,30 @@ install -m 0644 "$SRC/rustnvr.service" "$UNIT"
 for unit in rustnvr-update.path rustnvr-update.service; do
     [ -f "$SRC/$unit" ] && install -m 0644 "$SRC/$unit" "$(dirname "$UNIT")/$unit"
 done
-# A graphics card (H.264 conversions) or a webcam (USB cameras): the service
-# must see /dev (PrivateDevices=yes hides it); the rest of the hardening
-# stays. Checked again at each update: a device added later is picked up.
+# A graphics card (H.264 conversions), a webcam (USB cameras) or a Google
+# Coral (object recognition): the service must see /dev (PrivateDevices=yes
+# hides it); the rest of the hardening stays. Checked again at each update:
+# a device added later is picked up.
+# A Coral: USB before (1a6e:089a) or after (18d1:9302) its first use, PCIe
+# (/dev/apex_N), or a container given the USB bus (rustnvr-lxc.sh --coral,
+# the Coral maybe not plugged in yet): an LXC has no /dev/bus/usb otherwise.
+has_coral() {
+    local d
+    compgen -G "$ROOT/dev/apex_*" >/dev/null && return 0
+    for d in "$ROOT"/sys/bus/usb/devices/*; do
+        case "$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null)" in
+            1a6e:089a | 18d1:9302) return 0 ;;
+        esac
+    done
+    [ -d "$ROOT/dev/bus/usb" ] && [ "$ROOT" = / ] && systemd-detect-virt -cq 2>/dev/null
+}
 DROPIN=$UNIT.d/devices.conf
 if compgen -G "$ROOT/dev/dri/renderD*" >/dev/null || compgen -G "$ROOT/dev/nvidia[0-9]*" >/dev/null \
-    || compgen -G "$ROOT/dev/video*" >/dev/null; then
+    || compgen -G "$ROOT/dev/video*" >/dev/null || has_coral; then
     install -d -m 0755 "$UNIT.d"
-    printf '%s\n' "# Written by install.sh: a graphics card or a webcam is present." \
+    printf '%s\n' "# Written by install.sh: a graphics card, a webcam or a Google Coral is present." \
         "[Service]" "PrivateDevices=no" > "$DROPIN"
-    say "Carte graphique ou webcam présente : accès à /dev donné au service"
+    say "Carte graphique, webcam ou Google Coral présent : accès à /dev donné au service"
 else
     rm -f "$DROPIN"
 fi

@@ -5,6 +5,11 @@
 #   scripts/release.sh 2026.11.05 [--notes notes.md] [--out DIR]
 #                      [--previous OLD.tar.gz] [--github ../GitHub/RustNVR]
 #   scripts/release.sh --rehearse    # the same for the current version, nothing published
+#   scripts/release.sh --rehearse --x86-only
+#                                    # a test archive for the LXC during development:
+#                                    # x86-64 only, tests with the FFmpeg of Debian 13
+#                                    # (the LXC's; Gitea's CI runs Ubuntu 24.04), first
+#                                    # installation on Debian 13; the release does it all
 #   scripts/release.sh --github-only --github ../GitHub/RustNVR
 #                                    # step 6 alone, once built and released on Gitea
 #   scripts/release.sh --github-only --github ../GitHub/RustNVR --github-branch beta
@@ -13,6 +18,8 @@
 #   ... --github-only ... --from 365ca31
 #                                    # exports that older commit of main (the one
 #                                    # rehearsed) instead of HEAD; same version
+#   ... --github-accept              # commits made on GitHub since the last
+#                                    # export were taken into Gitea: export anyway
 #
 # 1. checks: clean tree pushed to origin/main, version of Cargo.toml, tag free;
 # 2. exports HEAD with LF line endings (git archive) and refuses any CR in it
@@ -30,14 +37,16 @@
 # 5. copies the archives, their .sha256 and the notes to --out (default
 #    dist-release/VERSION);
 # 6. with --github: the same code in the GitHub clone, without the internal
-#    files, committed there but never pushed.
+#    files, committed there but never pushed; refused while GitHub has
+#    commits of its own since the last export (--github-accept).
 # Publishing (tag, release, push) stays a deliberate step.
 set -euo pipefail
 
 say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31mErreur :\033[0m %s\n' "$*" >&2; exit 1; }
 
-VERSION="" NOTES="" OUT="" PREVIOUS="" GITHUB="" REHEARSE=0 GITHUB_ONLY=0 GITHUB_BRANCH=main FROM=HEAD
+VERSION="" NOTES="" OUT="" PREVIOUS="" GITHUB="" REHEARSE=0 GITHUB_ONLY=0 GITHUB_BRANCH=main FROM=HEAD GITHUB_ACCEPT=0
+X86_ONLY=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --notes) NOTES=${2:?}; shift 2 ;;
@@ -47,12 +56,16 @@ while [ $# -gt 0 ]; do
         --github-only) GITHUB_ONLY=1; shift ;;
         --github-branch) GITHUB_BRANCH=${2:?}; shift 2 ;;
         --from) FROM=${2:?}; shift 2 ;;
+        --github-accept) GITHUB_ACCEPT=1; shift ;;
         --rehearse) REHEARSE=1; shift ;;
-        -h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --x86-only) X86_ONLY=1; shift ;;
+        -h|--help) sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*) die "option inconnue : $1 (--help)" ;;
         *) VERSION=$1; shift ;;
     esac
 done
+[ "$X86_ONLY" = 0 ] || [ "$REHEARSE" = 1 ] \
+    || die "--x86-only : seulement avec --rehearse (une release fait toutes les archives)"
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -70,7 +83,7 @@ CURRENT=$(printf '%s.%s.%02d%s' "$Y" "$M" "$N" "$SUFFIX")
 
 # Kept out of the public copy: notes for the maintainers and the homelab setup.
 INTERNAL=(CLAUDE.md ROADMAP.md compose.homelab.yaml
-    docs/CAHIER_DES_CHARGES.md docs/MESURES.md docs/PROCEDURE.md docs/VERIFICATION.md
+    docs/ACCUEIL.md docs/CAHIER_DES_CHARGES.md docs/FONCTIONNEMENT.md docs/MESURES.md docs/PROCEDURE.md docs/VERIFICATION.md
     scripts/push-image.sh .claude .gitea)
 
 # Step 6: HEAD replaces the files of the GitHub clone $GITHUB, without the
@@ -91,13 +104,24 @@ export_github() {
                 git checkout -q -B "$GITHUB_BRANCH" origin/main
             fi
         fi
+        # Commits made on GitHub since the last export (a merged pull
+        # request, an edit on the website) would vanish under this export,
+        # or a tag would name code Gitea never had (v2026.11.06): take them
+        # into Gitea first, then confirm with --github-accept.
+        LAST=$(git log -1 --format=%H -E --grep='^RustNVR [0-9]{4}\.' HEAD || true)
+        EXTRA=$(git log --format='%h %an : %s' ${LAST:+"$LAST.."}HEAD)
+        if [ -n "$LAST" ] && [ -n "$EXTRA" ] && [ "$GITHUB_ACCEPT" = 0 ]; then
+            die "commits sur GitHub ($GITHUB_BRANCH) depuis le dernier export, à reprendre dans Gitea puis --github-accept :
+$EXTRA"
+        fi
         git rm -r -q --cached .
         find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
         git -C "$ROOT" -c core.autocrlf=false archive "$FROM" | tar -x
         # GitHub's own files, kept here in packaging/github: its workflows,
-        # Dependabot and its compose.yaml (published image).
+        # Dependabot, issue forms and its compose.yaml (published image).
         mkdir .github
         mv packaging/github/workflows packaging/github/dependabot.yml .github/
+        [ ! -d packaging/github/ISSUE_TEMPLATE ] || mv packaging/github/ISSUE_TEMPLATE .github/
         mv packaging/github/compose.yaml compose.yaml
         rm -rf packaging/github "${INTERNAL[@]}"
         git add -A
@@ -156,6 +180,12 @@ run() {
 }
 
 # --- 1. Checks -------------------------------------------------------------------
+# Development test archive: x86-64 only, one FFmpeg (the LXC's Debian 13).
+ARCHS="x86_64 aarch64" FFMPEG_IMAGES="debian:12 ubuntu:24.04 debian:13" INSTALL_ON="12 13"
+if [ "$X86_ONLY" = 1 ]; then
+    ARCHS=x86_64 FFMPEG_IMAGES=debian:13 INSTALL_ON=13
+    say "Archive de test x86-64 seulement (--x86-only) : pas d'ARM, FFmpeg de Debian 13"
+fi
 if [ "$REHEARSE" = 1 ]; then
     VERSION=${VERSION:-$CURRENT}
     say "Répétition pour $VERSION : rien n'est publié"
@@ -222,7 +252,7 @@ run -e CARGO_BUILD_JOBS -v rnvr-cargo-registry:/usr/local/cargo/registry -v rnvr
 # The time-lapse of 2026.11.10 failed with the FFmpeg 6.1 of GitHub only: the
 # tests that run FFmpeg (motion, segments read back, live view, conversions,
 # time-lapse, webcams) go through the three versions users have.
-for image in debian:12 ubuntu:24.04 debian:13; do
+for image in $FFMPEG_IMAGES; do
     say "Tests avec le FFmpeg de $image"
     run -v rnvr-bookworm-target:/target -v "$(host "$WORK/src"):/src" "$image" bash -c '
         set -uo pipefail
@@ -248,12 +278,12 @@ bash "$WORK/src/scripts/fetch-onnxruntime.sh" x86_64 "$WORK/dist/ort" >/dev/null
 # official build of its C library; ≈ 10 min per architecture the first
 # time, its build kept in the rnvr-tflite-work volume), and libedgetpu
 # (fixed SHA-256), for both archives, as release.yml does on GitHub.
-say "Google Coral : TensorFlow Lite et libedgetpu (x86-64 et ARM 64 bits)"
-run -v rnvr-tflite-work:/work -v "$(host "$WORK/src"):/src" -v "$(host "$WORK/dist"):/out" debian:12 bash -c '
+say "Google Coral : TensorFlow Lite et libedgetpu ($ARCHS)"
+run -e ARCHS="$ARCHS" -v rnvr-tflite-work:/work -v "$(host "$WORK/src"):/src" -v "$(host "$WORK/dist"):/out" debian:12 bash -c '
     set -euo pipefail
     apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl git \
         cmake ninja-build g++ python3 g++-aarch64-linux-gnu binutils-aarch64-linux-gnu >/dev/null
-    for arch in x86_64 aarch64; do
+    for arch in $ARCHS; do
         RUSTNVR_TFLITE_WORK=/work bash /src/scripts/build-tflite.sh $arch /out/tflite-$arch > /tmp/tflite.log 2>&1 \
             || { tail -n 40 /tmp/tflite.log; exit 1; }
         bash /src/scripts/fetch-libedgetpu.sh $arch /out/edgetpu-$arch >/dev/null
@@ -267,6 +297,8 @@ ls "$WORK/dist/archive/"*-linux-x86_64.tar.gz >/dev/null || die "archive non pro
 
 # ARM 64-bit (Raspberry Pi 4 and 5…): cross-compiled from the same Debian 12,
 # the code being the one tested above.
+ARM_EMULATED=0
+if [ "$X86_ONLY" = 0 ]; then
 say "Programme ARM 64 bits (aarch64, compilé depuis Debian 12)"
 run -e CARGO_BUILD_JOBS -v rnvr-cargo-registry:/usr/local/cargo/registry -v rnvr-arm-target:/target \
     -v "$(host "$WORK/src"):/src" -v "$(host "$WORK/dist"):/out" rust:1-bookworm bash -c '
@@ -291,11 +323,11 @@ run -v "$(host "$WORK/src"):/src" -v "$(host "$WORK/dist"):/out" debian:12 bash 
 ls "$WORK/dist/archive/"*-linux-aarch64.tar.gz >/dev/null || die "archive ARM non produite"
 # Run on ARM only when this machine emulates it (QEMU binfmt), e.g. after
 # docker run --privileged --rm tonistiigi/binfmt --install arm64
-ARM_EMULATED=0
 if PLATFORM=linux/arm64 run debian:12 true >/dev/null 2>&1; then ARM_EMULATED=1; fi
+fi
 
 # --- 4. Tests ----------------------------------------------------------------------
-for debian in 12 13; do
+for debian in $INSTALL_ON; do
     say "Installation neuve sur Debian $debian"
     run -v "$(host "$WORK/dist/archive"):/dist:ro" -v "$(host "$WORK/src/scripts/release"):/t:ro" \
         "debian:$debian" bash /t/test-install.sh 2>&1 | grep -v "^debconf:" | tail -n 3
@@ -306,7 +338,7 @@ if [ "$ARM_EMULATED" = 1 ]; then
         PLATFORM=linux/arm64 run -v "$(host "$WORK/dist/archive"):/dist:ro" -v "$(host "$WORK/src/scripts/release"):/t:ro" \
             "debian:$debian" bash /t/test-install.sh 2>&1 | grep -v "^debconf:" | tail -n 3
     done
-else
+elif [ "$X86_ONLY" = 0 ]; then
     say "Archive ARM 64 non essayée : cette machine n'émule pas ARM (QEMU)"
 fi
 if [ -n "$PREVIOUS" ]; then

@@ -19,14 +19,14 @@ export function RebootButton({ camera }: { camera: Camera }) {
   const [busy, setBusy] = useState(false)
   if (!camera.ptz) return null
   const reason = demo
-    ? t('Indisponible en mode démo.', 'Not available in demo mode.')
-    : (readOnly ?? (!canManage ? t('Ce serveur ne permet pas de piloter les caméras.', 'This server cannot drive the cameras.') : busy ? t('Redémarrage demandé…', 'Restart asked…') : null))
+    ? t('common.notAvailableInDemoMode')
+    : (readOnly ?? (!canManage ? t('rebootButton.thisServerCannotDriveThe') : busy ? t('rebootButton.restartAsked') : null))
   const reboot = async () => {
     setAsking(false)
     setBusy(true)
     try {
       const { message } = await rebootCamera(camera.id)
-      source.store.notify('info', t(`${camera.name} redémarre${message ? ` (${message})` : ''} : de retour dans une à deux minutes.`, `${camera.name} is restarting${message ? ` (${message})` : ''}: back in one or two minutes.`), camera.id)
+      source.store.notify('info', t('rebootButton.nameIsRestartingMessageBack', { name: camera.name, message: message ? ` (${message})` : '' }), camera.id)
     } catch (e) {
       source.store.notify('error', `${camera.name} : ${describeError(e)}`, camera.id)
     } finally {
@@ -36,17 +36,14 @@ export function RebootButton({ camera }: { camera: Camera }) {
   return (
     <>
       <Button icon={<RotateCcw className="size-4" />} disabledReason={reason} onClick={() => setAsking(true)}>
-        {t('Redémarrer la caméra', 'Restart the camera')}
+        {t('rebootButton.restartTheCamera')}
       </Button>
       <ConfirmDialog
         open={asking}
         danger
-        title={t('Redémarrer la caméra ?', 'Restart the camera?')}
-        confirmLabel={t('Redémarrer', 'Restart')}
-        message={t(
-          `${camera.name} redémarre elle-même (par ONVIF) : pas d’image ni d’enregistrement pendant une à deux minutes. Il faut un compte administrateur de la caméra.`,
-          `${camera.name} restarts itself (through ONVIF): no picture nor recording for one or two minutes. It needs an administrator account of the camera.`,
-        )}
+        title={t('rebootButton.restartTheCamera2')}
+        confirmLabel={t('rebootButton.restart')}
+        message={t('rebootButton.nameRestartsItselfThroughONVIF', { name: camera.name })}
         onCancel={() => setAsking(false)}
         onConfirm={() => void reboot()}
       />

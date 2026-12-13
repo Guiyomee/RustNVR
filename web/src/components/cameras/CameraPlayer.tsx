@@ -77,7 +77,7 @@ export const CameraPlayer = memo(function CameraPlayer({
 function Paused({ large }: { large: boolean }) {
   return (
     <div className="flex h-full w-full items-center justify-center bg-bg-2 p-4 text-center">
-      <p className={`text-muted ${large ? 'text-sm' : 'text-xs'}`}>{t("Direct en pause (caméra hors de l'écran ou onglet masqué)", "Live view paused (camera off screen or tab hidden)")}</p>
+      <p className={`text-muted ${large ? 'text-sm' : 'text-xs'}`}>{t('cameraPlayer.liveViewPausedCameraOff')}</p>
     </div>
   )
 }
@@ -85,22 +85,22 @@ function Paused({ large }: { large: boolean }) {
 function StatusPanel({ camera, liveAvailable, large }: { camera: Camera; liveAvailable: boolean; large: boolean }) {
   const iconCls = large ? 'size-10' : 'size-7'
   let icon = <MonitorOff className={`${iconCls} text-muted`} aria-hidden />
-  let title = t('Direct vidéo non disponible', 'Live video not available')
+  let title = t('cameraPlayer.liveVideoNotAvailable')
   let detail = liveAvailable
-    ? t('Aucune image pour le moment.', 'No picture yet.')
-    : t('Ce serveur RustNVR ne diffuse pas le direct (version antérieure). Les enregistrements sont visibles dans « Lecture ».', 'This RustNVR server does not stream the live view (older version). Recordings can be seen in « Playback ».')
+    ? t('cameraPlayer.noPictureYet')
+    : t('cameraPlayer.thisRustNVRServerDoesNot')
   if (camera.status === 'paused') {
     icon = <CirclePause className={`${iconCls} text-warn`} aria-hidden />
-    title = t('Caméra en pause', 'Camera paused')
-    detail = t('Ni connexion ni enregistrement jusqu’à la reprise (bouton « Reprendre ») ou au prochain redémarrage de RustNVR.', 'No connection nor recording until it is resumed (« Resume » button) or RustNVR restarts.')
+    title = t('cameraPlayer.cameraPaused')
+    detail = t('cameraPlayer.noConnectionNorRecordingUntil')
   } else if (camera.status === 'disabled') {
     icon = <CircleOff className={`${iconCls} text-muted`} aria-hidden />
-    title = t('Caméra désactivée', 'Camera off')
-    detail = t('Activez-la dans config.toml (enabled = true).', 'Turn it on in config.toml (enabled = true).')
+    title = t('cameraPlayer.cameraOff')
+    detail = t('cameraPlayer.turnItOnInConfig')
   } else if (camera.status !== 'online') {
     icon = <VideoOff className={`${iconCls} text-err`} aria-hidden />
-    title = camera.status === 'connecting' ? t('Connexion en cours…', 'Connecting…') : t('Caméra hors ligne', 'Camera offline')
-    detail = camera.last_error ?? t('Aucun flux reçu pour le moment.', 'No stream received yet.')
+    title = camera.status === 'connecting' ? t('cameraPlayer.connecting') : t('cameraPlayer.cameraOffline')
+    detail = camera.last_error ?? t('cameraPlayer.noStreamReceivedYet')
   }
   return (
     <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-bg-2 p-4 text-center">
@@ -130,8 +130,8 @@ function DemoPreview({ camera, animate }: { camera: Camera; animate: boolean }) 
     return (
       <div className="relative h-full w-full overflow-hidden bg-bg-2">
         <img src={picture} alt="" decoding="async" className="absolute inset-0 h-full w-full object-cover" onError={() => setBroken(true)} />
-        <div className="absolute top-10 left-2.5 rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-warn uppercase" title={t('Photo libre de droits (CC0) : ce n’est pas une caméra.', 'Royalty-free photo (CC0): this is not a camera.')}>
-          {t('Image fixe · démo', 'Still picture · demo')}
+        <div className="absolute top-10 left-2.5 rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-warn uppercase" title={t('cameraPlayer.royaltyFreePhotoCC0This')}>
+          {t('cameraPlayer.stillPictureDemo')}
         </div>
         <div className="absolute bottom-2 left-2 rounded bg-black/55 px-1.5 py-0.5 font-mono text-[10px] text-fg/90 tabular">
           {animate ? <Clock /> : '--:--:--'}
@@ -157,7 +157,7 @@ function DemoPreview({ camera, animate }: { camera: Camera; animate: boolean }) 
       </svg>
       <div className="absolute inset-0 flex items-center justify-center">
         <span className="rounded bg-black/55 px-2 py-1 text-[10px] font-semibold tracking-widest text-warn uppercase">
-          {t('Prévisualisation de démonstration', 'Demo preview')}
+          {t('cameraPlayer.demoPreview')}
         </span>
       </div>
       <div className="absolute bottom-2 left-2 rounded bg-black/55 px-1.5 py-0.5 font-mono text-[10px] text-fg/90 tabular">

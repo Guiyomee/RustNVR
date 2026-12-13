@@ -103,7 +103,7 @@ curl -fsSLO https://raw.githubusercontent.com/Guiyomee/RustNVR/main/packaging/in
 sudo bash install.sh
 ```
 
-Puis `https://<serveur>:8080/`, compte `admin`. L'interface est en français et en anglais.
+Puis `https://<serveur>:8080/`, compte `admin`. L'interface est en français et en anglais ; d'autres langues s'ajoutent par un fichier de traduction ([comment traduire](web/src/locales/README.md), en anglais).
 
 > **Guide complet** dans le **[wiki](https://github.com/Guiyomee/RustNVR/wiki)** :
 > [Docker](https://github.com/Guiyomee/RustNVR/wiki/FR-Docker) ·
@@ -146,7 +146,7 @@ C'est un relevé instantané : l'IA de RustNVR ne travaille que pendant les mouv
 - **Recherche de caméras derrière un enregistreur (NVR)** : seul le canal 1 est trouvé ; réglez les autres caméras à la main (`channel=2`, `3`… dans l'adresse).
 - **Paquets vidéo mal formés** (fragments sans début, comme sur une Reolink E1) : ignorés, l'image reste abîmée jusqu'à l'image clé suivante. Sur une caméra qui ne marque pas non plus la fin de ses images (bit RTP « marker »), le client RTSP échoue au paquet suivant : la session est relancée.
 - **Rétention** par point de stockage et par caméra (âge, taille). L'index SQLite des enregistrements se reconstruit depuis les fichiers (au démarrage, puis toutes les 10 min) : un fichier copié à la main apparaît avec ce délai.
-- **Détection de mouvement** : nécessite FFmpeg ; un événement continue ≈ 1 s après la sortie d'un objet (le fond se réadapte) ; un objet qui s'immobilise cesse d'être détecté après ≈ 1 s ; ombres, feuillage et pluie peuvent déclencher : réglez la sensibilité et les zones (après la 2026.11.12 : « Ignorer les petites taches » et « Seulement si l'IA reconnaît un objet », par caméra). Un événement en cours lors d'un arrêt brutal est clos à sa date de début.
+- **Détection de mouvement** : nécessite FFmpeg ; un événement continue ≈ 1 s après la sortie d'un objet (le fond se réadapte) ; un objet qui s'immobilise cesse d'être détecté après ≈ 1 s ; ombres, feuillage et pluie peuvent déclencher : réglez la sensibilité et les zones (depuis la 2026.12.01 : « Ignorer les petites taches » et « Seulement si l'IA reconnaît un objet », par caméra). Un événement en cours lors d'un arrêt brutal est clos à sa date de début.
 - **Stockage distant** : NAS (écriture directe) ; S3 et SFTP par envoi des segments terminés (une minute de décalage avec des segments de 60 s), sans relecture depuis le distant ni rétention côté distant (utilisez les règles de cycle de vie du bucket, ou un nettoyage sur le serveur SFTP). Le segment en cours lors d'une panne du NAS est récupéré quelques minutes après son retour.
 - **Direct WebRTC** : prototype, sans STUN/TURN : il faut un chemin UDP direct entre le navigateur et le serveur (réseau local ou VPN) ; une caméra H.265 passe par la conversion H.264 (FFmpeg). Testé seulement dans Edge.
 - **Interface** : le direct H.265 et sa relecture sont convertis en H.264 si le navigateur ne décode pas le H.265 (FFmpeg ; quelques secondes d'attente par fichier relu, image réduite à 1280 px de large) ; pas de direct sur iPhone (la relecture HLS y est prévue mais non testée) ; réseau (adresse, HTTPS) et caméras de config.toml modifiables uniquement dans `config.toml`. Une coupure entre deux segments (reconnexion, enregistrement sur mouvement) reste visible : le lecteur saute au bloc suivant. Le direct H.265 converti repasse parfois de la puce graphique Intel au processeur à son démarrage (il marche, avec plus de processeur).

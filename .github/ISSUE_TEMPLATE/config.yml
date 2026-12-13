@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Help and questions (Discord)
+    url: https://discord.gg/6aDKTM6pXY
+    about: Setup, a camera that does not connect, any question / Aide à l'installation et questions
+  - name: User guide (wiki)
+    url: https://github.com/Guiyomee/RustNVR/wiki
+    about: Install, configure and use RustNVR / Guide d'utilisation
+  - name: Security problem
+    url: https://github.com/Guiyomee/RustNVR/security/advisories/new
+    about: Report it privately, never in a public issue / En privé, jamais dans une issue publique

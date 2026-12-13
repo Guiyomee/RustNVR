@@ -60,7 +60,7 @@ export function Modal({ open, title, onClose, children, footer, wide = false, gu
         <div className="flex max-h-[85vh] flex-col">
           <header className="flex items-center justify-between border-b border-line px-5 py-3">
             <h2 className="font-semibold">{title}</h2>
-            <IconButton label={t('Fermer', 'Close')} icon={<X className="size-4" />} onClick={onClose} />
+            <IconButton label={t('common.close')} icon={<X className="size-4" />} onClick={onClose} />
           </header>
           <div className="overflow-y-auto px-5 py-4">{children}</div>
           {footer && <footer className="flex justify-end gap-2 border-t border-line px-5 py-3">{footer}</footer>}
@@ -74,7 +74,7 @@ export function ConfirmDialog({
   open,
   title,
   message,
-  confirmLabel = t('Confirmer', 'Confirm'),
+  confirmLabel = t('modal.confirm'),
   danger = false,
   onConfirm,
   onCancel,
@@ -94,7 +94,7 @@ export function ConfirmDialog({
       onClose={onCancel}
       footer={
         <>
-          <Button onClick={onCancel}>{t('Annuler', 'Cancel')}</Button>
+          <Button onClick={onCancel}>{t('common.cancel')}</Button>
           <Button variant={danger ? 'danger' : 'primary'} onClick={onConfirm}>
             {confirmLabel}
           </Button>

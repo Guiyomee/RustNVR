@@ -12,7 +12,7 @@
 //! | `<p>/<camera>/recording` | `ON` / `OFF` (recording enabled) | yes |
 //! | `<p>/<camera>/record_mode` | `Continu` / `Sur mouvement` / `Arrêté` | yes |
 //! | `<p>/<camera>/record_mode/set` | one of these, or `continuous` / `motion` / `off` (command) | — |
-//! | `<p>/<camera>/event/create` | `PRESS` or a number of seconds (command): a manual event | — |
+//! | `<p>/<camera>/event/create` | `PRESS` or a number of seconds (command): a manual event; `ON` opens one (an hour at most), `OFF` ends those running | — |
 //! | `<p>/<camera>/capture/take` | any payload (command): a picture now, on `capture` | — |
 //! | `<p>/<camera>/reboot` | any payload (command): restarts the camera (ONVIF) | — |
 //! | `<p>/<camera>/night` | `ON` / `OFF` (night vision: black and white picture), once known | yes |
@@ -24,6 +24,10 @@
 //! | `<p>/<camera>/notifications` | `ON` / `OFF` (notifications of its detections sent) | yes |
 //! | `<p>/<camera>/notifications/set` | `ON` / `OFF` (command) | — |
 //! | `<p>/<camera>/person` | `ON` / `OFF` (person recognized, optional AI) | yes |
+//! | `<p>/<camera>/vehicle` | `ON` / `OFF` (car, truck, bus, motorcycle, bicycle… recognized) | yes |
+//! | `<p>/<camera>/animal` | `ON` / `OFF` (dog, cat, bird… recognized) | yes |
+//! | `<p>/<camera>/clip_pending` | `ON` / `OFF` (the clip of an ended event is being made, `[mqtt.clips]`) | yes |
+//! | `<p>/<camera>/clip` | JSON of the last event clip made (`clip_url`, `id`, `start_ms`, `end_ms`, `objects`, `bytes`) | yes |
 //! | `<p>/<camera>/snapshot` | JPEG of the last event | yes |
 //! | `<p>/<camera>/<object>/snapshot` | JPEG of the last recognized object of that kind (`person`, `car`…), boxes drawn | yes |
 //! | `<p>/<camera>/event` | JSON of each event change | no |
@@ -53,7 +57,9 @@ use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject as _;
 use rustls::{ClientConfig, RootCertStore};
 use rustnvr_core::config::{MqttConfig, RecordMode};
-use rustnvr_core::{CameraId, DetectionEvent, EventBus, EventKind, NvrEvent, Secret, StreamRole};
+use rustnvr_core::{
+    CameraId, DetectionEvent, EventBus, EventClipState, EventKind, NvrEvent, Secret, StreamRole,
+};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -273,6 +279,9 @@ pub trait NvrView: Send + Sync + 'static {
     /// Starts an event of `seconds` on `camera` (command from MQTT); its
     /// identifier.
     fn manual_event(&self, camera: CameraId, seconds: u32) -> BoxFuture<'_, Result<i64, String>>;
+    /// Ends the manual events running on `camera` now (command `OFF` from
+    /// MQTT); how many there were.
+    fn end_manual_events(&self, camera: CameraId) -> BoxFuture<'_, Result<usize, String>>;
     /// Restarts `camera` through ONVIF (command from MQTT).
     fn reboot_camera(&self, camera: CameraId) -> BoxFuture<'_, Result<(), String>>;
     /// A picture of `camera` now, as a JPEG (command from MQTT).
@@ -301,6 +310,8 @@ pub struct MqttSettings {
     pub tls: bool,
     /// Certificate authority of the broker (PEM); system authorities otherwise.
     pub ca_file: Option<PathBuf>,
+    /// Event clips are made (`[mqtt.clips]`): their sensors are announced.
+    pub clips: bool,
 }
 
 impl MqttSettings {
@@ -323,6 +334,7 @@ impl MqttSettings {
             discovery_prefix: c.discovery.then(|| c.discovery_prefix.clone()),
             tls: c.tls,
             ca_file: c.ca_file.clone(),
+            clips: c.clips.enabled,
         })
     }
 }
@@ -422,7 +434,8 @@ pub fn spawn_mqtt(
         presence_labels: HashMap::new(),
         ptz_announced: HashSet::new(),
         ptz_moves_announced: HashSet::new(),
-        persons: HashSet::new(),
+        objects_on: HashSet::new(),
+        clips_making: HashMap::new(),
         person_counts: HashMap::new(),
         dropped: 0,
     };
@@ -577,6 +590,28 @@ fn parse_record_mode(payload: &[u8]) -> Option<Option<RecordMode>> {
         .map(|(_, mode)| *mode)
 }
 
+/// What a manual event command asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum ManualCommand {
+    /// An event of so many seconds.
+    Start(u32),
+    /// The end of those running (`OFF`).
+    End,
+}
+
+/// A manual event command: `ON` opens one for an hour at most (until
+/// `OFF`), `OFF` ends those running, else [`event_seconds`].
+fn event_command(payload: &[u8]) -> ManualCommand {
+    let text = std::str::from_utf8(payload).unwrap_or("").trim();
+    if text.eq_ignore_ascii_case("on") {
+        ManualCommand::Start(MAX_MANUAL_EVENT_SECONDS)
+    } else if text.eq_ignore_ascii_case("off") {
+        ManualCommand::End
+    } else {
+        ManualCommand::Start(event_seconds(payload))
+    }
+}
+
 /// Length of a manual event: a number of seconds (1 to an hour), else the
 /// default (the `PRESS` of a Home Assistant button).
 fn event_seconds(payload: &[u8]) -> u32 {
@@ -648,6 +683,75 @@ fn event_json(e: &DetectionEvent) -> String {
     .to_string()
 }
 
+/// JSON of a ready event clip (`<p>/<camera>/clip`).
+fn clip_json(e: &DetectionEvent, url: &str, bytes: u64) -> String {
+    let mut objects: Vec<&str> = e.objects.iter().map(|o| o.label.as_str()).collect();
+    objects.sort_unstable();
+    objects.dedup();
+    serde_json::json!({
+        "id": e.id,
+        "camera": e.camera.as_str(),
+        "start_ms": e.start_ms,
+        "end_ms": e.end_ms,
+        "objects": objects,
+        "clip_url": url,
+        "bytes": bytes,
+    })
+    .to_string()
+}
+
+/// The message of a time-lapse video ready.
+fn timelapse_json(t: &rustnvr_core::TimelapseReady) -> String {
+    serde_json::json!({
+        "camera": t.camera.as_str(),
+        "rule": t.rule,
+        "rule_name": t.rule_name,
+        "video": t.video,
+        "path": t.path,
+        "url": t.url,
+        "bytes": t.bytes,
+    })
+    .to_string()
+}
+
+/// Object sensors of a camera: topic level and the labels that turn it on
+/// (same groups as the interface, `web/src/lib/objects.ts`).
+const OBJECT_SENSORS: &[(&str, &[&str])] = &[
+    ("person", &["person"]),
+    (
+        "vehicle",
+        &[
+            "car",
+            "truck",
+            "bus",
+            "motorcycle",
+            "bicycle",
+            "boat",
+            "train",
+            "airplane",
+        ],
+    ),
+    (
+        "animal",
+        &[
+            "dog", "cat", "bird", "horse", "sheep", "cow", "bear", "elephant", "zebra", "giraffe",
+        ],
+    ),
+];
+
+/// Next state of an object sensor: the payloads to publish and whether it
+/// stays ON. `ongoing`: the event goes on; `seen`: the object is on its
+/// last picture analysed; `on`: the sensor is ON.
+fn object_sensor_step(ongoing: bool, seen: bool, on: bool) -> (&'static [&'static str], bool) {
+    match (ongoing, seen, on) {
+        (true, true, false) => (&["ON"], true),
+        (false, _, true) => (&["OFF"], false),
+        // Recognized after the end of its event: a short ON then OFF.
+        (false, true, false) => (&["ON", "OFF"], false),
+        (_, _, on) => (&[], on),
+    }
+}
+
 struct Client {
     client: AsyncClient,
     topics: Topics,
@@ -656,8 +760,11 @@ struct Client {
     status: watch::Sender<MqttStatus>,
     /// Cameras whose discovery and state are published.
     announced: HashSet<CameraId>,
-    /// Cameras whose « person » sensor is ON.
-    persons: HashSet<CameraId>,
+    /// Object sensors that are ON: camera and topic level of the sensor
+    /// (`person`, `vehicle`, `animal`).
+    objects_on: HashSet<(CameraId, &'static str)>,
+    /// Event clips being made, per camera (absent: none).
+    clips_making: HashMap<CameraId, usize>,
     /// Persons on the last picture analysed of the ongoing event, per camera
     /// (absent: 0), as published on `person_count`.
     person_counts: HashMap<CameraId, usize>,
@@ -690,9 +797,13 @@ impl Client {
 
     fn publish_camera(&mut self, c: &CameraView) {
         if let Some(prefix) = self.settings.discovery_prefix.clone() {
-            for (topic, payload) in
-                discovery::camera_configs(&prefix, &self.settings.client_id, &self.topics, c)
-            {
+            for (topic, payload) in discovery::camera_configs(
+                &prefix,
+                &self.settings.client_id,
+                &self.topics,
+                c,
+                self.settings.clips,
+            ) {
                 self.publish(topic, true, payload);
             }
         }
@@ -721,12 +832,19 @@ impl Client {
             self.publish(topic, true, on_off(night));
         }
         if c.person_detection {
-            let on = self.persons.contains(&c.id);
-            let topic = self.topics.camera(&c.id, "person");
-            self.publish(topic, true, on_off(on));
+            for (what, _) in OBJECT_SENSORS {
+                let on = self.objects_on.contains(&(c.id.clone(), *what));
+                let topic = self.topics.camera(&c.id, what);
+                self.publish(topic, true, on_off(on));
+            }
             let count = self.person_counts.get(&c.id).copied().unwrap_or(0);
             let topic = self.topics.camera(&c.id, "person_count");
             self.publish(topic, true, count.to_string());
+        }
+        if self.settings.clips {
+            let making = self.clips_making.contains_key(&c.id);
+            let topic = self.topics.camera(&c.id, "clip_pending");
+            self.publish(topic, true, on_off(making));
         }
         self.publish_presence(c);
         self.publish_ptz(c);
@@ -851,6 +969,11 @@ impl Client {
             "night",
             "person",
             "person_count",
+            "vehicle",
+            "animal",
+            "clip",
+            "clip_pending",
+            "timelapse",
         ] {
             let topic = self.topics.camera(id, what);
             self.publish(topic, true, Vec::new());
@@ -858,10 +981,11 @@ impl Client {
     }
 
     /// Publishes cameras added since the last call and removes deleted ones.
-    /// « Person » sensor: ON while an event with a recognized person is
-    /// ongoing; a person recognized after the end of its event gives a
-    /// short ON then OFF (enough to trigger automations).
-    fn update_person(&mut self, e: &DetectionEvent) {
+    /// Object sensors (« person », « vehicle », « animal »): ON while an
+    /// event with such a recognized object is ongoing; an object recognized
+    /// after the end of its event gives a short ON then OFF (enough to
+    /// trigger automations).
+    fn update_objects(&mut self, e: &DetectionEvent) {
         // How many: on the last picture analysed, 0 once the event ended.
         let count = if e.end_ms.is_none() {
             e.objects.iter().filter(|o| o.label == "person").count()
@@ -877,23 +1001,43 @@ impl Client {
             let topic = self.topics.camera(&e.camera, "person_count");
             self.publish(topic, true, count.to_string());
         }
-        let person = e.objects.iter().any(|o| o.label == "person");
-        let on = self.persons.contains(&e.camera);
-        let topic = self.topics.camera(&e.camera, "person");
-        match (e.end_ms.is_none(), person, on) {
-            (true, true, false) => {
-                self.persons.insert(e.camera.clone());
-                self.publish(topic, true, "ON");
+        for (what, labels) in OBJECT_SENSORS {
+            let seen = e.objects.iter().any(|o| labels.contains(&o.label.as_str()));
+            let key = (e.camera.clone(), *what);
+            let on = self.objects_on.contains(&key);
+            let (payloads, now_on) = object_sensor_step(e.end_ms.is_none(), seen, on);
+            if now_on {
+                self.objects_on.insert(key);
+            } else {
+                self.objects_on.remove(&key);
             }
-            (false, _, true) => {
-                self.persons.remove(&e.camera);
-                self.publish(topic, true, "OFF");
+            for payload in payloads {
+                let topic = self.topics.camera(&e.camera, what);
+                self.publish(topic, true, *payload);
             }
-            (false, true, false) => {
-                self.publish(topic.clone(), true, "ON");
-                self.publish(topic, true, "OFF");
-            }
-            _ => {}
+        }
+    }
+
+    /// « Clip en cours » ON while a clip of the camera is being made; the
+    /// ready clip on `clip` (retained: the last one).
+    fn update_clip(&mut self, event: &DetectionEvent, state: &EventClipState) {
+        let before = self.clips_making.get(&event.camera).copied().unwrap_or(0);
+        let after = match state {
+            EventClipState::Making => before + 1,
+            EventClipState::Ready { .. } | EventClipState::Failed => before.saturating_sub(1),
+        };
+        if after == 0 {
+            self.clips_making.remove(&event.camera);
+        } else {
+            self.clips_making.insert(event.camera.clone(), after);
+        }
+        if let EventClipState::Ready { url, bytes } = state {
+            let topic = self.topics.camera(&event.camera, "clip");
+            self.publish(topic, true, clip_json(event, url, *bytes));
+        }
+        if (before == 0) != (after == 0) {
+            let topic = self.topics.camera(&event.camera, "clip_pending");
+            self.publish(topic, true, on_off(after > 0));
         }
     }
 
@@ -915,6 +1059,7 @@ impl Client {
                         &self.settings.client_id,
                         &self.topics,
                         c,
+                        self.settings.clips,
                     ) {
                         self.publish(topic, true, payload);
                     }
@@ -1025,10 +1170,16 @@ impl Client {
             return;
         }
         if let Some(camera) = self.topics.camera_command(topic, "event/create") {
-            let seconds = event_seconds(payload);
+            let command = event_command(payload);
             let view = self.view.clone();
             tokio::spawn(async move {
-                if let Err(e) = view.manual_event(camera.clone(), seconds).await {
+                let done = match command {
+                    ManualCommand::Start(seconds) => {
+                        view.manual_event(camera.clone(), seconds).await.map(|_| ())
+                    }
+                    ManualCommand::End => view.end_manual_events(camera.clone()).await.map(|_| ()),
+                };
+                if let Err(e) = done {
                     tracing::warn!(%camera, error = %e, "MQTT: manual event failed");
                 }
             });
@@ -1138,7 +1289,7 @@ impl Client {
                     let topic = self.topics.camera(&e.camera, "motion");
                     self.publish(topic, true, on_off(e.end_ms.is_none()));
                 }
-                self.update_person(&e);
+                self.update_objects(&e);
                 let topic = self.topics.camera(&e.camera, "event");
                 self.publish(topic, false, event_json(&e));
             }
@@ -1200,6 +1351,13 @@ impl Client {
                 self.publish(topic, true, present.to_string());
             }
             NvrEvent::StorageState { .. } => self.publish_system().await,
+            NvrEvent::EventClip { event, state } => self.update_clip(&event, &state),
+            // A time-lapse video ready: `<p>/<camera>/timelapse` (retained:
+            // the last one).
+            NvrEvent::Timelapse(t) => {
+                let topic = self.topics.camera(&t.camera, "timelapse");
+                self.publish(topic, true, timelapse_json(&t));
+            }
             // A journey between cameras, once ended: `<p>/journey`.
             NvrEvent::Journey(j) if j.ended => {
                 let topic = self.topics.system("journey");
@@ -1354,6 +1512,28 @@ mod tests {
             event_json(&e),
             r#"{"camera":"jardin","end_ms":null,"id":1,"kind":"motion","objects":[{"bbox":[0.25,0.25,0.5,0.75],"label":"person","score":0.87,"zone":"Allée"}],"ongoing":true,"score":0.06,"start_ms":10,"zones":[]}"#
         );
+        let ended = DetectionEvent {
+            end_ms: Some(9_000),
+            objects: vec![e.objects[0].clone(), e.objects[0].clone()],
+            ..e
+        };
+        assert_eq!(
+            clip_json(&ended, "http://nvr:8080/api/v1/clips/ab.mp4", 1234),
+            r#"{"bytes":1234,"camera":"jardin","clip_url":"http://nvr:8080/api/v1/clips/ab.mp4","end_ms":9000,"id":1,"objects":["person"],"start_ms":10}"#
+        );
+        let t = rustnvr_core::TimelapseReady {
+            camera: CameraId::new("jardin").expect("id"),
+            rule: "nuit".into(),
+            rule_name: "Nuit".into(),
+            video: "2026-W50".into(),
+            path: "/api/v1/cameras/jardin/timelapse-rules/nuit/2026-W50".into(),
+            url: None,
+            bytes: 99,
+        };
+        assert_eq!(
+            timelapse_json(&t),
+            r#"{"bytes":99,"camera":"jardin","path":"/api/v1/cameras/jardin/timelapse-rules/nuit/2026-W50","rule":"nuit","rule_name":"Nuit","url":null,"video":"2026-W50"}"#
+        );
     }
 
     #[test]
@@ -1448,6 +1628,16 @@ mod tests {
         assert_eq!(event_seconds(b"90"), 90);
         assert_eq!(event_seconds(b"0"), MANUAL_EVENT_SECONDS);
         assert_eq!(event_seconds(b"99999"), MANUAL_EVENT_SECONDS);
+        assert_eq!(
+            event_command(b"ON"),
+            ManualCommand::Start(MAX_MANUAL_EVENT_SECONDS)
+        );
+        assert_eq!(event_command(b" off "), ManualCommand::End);
+        assert_eq!(event_command(b"90"), ManualCommand::Start(90));
+        assert_eq!(
+            event_command(b"PRESS"),
+            ManualCommand::Start(MANUAL_EVENT_SECONDS)
+        );
         let mut cam = CameraView {
             id: CameraId::new("jardin").expect("id"),
             name: "Jardin".into(),
@@ -1474,6 +1664,34 @@ mod tests {
         for (name, mode) in RECORD_MODES {
             assert_eq!(parse_record_mode(name.as_bytes()), Some(mode));
         }
+    }
+
+    #[test]
+    fn object_sensors_follow_the_event() {
+        // Seen during the event: ON, stays ON, OFF at its end.
+        assert_eq!(object_sensor_step(true, true, false), (&["ON"][..], true));
+        assert_eq!(object_sensor_step(true, false, true), (&[][..], true));
+        assert_eq!(
+            object_sensor_step(false, false, true),
+            (&["OFF"][..], false)
+        );
+        // Recognized after the end: a pulse.
+        assert_eq!(
+            object_sensor_step(false, true, false),
+            (&["ON", "OFF"][..], false)
+        );
+        assert_eq!(object_sensor_step(true, false, false), (&[][..], false));
+        let group = |label: &str| {
+            OBJECT_SENSORS
+                .iter()
+                .find(|(_, labels)| labels.contains(&label))
+                .map(|(what, _)| *what)
+        };
+        assert_eq!(group("person"), Some("person"));
+        assert_eq!(group("truck"), Some("vehicle"));
+        assert_eq!(group("bicycle"), Some("vehicle"));
+        assert_eq!(group("cat"), Some("animal"));
+        assert_eq!(group("backpack"), None);
     }
 
     #[test]

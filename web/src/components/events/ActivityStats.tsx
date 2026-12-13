@@ -14,8 +14,8 @@ import { Segmented } from '../ui/Tabs'
 import { locale, t } from '../../lib/i18n'
 
 const PERIODS = [
-  { value: 7, label: t('7 jours', '7 days') },
-  { value: 30, label: t('30 jours', '30 days') },
+  { value: 7, label: t('activityStats.t7Days') },
+  { value: 30, label: t('activityStats.t30Days') },
 ] as const
 type Days = (typeof PERIODS)[number]['value']
 
@@ -102,7 +102,7 @@ function Ranking({ rows, label, empty }: { rows: { name: string; count: number }
 function fold(rows: { name: string; count: number }[]): { name: string; count: number }[] {
   if (rows.length <= TOP) return rows
   const rest = rows.slice(TOP - 1).reduce((s, r) => s + r.count, 0)
-  return [...rows.slice(0, TOP - 1), { name: t('Autres', 'Others'), count: rest }]
+  return [...rows.slice(0, TOP - 1), { name: t('activityStats.others'), count: rest }]
 }
 
 /** Événements → Activité: events by day, by hour, by camera and by object. */
@@ -127,10 +127,10 @@ export function ActivityStats({ names }: { names: (id: string) => string }) {
   return (
     <Card className="mb-4">
       <CardHeader
-        title={t('Activité', 'Activity')}
-        subtitle={t('Événements détectés, à l’heure du serveur', 'Detected events, in server time')}
+        title={t('activityStats.activity')}
+        subtitle={t('activityStats.detectedEventsInServerTime')}
         icon={<BarChart3 className="size-4" />}
-        actions={<Segmented label={t('Période', 'Period')} options={[...PERIODS]} value={days} onChange={setDays} />}
+        actions={<Segmented label={t('common.period')} options={[...PERIODS]} value={days} onChange={setDays} />}
       />
       {stats.error && !s ? (
         <ErrorState compact error={stats.error} onRetry={stats.reload} />
@@ -140,39 +140,39 @@ export function ActivityStats({ names }: { names: (id: string) => string }) {
         <div className="space-y-6 px-4 py-4">
           <div className="flex flex-wrap gap-x-8 gap-y-2 text-sm">
             <span>
-              <span className="text-2xl font-semibold">{formatNumber(s.total)}</span> <span className="text-muted">{t('événements en ', 'events in ')}{days}{t(' jours', ' days')}</span>
+              <span className="text-2xl font-semibold">{formatNumber(s.total)}</span> <span className="text-muted">{t('activityStats.eventsIn')}{days}{t('activityStats.days')}</span>
             </span>
             <span className="self-end text-muted">
-              {t('soit ', 'that is ')}{formatNumber(s.total / days, 1)}{t(' par jour · ', ' per day · ')}{formatNumber(s.total - s.without_object)}{t(' avec un objet reconnu', ' with a recognized object')}
+              {t('activityStats.thatIs')}{formatNumber(s.total / days, 1)}{t('activityStats.perDay')}{formatNumber(s.total - s.without_object)}{t('activityStats.withARecognizedObject')}
             </span>
           </div>
           <div className="grid gap-6 lg:grid-cols-2">
             <Columns
-              label={t('Par jour', 'Per day')}
+              label={t('activityStats.perDay2')}
               values={s.by_day.map((d) => d.count)}
               tick={(i) => (days === 7 || i % 5 === 0 || i === s.by_day.length - 1 ? dayFmt.format(parseDay(s.by_day[i]?.key ?? '')) : null)}
               tip={(i) => fullDayFmt.format(parseDay(s.by_day[i]?.key ?? ''))}
             />
-            <Columns label={t('Par heure de la journée', 'Per hour of the day')} values={s.by_hour} tick={(i) => (i % 6 === 0 ? `${i} h` : null)} tip={(i) => `${i} h – ${i + 1} h`} />
-            <Ranking label={t('Par caméra', 'Per camera')} rows={fold(s.by_camera.map((c) => ({ name: names(c.key), count: c.count })))} empty={t('Aucun événement.', 'No event.')} />
+            <Columns label={t('activityStats.perHourOfTheDay')} values={s.by_hour} tick={(i) => (i % 6 === 0 ? `${i} h` : null)} tip={(i) => `${i} h – ${i + 1} h`} />
+            <Ranking label={t('activityStats.perCamera')} rows={fold(s.by_camera.map((c) => ({ name: names(c.key), count: c.count })))} empty={t('activityStats.noEvent')} />
             <Ranking
-              label={t('Par objet reconnu (un événement compte une fois par objet)', 'Per recognized object (an event counts once per object)')}
+              label={t('activityStats.perRecognizedObjectAnEvent')}
               rows={fold(s.by_object.map((o) => ({ name: objectLabel(o.key), count: o.count })))}
-              empty={t('Aucun objet reconnu sur la période (IA optionnelle désactivée, ou rien de trouvé).', 'No object recognized in the period (optional AI off, or nothing found).')}
+              empty={t('activityStats.noObjectRecognizedInThe')}
             />
           </div>
           {lines.length > 0 && (
             <figure>
-              <figcaption className="mb-2 text-xs font-medium text-muted">{t('Passages des lignes', 'Line crossings')}</figcaption>
+              <figcaption className="mb-2 text-xs font-medium text-muted">{t('activityStats.lineCrossings')}</figcaption>
               <table className="w-full max-w-2xl text-left text-sm tabular">
                 <thead className="text-xs text-muted">
                   <tr>
-                    <th className="py-1 pr-4 font-normal">{t('Caméra · ligne', 'Camera · line')}</th>
-                    <th className="py-1 pr-4 text-right font-normal">{t('Aujourd’hui', 'Today')}</th>
-                    <th className="py-1 pr-4 text-right font-normal">{t('Sens de la flèche', 'Arrow direction')}</th>
-                    <th className="py-1 pr-4 text-right font-normal">{t('Sens inverse', 'Opposite direction')}</th>
-                    <th className="py-1 text-right font-normal">{t('Total ', 'Total ')}{days}{t(' j', ' d')}</th>
-                    {counting && <th className="py-1 pl-4 text-right font-normal">{t('Présents', 'Present')}</th>}
+                    <th className="py-1 pr-4 font-normal">{t('activityStats.cameraLine')}</th>
+                    <th className="py-1 pr-4 text-right font-normal">{t('activityStats.today')}</th>
+                    <th className="py-1 pr-4 text-right font-normal">{t('activityStats.arrowDirection')}</th>
+                    <th className="py-1 pr-4 text-right font-normal">{t('activityStats.oppositeDirection')}</th>
+                    <th className="py-1 text-right font-normal">{t('activityStats.total')}{days}{t('activityStats.d')}</th>
+                    {counting && <th className="py-1 pl-4 text-right font-normal">{t('activityStats.present')}</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line">
@@ -190,7 +190,7 @@ export function ActivityStats({ names }: { names: (id: string) => string }) {
                           {l.present != null && (
                             <span className="inline-flex items-center gap-2">
                               <span className="font-semibold">{formatNumber(l.present)}</span>
-                              <Button size="sm" icon={<RotateCcw className="size-3.5" />} aria-label={t(`Remettre à zéro les présents de `, `Reset who is inside for `)} disabledReason={readOnly ? t('Lecture seule', 'Read only') : null} onClick={() => void reset(l.camera, l.line)} />
+                              <Button size="sm" icon={<RotateCcw className="size-3.5" />} aria-label={t('activityStats.resetWhoIsInsideFor', {  })} disabledReason={readOnly ? t('common.readOnly') : null} onClick={() => void reset(l.camera, l.line)} />
                             </span>
                           )}
                         </td>
@@ -199,18 +199,18 @@ export function ActivityStats({ names }: { names: (id: string) => string }) {
                   ))}
                 </tbody>
               </table>
-              {counting && <p className="mt-2 text-xs text-muted">{t('Présents : entrées − sorties depuis minuit ou la dernière remise à zéro (jamais moins de 0). Un passage manqué fausse le compte jusqu’à minuit : remettez à zéro quand il n’y a personne.', 'Present: entries − exits since midnight or the last reset (never below 0). A missed crossing makes the count wrong until midnight: reset it when nobody is inside.')}</p>}
+              {counting && <p className="mt-2 text-xs text-muted">{t('activityStats.presentEntriesExitsSinceMidnight')}</p>}
               {resetError && <p className="mt-1 text-xs text-err">{resetError}</p>}
             </figure>
           )}
           <details className="text-xs">
-            <summary className="cursor-pointer text-muted">{t('Voir les chiffres en tableau', 'Show the figures as a table')}</summary>
+            <summary className="cursor-pointer text-muted">{t('activityStats.showTheFiguresAsA')}</summary>
             <div className="mt-2 grid gap-4 sm:grid-cols-2">
               <table className="text-left tabular">
                 <thead className="text-muted">
                   <tr>
-                    <th className="pr-4 font-normal">{t('Jour', 'Day')}</th>
-                    <th className="font-normal">{t('Événements', 'Events')}</th>
+                    <th className="pr-4 font-normal">{t('common.day')}</th>
+                    <th className="font-normal">{t('common.events')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -225,8 +225,8 @@ export function ActivityStats({ names }: { names: (id: string) => string }) {
               <table className="text-left tabular">
                 <thead className="text-muted">
                   <tr>
-                    <th className="pr-4 font-normal">{t('Heure', 'Hour')}</th>
-                    <th className="font-normal">{t('Événements', 'Events')}</th>
+                    <th className="pr-4 font-normal">{t('activityStats.hour')}</th>
+                    <th className="font-normal">{t('common.events')}</th>
                   </tr>
                 </thead>
                 <tbody>

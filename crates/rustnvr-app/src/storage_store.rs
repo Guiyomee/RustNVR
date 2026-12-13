@@ -131,6 +131,7 @@ pub fn save<'a>(
             .collect(),
     };
     let body = toml::to_string(&file).map_err(io::Error::other)?;
+    let body = rustnvr_core::sealed::seal_current(body).map_err(io::Error::other)?;
     let tmp = path.with_file_name(format!("{MANAGED_STORAGE_FILE}.tmp"));
     // Readable by the owner only: it may hold S3 or SFTP secrets.
     let mut opts = OpenOptions::new();

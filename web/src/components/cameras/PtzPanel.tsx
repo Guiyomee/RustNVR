@@ -31,9 +31,9 @@ type Speed = keyof typeof SPEEDS
 
 /** Positions shown in demo mode (nothing is sent). */
 const DEMO_PRESETS: PtzPreset[] = [
-  { token: '1', name: t('Portail', 'Gate') },
-  { token: '2', name: t('Allée', 'Driveway') },
-  { token: '3', name: t('Terrasse', 'Terrace') },
+  { token: '1', name: t('ptzPanel.gate') },
+  { token: '2', name: t('ptzPanel.driveway') },
+  { token: '3', name: t('ptzPanel.terrace') },
 ]
 
 /** Pan, tilt, zoom and presets of a motorised camera (ONVIF PTZ). */
@@ -47,7 +47,7 @@ export function PtzPanel({ camera }: { camera: Camera }) {
   const [busy, setBusy] = useState(false)
   const moving = useRef(false)
 
-  const blocked = demo ? t('Indisponible en mode démo : la caméra n’est pas pilotée.', 'Not available in demo mode: the camera is not driven.') : readOnly
+  const blocked = demo ? t('ptzPanel.notAvailableInDemoMode') : readOnly
   const fail = (err: unknown) => source.store.notify('error', `${camera.name} : ${describeError(err)}`, camera.id)
 
   const stop = () => {
@@ -122,26 +122,26 @@ export function PtzPanel({ camera }: { camera: Camera }) {
   return (
     <Card>
       <CardHeader
-        title={t('Pilotage PTZ', 'PTZ control')}
-        subtitle={t('Maintenir un bouton pour déplacer', 'Hold a button to move')}
+        title={t('ptzPanel.pTZControl')}
+        subtitle={t('ptzPanel.holdAButtonToMove')}
       />
       {loaded.error ? (
         <div className="space-y-2 px-4 py-3 text-sm">
           <p className="text-err">{describeError(loaded.error)}</p>
           <Button size="sm" onClick={loaded.reload}>
-            {t('Réessayer', 'Retry')}
+            {t('ptzPanel.retry')}
           </Button>
         </div>
       ) : (
         <div className="space-y-4 px-4 py-3">
           <div className="flex items-center justify-center gap-6">
-            <div className="grid grid-cols-3 gap-1.5" role="group" aria-label={t('Déplacement', 'Move')}>
-              {hold(t('Haut gauche', 'Up left'), <ArrowUpLeft className="size-4" />, { pan: -1, tilt: 1 })}
-              {hold(t('Haut', 'Up'), <ArrowUp className="size-4" />, { tilt: 1 })}
-              {hold(t('Haut droite', 'Up right'), <ArrowUpRight className="size-4" />, { pan: 1, tilt: 1 })}
-              {hold(t('Gauche', 'Left'), <ArrowLeft className="size-4" />, { pan: -1 })}
+            <div className="grid grid-cols-3 gap-1.5" role="group" aria-label={t('ptzPanel.move')}>
+              {hold(t('ptzPanel.upLeft'), <ArrowUpLeft className="size-4" />, { pan: -1, tilt: 1 })}
+              {hold(t('ptzPanel.up'), <ArrowUp className="size-4" />, { tilt: 1 })}
+              {hold(t('ptzPanel.upRight'), <ArrowUpRight className="size-4" />, { pan: 1, tilt: 1 })}
+              {hold(t('ptzPanel.left'), <ArrowLeft className="size-4" />, { pan: -1 })}
               <IconButton
-                label={t('Arrêter', 'Stop')}
+                label={t('ptzPanel.stop')}
                 icon={<Square className="size-3.5" />}
                 disabledReason={blocked}
                 className="size-10 border border-line bg-bg-2"
@@ -150,24 +150,24 @@ export function PtzPanel({ camera }: { camera: Camera }) {
                   stop()
                 }}
               />
-              {hold(t('Droite', 'Right'), <ArrowRight className="size-4" />, { pan: 1 })}
-              {hold(t('Bas gauche', 'Down left'), <ArrowDownLeft className="size-4" />, { pan: -1, tilt: -1 })}
-              {hold(t('Bas', 'Down'), <ArrowDown className="size-4" />, { tilt: -1 })}
-              {hold(t('Bas droite', 'Down right'), <ArrowDownRight className="size-4" />, { pan: 1, tilt: -1 })}
+              {hold(t('ptzPanel.right'), <ArrowRight className="size-4" />, { pan: 1 })}
+              {hold(t('ptzPanel.downLeft'), <ArrowDownLeft className="size-4" />, { pan: -1, tilt: -1 })}
+              {hold(t('ptzPanel.down'), <ArrowDown className="size-4" />, { tilt: -1 })}
+              {hold(t('ptzPanel.downRight'), <ArrowDownRight className="size-4" />, { pan: 1, tilt: -1 })}
             </div>
-            <div className="flex flex-col gap-1.5" role="group" aria-label={t('Zoom', 'Zoom')}>
-              {hold(t('Zoom avant', 'Zoom in'), <ZoomIn className="size-4" />, { zoom: 1 })}
-              {hold(t('Zoom arrière', 'Zoom out'), <ZoomOut className="size-4" />, { zoom: -1 })}
+            <div className="flex flex-col gap-1.5" role="group" aria-label={t('ptzPanel.zoom')}>
+              {hold(t('ptzPanel.zoomIn'), <ZoomIn className="size-4" />, { zoom: 1 })}
+              {hold(t('ptzPanel.zoomOut'), <ZoomOut className="size-4" />, { zoom: -1 })}
             </div>
           </div>
           <div className="flex items-center justify-between gap-2 text-xs text-muted">
-            {t('Vitesse', 'Speed')}
+            {t('ptzPanel.speed')}
             <Segmented
-              label={t('Vitesse', 'Speed')}
+              label={t('ptzPanel.speed')}
               options={[
-                { value: 'slow', label: t('Lente', 'Slow') },
-                { value: 'normal', label: t('Normale', 'Normal') },
-                { value: 'fast', label: t('Rapide', 'Fast') },
+                { value: 'slow', label: t('ptzPanel.slow') },
+                { value: 'normal', label: t('ptzPanel.normal') },
+                { value: 'fast', label: t('ptzPanel.fast') },
               ]}
               value={speed}
               onChange={setSpeed}
@@ -175,11 +175,11 @@ export function PtzPanel({ camera }: { camera: Camera }) {
           </div>
 
           <div>
-            <h3 className="mb-1.5 text-xs font-medium text-muted">{t('Positions enregistrées', 'Stored positions')}</h3>
+            <h3 className="mb-1.5 text-xs font-medium text-muted">{t('ptzPanel.storedPositions')}</h3>
             {!loaded.data ? (
-              <p className="text-xs text-muted">{t('Lecture des positions…', 'Reading the positions…')}</p>
+              <p className="text-xs text-muted">{t('ptzPanel.readingThePositions')}</p>
             ) : presets.length === 0 ? (
-              <p className="text-xs text-muted">{t('Aucune position enregistrée sur la caméra.', 'No position stored on the camera.')}</p>
+              <p className="text-xs text-muted">{t('ptzPanel.noPositionStoredOnThe')}</p>
             ) : (
               <ul className="max-h-56 space-y-1 overflow-y-auto">
                 {presets.map((p) => (
@@ -188,17 +188,17 @@ export function PtzPanel({ camera }: { camera: Camera }) {
                       size="sm"
                       className="min-w-0 flex-1 justify-start"
                       icon={<MapPin className="size-3.5" />}
-                      disabledReason={blocked ?? (busy ? t('Commande en cours…', 'Command running…') : null)}
+                      disabledReason={blocked ?? (busy ? t('ptzPanel.commandRunning') : null)}
                       onClick={() => void act(() => ptzGoto(camera.id, p.token))}
                     >
                       <span className="truncate">{p.name}</span>
                     </Button>
                     <IconButton
-                      label={t(`Supprimer « ${p.name} »`, `Delete "${p.name}"`)}
+                      label={t('ptzPanel.deleteName', { name: p.name })}
                       icon={<Trash2 className="size-3.5" />}
-                      disabledReason={blocked ?? (busy ? t('Commande en cours…', 'Command running…') : null)}
+                      disabledReason={blocked ?? (busy ? t('ptzPanel.commandRunning') : null)}
                       onClick={() => {
-                        if (window.confirm(t(`Supprimer la position « ${p.name} » de la caméra ?`, `Delete the position "${p.name}" from the camera?`))) {
+                        if (window.confirm(t('ptzPanel.deleteThePositionNameFrom', { name: p.name }))) {
                           void act(() => ptzDeletePreset(camera.id, p.token), true)
                         }
                       }}
@@ -222,8 +222,8 @@ export function PtzPanel({ camera }: { camera: Camera }) {
           >
             <input
               className="h-8 min-w-0 flex-1 rounded-md border border-line bg-bg-2 px-2 text-sm outline-none focus:border-accent"
-              placeholder={t('Nouvelle position', 'New position')}
-              aria-label={t('Nom de la position actuelle', 'Name of the current position')}
+              placeholder={t('ptzPanel.newPosition')}
+              aria-label={t('ptzPanel.nameOfTheCurrentPosition')}
               maxLength={64}
               value={name}
               disabled={Boolean(blocked)}
@@ -233,9 +233,9 @@ export function PtzPanel({ camera }: { camera: Camera }) {
               type="submit"
               size="sm"
               icon={<BookmarkPlus className="size-3.5" />}
-              disabledReason={blocked ?? (!name.trim() ? t('Donnez un nom à la position.', 'Name the position.') : busy ? t('Commande en cours…', 'Command running…') : null)}
+              disabledReason={blocked ?? (!name.trim() ? t('ptzPanel.nameThePosition') : busy ? t('ptzPanel.commandRunning') : null)}
             >
-              {t('Enregistrer', 'Save')}
+              {t('common.save')}
             </Button>
           </form>
         </div>

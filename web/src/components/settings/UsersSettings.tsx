@@ -27,7 +27,7 @@ function OwnPassword() {
     setMessage(null)
     try {
       await changePassword(current, next)
-      setMessage({ ok: true, text: t('Mot de passe changé : reconnectez-vous.', 'Password changed: sign in again.') })
+      setMessage({ ok: true, text: t('usersSettings.passwordChangedSignInAgain') })
       window.setTimeout(() => void signOut(), 1500)
     } catch (e) {
       setMessage({ ok: false, text: describeError(e) })
@@ -37,19 +37,19 @@ function OwnPassword() {
   }
   return (
     <div className="space-y-2">
-      <h3 className="text-sm font-medium">{t('Mon mot de passe', 'My password')}</h3>
+      <h3 className="text-sm font-medium">{t('usersSettings.myPassword')}</h3>
       <div className="grid max-w-lg gap-3 sm:grid-cols-2">
         <label className="text-xs font-medium text-muted">
-          {t('Actuel', 'Current')}
+          {t('usersSettings.current')}
           <input className={inputCls} type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} />
         </label>
         <label className="text-xs font-medium text-muted">
-          {t('Nouveau (8 caractères au moins)', 'New (at least 8 characters)')}
+          {t('usersSettings.newAtLeast8Characters')}
           <input className={inputCls} type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />
         </label>
       </div>
-      <Button size="sm" icon={<KeyRound className="size-3.5" />} disabledReason={!current || next.length < MIN ? t('Mot de passe actuel et nouveau (8 caractères au moins).', 'Current and new password (at least 8 characters).') : busy ? t('Enregistrement…', 'Saving…') : null} onClick={() => void save()}>
-        {t('Changer', 'Change')}
+      <Button size="sm" icon={<KeyRound className="size-3.5" />} disabledReason={!current || next.length < MIN ? t('usersSettings.currentAndNewPasswordAt') : busy ? t('common.saving') : null} onClick={() => void save()}>
+        {t('usersSettings.change')}
       </Button>
       {message && <p className={`text-xs ${message.ok ? 'text-ok' : 'text-err'}`}>{message.text}</p>}
     </div>
@@ -66,20 +66,20 @@ function CameraRights({ user, busy, onSave, onCancel }: { user: UserAccount; bus
   const toggle = (id: string) => setChosen(kept.includes(id) ? kept.filter((c) => c !== id) : [...kept, id])
   return (
     <div className="space-y-3 rounded-md border border-line p-3">
-      <p className="text-xs font-medium text-muted">{t('Caméras visibles par ', 'Cameras seen by ')}{user.username}</p>
+      <p className="text-xs font-medium text-muted">{t('usersSettings.camerasSeenBy')}{user.username}</p>
       <div className="flex flex-wrap gap-4 text-sm">
         <label className="flex items-center gap-2">
           <input type="radio" name={`rights-${user.username}`} checked={all} onChange={() => setAll(true)} />
-          {t('Toutes les caméras (celles ajoutées plus tard aussi)', 'Every camera (those added later too)')}
+          {t('usersSettings.everyCameraThoseAddedLater')}
         </label>
         <label className="flex items-center gap-2">
           <input type="radio" name={`rights-${user.username}`} checked={!all} onChange={() => setAll(false)} />
-          {t('Seulement celles cochées', 'Only the ticked ones')}
+          {t('usersSettings.onlyTheTickedOnes')}
         </label>
       </div>
       {!all && (
         <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-sm">
-          {cameras.length === 0 && <span className="text-muted">{t('Aucune caméra configurée.', 'No camera configured.')}</span>}
+          {cameras.length === 0 && <span className="text-muted">{t('usersSettings.noCameraConfigured')}</span>}
           {cameras.map((c) => (
             <label key={c.id} className="flex items-center gap-2">
               <input type="checkbox" checked={kept.includes(c.id)} onChange={() => toggle(c.id)} />
@@ -88,19 +88,18 @@ function CameraRights({ user, busy, onSave, onCancel }: { user: UserAccount; bus
           ))}
         </div>
       )}
-      {!all && kept.length === 0 && <p className="text-xs text-warn">{t('Aucune caméra cochée : ce compte ne verra rien.', 'No camera ticked: this account will see nothing.')}</p>}
+      {!all && kept.length === 0 && <p className="text-xs text-warn">{t('usersSettings.noCameraTickedThisAccount')}</p>}
       <div className="flex gap-2">
-        <Button size="sm" variant="primary" disabledReason={busy ? t('Enregistrement…', 'Saving…') : null} onClick={() => onSave(all ? null : kept)}>
-          {t('Enregistrer', 'Save')}
+        <Button size="sm" variant="primary" disabledReason={busy ? t('common.saving') : null} onClick={() => onSave(all ? null : kept)}>
+          {t('common.save')}
         </Button>
         <Button size="sm" onClick={onCancel}>
-          {t('Annuler', 'Cancel')}
+          {t('common.cancel')}
         </Button>
       </div>
       <p className="text-xs text-muted">
         {t(
-          "Les autres caméras n'existent pas pour ce compte : ni direct, ni enregistrements, ni événements, ni images. Appliqué tout de suite, sans reconnexion.",
-          'The other cameras do not exist for this account: no live view, recordings, events or pictures. Applied at once, without signing in again.',
+          'usersSettings.theOtherCamerasDoNot',
         )}
       </p>
     </div>
@@ -136,33 +135,33 @@ function Accounts({ me }: { me: string | null }) {
   if (!list.data) return <LoadingState compact />
   return (
     <div className="space-y-3">
-      <h3 className="text-sm font-medium">{t('Comptes', 'Accounts')}</h3>
+      <h3 className="text-sm font-medium">{t('usersSettings.accounts')}</h3>
       <ul className="divide-y divide-line rounded-md border border-line">
         {list.data.map((u) => (
           <li key={u.username} className="flex flex-wrap items-center gap-3 px-3 py-2 text-sm">
             <span className="min-w-32 font-medium">{u.username}</span>
-            {u.username === me && <Badge tone="info">{t('Vous', 'You')}</Badge>}
-            {u.totp && <Badge tone="ok">{t('Double authentification', 'Two-step login')}</Badge>}
+            {u.username === me && <Badge tone="info">{t('usersSettings.you')}</Badge>}
+            {u.totp && <Badge tone="ok">{t('usersSettings.twoStepLogin')}</Badge>}
             <select
               className="h-8 rounded border border-line bg-bg-2 px-2 text-sm"
               value={u.role}
               disabled={busy}
-              aria-label={t(`Rôle de ${u.username}`, `Role of ${u.username}`)}
+              aria-label={t('usersSettings.roleOfUsername', { username: u.username })}
               onChange={(e) => void run(() => updateUser(u.username, { role: e.target.value as 'admin' | 'viewer' }))}
             >
-              <option value="admin">{t('Administrateur', 'Administrator')}</option>
-              <option value="viewer">{t('Lecteur (consultation)', 'Viewer (read only)')}</option>
+              <option value="admin">{t('usersSettings.administrator')}</option>
+              <option value="viewer">{t('usersSettings.viewerReadOnly')}</option>
             </select>
-            <span className="text-xs text-muted">{t('créé le ', 'created on ')}{formatDate(u.created_ms)}</span>
+            <span className="text-xs text-muted">{t('usersSettings.createdOn')}{formatDate(u.created_ms)}</span>
             {u.role === 'viewer' && (
               <Button size="sm" icon={<Video className="size-3.5" />} onClick={() => setRights(rights === u.username ? null : u.username)}>
-                {u.cameras === null ? t('Toutes les caméras', 'Every camera') : t(`${u.cameras.length} caméra(s)`, `${u.cameras.length} camera(s)`)}
+                {u.cameras === null ? t('usersSettings.everyCamera') : t('usersSettings.camerasCameraS', { cameras: u.cameras.length })}
               </Button>
             )}
             <span className="ml-auto flex gap-1">
-              {u.totp && <IconButton label={t('Retirer la double authentification (téléphone perdu)', 'Remove the two-step login (lost phone)')} icon={<ShieldOff className="size-4" />} onClick={() => setToUnsecure(u)} />}
-              <IconButton label={t('Nouveau mot de passe', 'New password')} icon={<KeyRound className="size-4" />} onClick={() => setReset({ user: u.username, password: '' })} />
-              <IconButton label={t('Supprimer', 'Delete')} icon={<Trash className="size-4" />} disabledReason={u.username === me ? t('Vous ne pouvez pas supprimer votre propre compte.', 'You cannot delete your own account.') : null} onClick={() => setToDelete(u)} />
+              {u.totp && <IconButton label={t('usersSettings.removeTheTwoStepLogin')} icon={<ShieldOff className="size-4" />} onClick={() => setToUnsecure(u)} />}
+              <IconButton label={t('usersSettings.newPassword')} icon={<KeyRound className="size-4" />} onClick={() => setReset({ user: u.username, password: '' })} />
+              <IconButton label={t('common.delete')} icon={<Trash className="size-4" />} disabledReason={u.username === me ? t('usersSettings.youCannotDeleteYourOwn') : null} onClick={() => setToDelete(u)} />
             </span>
           </li>
         ))}
@@ -181,40 +180,40 @@ function Accounts({ me }: { me: string | null }) {
       {reset && (
         <div className="flex flex-wrap items-end gap-2 rounded-md border border-line p-3">
           <label className="text-xs font-medium text-muted">
-            {t('Nouveau mot de passe de ', 'New password for ')}{reset.user}
+            {t('usersSettings.newPasswordFor')}{reset.user}
             <input className={inputCls} type="password" autoComplete="new-password" value={reset.password} onChange={(e) => setReset({ ...reset, password: e.target.value })} />
           </label>
           <Button
             size="sm"
             variant="primary"
-            disabledReason={reset.password.length < MIN ? t('8 caractères au moins.', 'At least 8 characters.') : busy ? t('Enregistrement…', 'Saving…') : null}
+            disabledReason={reset.password.length < MIN ? t('usersSettings.atLeast8Characters') : busy ? t('common.saving') : null}
             onClick={() => void run(() => updateUser(reset.user, { password: reset.password })).then((ok) => ok && setReset(null))}
           >
-            {t('Enregistrer', 'Save')}
+            {t('common.save')}
           </Button>
           <Button size="sm" onClick={() => setReset(null)}>
-            {t('Annuler', 'Cancel')}
+            {t('common.cancel')}
           </Button>
         </div>
       )}
       <div className="grid gap-3 rounded-md border border-line p-3 sm:grid-cols-[1fr_1fr_auto_auto] sm:items-end">
         <label className="text-xs font-medium text-muted">
-          {t('Identifiant', 'Username')}
+          {t('common.username')}
           <input className={inputCls} value={name} autoComplete="off" onChange={(e) => setName(e.target.value)} />
         </label>
         <label className="text-xs font-medium text-muted">
-          {t('Mot de passe', 'Password')}
+          {t('common.password')}
           <input className={inputCls} type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
         </label>
-        <select className="h-9 rounded-md border border-line bg-bg-2 px-2 text-sm" value={role} onChange={(e) => setRole(e.target.value as 'admin' | 'viewer')} aria-label={t('Rôle', 'Role')}>
-          <option value="viewer">{t('Lecteur', 'Viewer')}</option>
-          <option value="admin">{t('Administrateur', 'Administrator')}</option>
+        <select className="h-9 rounded-md border border-line bg-bg-2 px-2 text-sm" value={role} onChange={(e) => setRole(e.target.value as 'admin' | 'viewer')} aria-label={t('usersSettings.role')}>
+          <option value="viewer">{t('usersSettings.viewer')}</option>
+          <option value="admin">{t('usersSettings.administrator')}</option>
         </select>
         <Button
           size="sm"
           variant="primary"
           icon={<UserPlus className="size-3.5" />}
-          disabledReason={!name.trim() || password.length < MIN ? t('Identifiant et mot de passe (8 caractères au moins).', 'Username and password (at least 8 characters).') : busy ? t('Création…', 'Creating…') : null}
+          disabledReason={!name.trim() || password.length < MIN ? t('usersSettings.usernameAndPasswordAtLeast') : busy ? t('usersSettings.creating') : null}
           onClick={() =>
             void run(() => createUser(name.trim(), password, role)).then((ok) => {
               if (ok) {
@@ -224,17 +223,17 @@ function Accounts({ me }: { me: string | null }) {
             })
           }
         >
-          {t('Ajouter', 'Add')}
+          {t('usersSettings.add')}
         </Button>
       </div>
       {error && <p className="text-sm text-err">{error}</p>}
-      <p className="text-xs text-muted">{t("Lecteur : voit le direct, les enregistrements et les événements de ses caméras, sans rien pouvoir modifier ; il n'a pas les pages Caméras, Stockage ni les réglages.", 'Viewer: sees the live view, the recordings and the events of its cameras, without being able to change anything; it has no Cameras or Storage page, nor the settings.')}</p>
+      <p className="text-xs text-muted">{t('usersSettings.viewerSeesTheLiveView')}</p>
       <ConfirmDialog
         open={toDelete !== null}
-        title={t('Supprimer ce compte ?', 'Delete this account?')}
+        title={t('usersSettings.deleteThisAccount')}
         danger
-        confirmLabel={t('Supprimer', 'Delete')}
-        message={toDelete && <>{t('Le compte ', 'The account ')}<strong className="text-fg">{toDelete.username}</strong>{t(' ne pourra plus se connecter (ses sessions sont fermées).', ' will no longer be able to sign in (its sessions are closed).')}</>}
+        confirmLabel={t('common.delete')}
+        message={toDelete && <>{t('usersSettings.theAccount')}<strong className="text-fg">{toDelete.username}</strong>{t('usersSettings.willNoLongerBeAble')}</>}
         onCancel={() => setToDelete(null)}
         onConfirm={() => {
           if (toDelete) void run(() => deleteUser(toDelete.username)).then(() => setToDelete(null))
@@ -242,10 +241,10 @@ function Accounts({ me }: { me: string | null }) {
       />
       <ConfirmDialog
         open={toUnsecure !== null}
-        title={t('Retirer la double authentification ?', 'Remove the two-step login?')}
+        title={t('usersSettings.removeTheTwoStepLogin2')}
         danger
-        confirmLabel={t('Retirer', 'Remove')}
-        message={toUnsecure && <>{t('Le compte ', 'The account ')}<strong className="text-fg">{toUnsecure.username}</strong>{t(" se connectera avec son seul mot de passe, et pourra l'activer de nouveau. À faire seulement pour quelqu'un qui a perdu son téléphone et ses codes de secours.", ' will sign in with its password alone, and can turn it on again. Only for someone who lost the phone and the recovery codes.')}</>}
+        confirmLabel={t('usersSettings.remove')}
+        message={toUnsecure && <>{t('usersSettings.theAccount')}<strong className="text-fg">{toUnsecure.username}</strong>{t('usersSettings.willSignInWithIts')}</>}
         onCancel={() => setToUnsecure(null)}
         onConfirm={() => {
           if (toUnsecure) void run(() => removeUserTotp(toUnsecure.username)).then(() => setToUnsecure(null))
@@ -259,16 +258,16 @@ function Accounts({ me }: { me: string | null }) {
 export function UsersSettings() {
   const demo = useIsDemo()
   const { status, user, startSetup } = useAuth()
-  if (demo) return <p className="px-5 py-4 text-sm text-muted">{t('Non disponible en mode démo.', 'Not available in demo mode.')}</p>
+  if (demo) return <p className="px-5 py-4 text-sm text-muted">{t('common.notAvailableInDemoMode2')}</p>
   if (!status?.accounts) {
-    return <p className="px-5 py-4 text-sm text-muted">{t("Les comptes nécessitent la base de données, qui n'a pas pu être ouverte : l'accès reste protégé par web.username de config.toml.", "Accounts need the database, which could not be opened: access stays protected by web.username of config.toml.")}</p>
+    return <p className="px-5 py-4 text-sm text-muted">{t('usersSettings.accountsNeedTheDatabaseWhich')}</p>
   }
   if (status.setup) {
     return (
       <div className="space-y-2 px-5 py-4 text-sm">
-        <p className="text-warn">{t("Aucun compte : l'interface est accessible sans mot de passe à toute personne qui peut joindre cette adresse.", "No account: the interface is reachable without a password by anyone who can reach this address.")}</p>
+        <p className="text-warn">{t('usersSettings.noAccountTheInterfaceIs')}</p>
         <Button variant="primary" onClick={startSetup}>
-          {t('Créer le compte administrateur', 'Create the administrator account')}
+          {t('common.createTheAdministratorAccount')}
         </Button>
       </div>
     )
@@ -282,7 +281,7 @@ export function UsersSettings() {
           <OwnTokens />
         </>
       )}
-      {user?.role === 'admin' ? <Accounts me={user.username} /> : <p className="text-sm text-muted">{t('Seuls les administrateurs gèrent les comptes.', 'Only administrators manage accounts.')}</p>}
+      {user?.role === 'admin' ? <Accounts me={user.username} /> : <p className="text-sm text-muted">{t('usersSettings.onlyAdministratorsManageAccounts')}</p>}
     </div>
   )
 }

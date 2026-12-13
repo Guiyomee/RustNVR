@@ -203,6 +203,55 @@ pub enum NvrEvent {
         /// Whether detection is now enabled.
         enabled: bool,
     },
+    /// The video clip of an ended event (`mqtt.clips`): being made, ready,
+    /// or abandoned.
+    EventClip {
+        /// The event (ended).
+        event: DetectionEvent,
+        /// Where the clip is.
+        state: EventClipState,
+    },
+    /// A video of a time-lapse rule is ready ([`crate::timelapse`]).
+    Timelapse(TimelapseReady),
+}
+
+/// A video of a time-lapse rule, or of the daily time-lapse (empty `rule`),
+/// ready ([`NvrEvent::Timelapse`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimelapseReady {
+    /// Camera.
+    pub camera: CameraId,
+    /// Rule (its id).
+    pub rule: String,
+    /// Name of the rule.
+    pub rule_name: String,
+    /// Period of the video: `2026-12-08`, `2026-W50`, `2026-12` or `2026`.
+    pub video: String,
+    /// Address in the API (needs an account), absolute when RustNVR's
+    /// address is set.
+    pub path: String,
+    /// Copy needing no account (`/api/v1/clips/…`), while the event clips
+    /// are on; kept as long as they are.
+    pub url: Option<String>,
+    /// Size of the video, bytes.
+    pub bytes: u64,
+}
+
+/// Where the clip of an event is ([`NvrEvent::EventClip`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EventClipState {
+    /// Waiting for the recordings, or being converted.
+    Making,
+    /// Ready at this address (needs no account; absolute when RustNVR's
+    /// address is set, a path otherwise).
+    Ready {
+        /// Address of the MP4 file.
+        url: String,
+        /// Size of the file, bytes.
+        bytes: u64,
+    },
+    /// Not made (no recording, FFmpeg failure, too large).
+    Failed,
 }
 
 /// Lossy, bounded, multi-consumer event channel.

@@ -228,6 +228,9 @@ pub struct ApiState {
     pub(crate) totp_pending: std::sync::Mutex<HashMap<String, (String, std::time::Instant)>>,
     /// Reverse proxies whose `X-Forwarded-For` names the client.
     pub(crate) trusted_proxies: OnceLock<Vec<rustnvr_core::config::TrustedProxy>>,
+    /// Folder of the translation files added by the user
+    /// (`<config folder>/lang`).
+    pub(crate) lang_dir: OnceLock<PathBuf>,
     /// Names of the destinations short of space (updated every minute).
     low_space: RwLock<Vec<String>>,
     /// Destinations that cannot be used: name, problem (every minute).
@@ -309,6 +312,7 @@ impl ApiState {
             login_guard: crate::auth::LoginGuard::default(),
             totp_pending: std::sync::Mutex::new(HashMap::new()),
             trusted_proxies: OnceLock::new(),
+            lang_dir: OnceLock::new(),
             low_space: RwLock::new(Vec::new()),
             storage_problems: RwLock::new(Vec::new()),
             config_restored: std::sync::atomic::AtomicBool::new(false),
@@ -621,6 +625,11 @@ impl ApiState {
         self.playback.export_dir()
     }
 
+    /// Directory of the event clips (next to the H.264 cache).
+    pub(crate) fn event_clip_dir(&self) -> std::path::PathBuf {
+        self.playback.event_clip_dir()
+    }
+
     /// Records whether FFmpeg works (snapshots, motion detection).
     pub fn set_ffmpeg_available(&self, available: bool) {
         let _ = self.ffmpeg_available.set(available);
@@ -648,6 +657,12 @@ impl ApiState {
     /// (`web.trusted_proxies`), once, before serving.
     pub fn set_trusted_proxies(&self, proxies: Vec<rustnvr_core::config::TrustedProxy>) {
         let _ = self.trusted_proxies.set(proxies);
+    }
+
+    /// Folder of the translation files added by the user (`<config
+    /// folder>/lang`, see `GET /languages`).
+    pub fn set_lang_dir(&self, dir: PathBuf) {
+        let _ = self.lang_dir.set(dir);
     }
 
     /// Usage (percent) above which a destination is short of space.

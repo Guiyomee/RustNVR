@@ -73,6 +73,91 @@ pub enum EventDeletion {
     Ongoing,
 }
 
+/// The events a bulk deletion takes ([`Database::count_selected_events`],
+/// [`Database::delete_selected_events`]): those that **started** in
+/// `[from_ms, to_ms)` and match every filter given.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EventSelection {
+    /// Only this camera (`None`: all of them).
+    pub camera: Option<CameraId>,
+    /// Started at or after this time (ms since the Unix epoch).
+    pub from_ms: i64,
+    /// Started before this time.
+    pub to_ms: i64,
+    /// Only this kind (`None`: motion and manual).
+    pub kind: Option<EventKind>,
+    /// Only events where one of these objects was recognized (labels).
+    pub objects: Option<Vec<String>>,
+    /// Only events in one of these zones (as [`EventFilter::zones`]).
+    pub zones: Option<Vec<String>>,
+    /// Leave the events where any object was recognized.
+    pub keep_recognized: bool,
+}
+
+/// How many events of an [`EventSelection`] there are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SelectedEvents {
+    /// Finished: deleted, or to be deleted.
+    pub finished: u64,
+    /// Still going on: never deleted.
+    pub ongoing: u64,
+}
+
+/// Conditions of an [`EventSelection`], bound as `?1`…`?7` by
+/// `bind_selection!`; `end_ms` is left to the caller. A macro, so that the
+/// queries stay `&'static str` (`concat!`).
+macro_rules! selection_where {
+    () => {
+        "start_ms >= ?1 AND start_ms < ?2 \
+     AND (?3 IS NULL OR camera = ?3) AND (?4 IS NULL OR kind = ?4) \
+     AND (?5 IS NULL OR EXISTS (SELECT 1 FROM json_each(events.objects) o \
+          WHERE json_extract(o.value, '$.label') IN (SELECT value FROM json_each(?5)))) \
+     AND (?6 IS NULL OR EXISTS (SELECT 1 FROM json_each(events.zones) z \
+          WHERE z.value IN (SELECT value FROM json_each(?6))) \
+          OR EXISTS (SELECT 1 FROM json_each(events.objects) o \
+          WHERE json_extract(o.value, '$.zone') IN (SELECT value FROM json_each(?6)))) \
+     AND (?7 = 0 OR json_array_length(events.objects) = 0)"
+    };
+}
+
+/// The values of `selection_where!`, in order.
+struct SelectionParams {
+    from_ms: i64,
+    to_ms: i64,
+    camera: Option<String>,
+    kind: Option<&'static str>,
+    objects: Option<String>,
+    zones: Option<String>,
+    keep_recognized: bool,
+}
+
+impl SelectionParams {
+    fn new(s: &EventSelection) -> Result<Self, DbError> {
+        Ok(Self {
+            from_ms: s.from_ms,
+            to_ms: s.to_ms,
+            camera: s.camera.as_ref().map(|c| c.as_str().to_owned()),
+            kind: s.kind.map(EventKind::as_str),
+            objects: s.objects.as_ref().map(serde_json::to_string).transpose()?,
+            zones: s.zones.as_ref().map(serde_json::to_string).transpose()?,
+            keep_recognized: s.keep_recognized,
+        })
+    }
+}
+
+/// Binds the [`SelectionParams`] `$p` to the query `$q` (any query type).
+macro_rules! bind_selection {
+    ($q:expr, $p:expr) => {
+        $q.bind($p.from_ms)
+            .bind($p.to_ms)
+            .bind($p.camera.as_deref())
+            .bind($p.kind)
+            .bind($p.objects.as_deref())
+            .bind($p.zones.as_deref())
+            .bind($p.keep_recognized)
+    };
+}
+
 /// A finished recording segment in the index.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SegmentRecord {
@@ -611,6 +696,84 @@ impl Database {
             let _ = tokio::fs::remove_file(path).await;
         }
         Ok(EventDeletion::Deleted)
+    }
+
+    /// How many events `selection` takes, finished and still going on.
+    pub async fn count_selected_events(
+        &self,
+        selection: &EventSelection,
+    ) -> Result<SelectedEvents, DbError> {
+        let p = SelectionParams::new(selection)?;
+        let sql = concat!(
+            "SELECT COALESCE(SUM(end_ms IS NOT NULL), 0), COALESCE(SUM(end_ms IS NULL), 0) \
+             FROM events WHERE ",
+            selection_where!()
+        );
+        let (finished, ongoing): (i64, i64) = bind_selection!(sqlx::query_as(sql), p)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(SelectedEvents {
+            finished: u64::try_from(finished).unwrap_or(0),
+            ongoing: u64::try_from(ongoing).unwrap_or(0),
+        })
+    }
+
+    /// Deletes the finished events of `selection` with their thumbnails, in
+    /// one transaction; the journeys they were in are renamed as with
+    /// [`Database::delete_event`]. How many were deleted.
+    pub async fn delete_selected_events(&self, selection: &EventSelection) -> Result<u64, DbError> {
+        let p = SelectionParams::new(selection)?;
+        let mut tx = self.pool.begin().await?;
+        let sql = concat!(
+            "SELECT id, thumbnail, journey FROM events WHERE end_ms IS NOT NULL AND ",
+            selection_where!()
+        );
+        let rows = bind_selection!(sqlx::query(sql), p)
+            .fetch_all(&mut *tx)
+            .await?;
+        let mut ids = Vec::with_capacity(rows.len());
+        let mut thumbnails = Vec::new();
+        let mut journeys = std::collections::BTreeSet::new();
+        for row in &rows {
+            ids.push(row.try_get::<i64, _>("id")?);
+            if let Some(t) = row.try_get::<Option<String>, _>("thumbnail")? {
+                thumbnails.push(t);
+            }
+            if let Some(j) = row.try_get::<Option<i64>, _>("journey")? {
+                journeys.insert(j);
+            }
+        }
+        let deleted =
+            sqlx::query("DELETE FROM events WHERE id IN (SELECT value FROM json_each(?))")
+                .bind(serde_json::to_string(&ids)?)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+        for journey in journeys {
+            let left: Vec<i64> =
+                sqlx::query_scalar("SELECT id FROM events WHERE journey = ? ORDER BY start_ms, id")
+                    .bind(journey)
+                    .fetch_all(&mut *tx)
+                    .await?;
+            let named = (left.len() > 1).then(|| left[0]);
+            if named != Some(journey) {
+                sqlx::query("UPDATE events SET journey = ? WHERE journey = ?")
+                    .bind(named)
+                    .bind(journey)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        tx.commit().await?;
+        let root = self.thumbnails.clone();
+        tokio::task::spawn_blocking(move || {
+            for t in thumbnails {
+                let _ = std::fs::remove_file(root.join(t));
+            }
+        })
+        .await
+        .map_err(std::io::Error::other)?;
+        Ok(deleted)
     }
 
     /// Motion detection settings of every camera that has some.
@@ -2362,6 +2525,145 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn deletes_a_selection_of_events() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let db = Database::open(dir.path()).await.expect("open");
+        /// Camera, kind, start, zones, recognized label.
+        type Spec = (
+            &'static str,
+            EventKind,
+            i64,
+            &'static [&'static str],
+            Option<&'static str>,
+        );
+        let specs: [Spec; 6] = [
+            ("garage", EventKind::Motion, 1_000, &["Allée"], None),
+            ("garage", EventKind::Motion, 2_000, &[], Some("person")),
+            ("garage", EventKind::Manual, 3_000, &[], None),
+            ("jardin", EventKind::Motion, 4_000, &[], None),
+            ("jardin", EventKind::Motion, 5_000, &[], Some("car")),
+            ("garage", EventKind::Motion, 50_000, &[], None),
+        ];
+        let mut ids = Vec::new();
+        for (camera, kind, start, zones, label) in specs {
+            let zones: Vec<String> = zones.iter().map(|z| (*z).to_owned()).collect();
+            let mut e = db
+                .start_event(&cam(camera), kind, start, 0.2, &zones)
+                .await
+                .expect("start");
+            e.end_ms = Some(start + 500);
+            db.update_event(&e).await.expect("end");
+            db.set_thumbnail(&e, b"\xff\xd8jpeg").await.expect("thumb");
+            if let Some(label) = label {
+                let object = DetectedObject {
+                    label: label.into(),
+                    score: 0.9,
+                    bbox: None,
+                    zone: None,
+                    plate: None,
+                    plate_owner: None,
+                };
+                db.set_objects(e.id, std::slice::from_ref(&object))
+                    .await
+                    .expect("objects");
+            }
+            ids.push(e.id);
+        }
+        // A journey across garage (deleted below) and jardin (kept).
+        db.set_journey(&[ids[0], ids[3], ids[4]], ids[0])
+            .await
+            .expect("join");
+        let ongoing = db
+            .start_event(&cam("garage"), EventKind::Motion, 6_000, 0.2, &[])
+            .await
+            .expect("ongoing");
+        let all = EventSelection {
+            from_ms: 0,
+            to_ms: 10_000,
+            ..EventSelection::default()
+        };
+        assert_eq!(
+            db.count_selected_events(&all).await.expect("count"),
+            SelectedEvents {
+                finished: 5,
+                ongoing: 1
+            }
+        );
+        let count = |s: EventSelection| {
+            let db = &db;
+            async move { db.count_selected_events(&s).await.expect("count").finished }
+        };
+        let garage = Some(cam("garage"));
+        assert_eq!(
+            count(EventSelection {
+                camera: garage.clone(),
+                ..all.clone()
+            })
+            .await,
+            3
+        );
+        assert_eq!(
+            count(EventSelection {
+                kind: Some(EventKind::Manual),
+                ..all.clone()
+            })
+            .await,
+            1
+        );
+        assert_eq!(
+            count(EventSelection {
+                objects: Some(vec!["car".into(), "dog".into()]),
+                ..all.clone()
+            })
+            .await,
+            1
+        );
+        assert_eq!(
+            count(EventSelection {
+                zones: Some(vec!["Allée".into()]),
+                ..all.clone()
+            })
+            .await,
+            1
+        );
+        assert_eq!(
+            count(EventSelection {
+                keep_recognized: true,
+                ..all.clone()
+            })
+            .await,
+            3
+        );
+
+        // Garage, nothing recognized, before 10 s: the zone event and the
+        // manual one; the person, the ongoing one and the later one stay.
+        let deleted = db
+            .delete_selected_events(&EventSelection {
+                camera: garage,
+                keep_recognized: true,
+                ..all.clone()
+            })
+            .await
+            .expect("delete");
+        assert_eq!(deleted, 2);
+        assert!(db.event(ids[0]).await.expect("get").is_none());
+        assert!(db.event(ids[2]).await.expect("get").is_none());
+        for kept in [ids[1], ids[3], ids[4], ids[5], ongoing.id] {
+            assert!(db.event(kept).await.expect("get").is_some(), "{kept}");
+        }
+        assert!(
+            !dir.path()
+                .join("thumbnails/garage")
+                .join(format!("{}.jpg", ids[0]))
+                .exists()
+        );
+        // The journey is named after the first event left.
+        let journey = db.journey_events(ids[3]).await.expect("journey");
+        assert_eq!(journey.len(), 2);
+        assert!(journey.iter().all(|e| e.journey == Some(ids[3])));
+    }
+
+    #[tokio::test]
     async fn motion_settings_round_trip() {
         let dir = tempfile::tempdir().expect("tmp");
         let db = Database::open(dir.path()).await.expect("open");
@@ -2380,11 +2682,13 @@ mod tests {
             schedule: Vec::new(),
             mute_notifications: false,
             timelapse: false,
+            timelapses: Vec::new(),
             camera_photo: false,
             camera_photo_width: 1920,
             no_picture_check: false,
             ignore_specks: false,
             objects_required: false,
+            drop_video_without_objects: false,
         };
         db.set_motion_settings(&cam("a"), &s).await.expect("set");
         db.set_motion_settings(&cam("a"), &s).await.expect("upsert");

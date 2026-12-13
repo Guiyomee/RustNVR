@@ -25,7 +25,7 @@ export function WebrtcPlayer({ cameraId, stream, large = false, audio = false }:
     const video = videoRef.current
     if (!video) return
     if (typeof RTCPeerConnection === 'undefined') {
-      setStatus({ kind: 'error', message: t('Ce navigateur ne prend pas en charge WebRTC.', 'This browser does not support WebRTC.') })
+      setStatus({ kind: 'error', message: t('webrtcPlayer.thisBrowserDoesNotSupport') })
       return
     }
     let closed = false
@@ -39,13 +39,13 @@ export function WebrtcPlayer({ cameraId, stream, large = false, audio = false }:
     pc.oniceconnectionstatechange = () => {
       if (closed) return
       if (pc.iceConnectionState === 'failed') {
-        setStatus({ kind: 'error', message: t('Connexion WebRTC impossible : aucun chemin UDP direct vers le serveur (réseau, pare-feu). Utilisez le direct standard.', 'WebRTC connection failed: no direct UDP path to the server (network, firewall). Use the standard live view.') })
+        setStatus({ kind: 'error', message: t('webrtcPlayer.webRTCConnectionFailedNoDirect') })
       }
     }
     // Without any connection after a while, explain instead of spinning.
     const timer = window.setTimeout(() => {
       if (!closed && pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') {
-        setStatus({ kind: 'error', message: t('Connexion WebRTC trop longue : le serveur est peut-être injoignable en UDP. Utilisez le direct standard.', 'WebRTC connection too slow: the server may not be reachable over UDP. Use the standard live view.') })
+        setStatus({ kind: 'error', message: t('webrtcPlayer.webRTCConnectionTooSlowThe') })
       }
     }, 15_000)
     void (async () => {
@@ -67,7 +67,7 @@ export function WebrtcPlayer({ cameraId, stream, large = false, audio = false }:
         const body = await res.text()
         if (res.status === 401) window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
         if (res.status !== 201) {
-          let message = t(`Erreur ${res.status}`, `Error ${res.status}`)
+          let message = t('webrtcPlayer.errorStatus', { status: res.status })
           try {
             message = (JSON.parse(body) as { error: { message: string } }).error.message
           } catch {
@@ -103,8 +103,8 @@ export function WebrtcPlayer({ cameraId, stream, large = false, audio = false }:
         <button
           type="button"
           onClick={() => setMuted((m) => !m)}
-          aria-label={muted ? t('Activer le son du direct', 'Turn live sound on') : t('Couper le son du direct', 'Mute live sound')}
-          title={muted ? t('Activer le son', 'Turn sound on') : t('Couper le son', 'Mute')}
+          aria-label={muted ? t('webrtcPlayer.turnLiveSoundOn') : t('webrtcPlayer.muteLiveSound')}
+          title={muted ? t('webrtcPlayer.turnSoundOn') : t('common.mute')}
           className="absolute right-2 bottom-2 rounded bg-black/60 p-1.5 text-white hover:bg-black/80"
         >
           {muted ? <VolumeX className="size-4" /> : <Volume2 className="size-4" />}
@@ -112,7 +112,7 @@ export function WebrtcPlayer({ cameraId, stream, large = false, audio = false }:
       )}
       {status.kind === 'connecting' && (
         <div className="absolute inset-0 flex items-center justify-center text-muted">
-          <LoaderCircle className={`${large ? 'size-8' : 'size-5'} animate-spin`} aria-label={t('Connexion WebRTC', 'WebRTC connection')} />
+          <LoaderCircle className={`${large ? 'size-8' : 'size-5'} animate-spin`} aria-label={t('webrtcPlayer.webRTCConnection')} />
         </div>
       )}
       {status.kind === 'error' && (

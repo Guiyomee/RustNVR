@@ -30,33 +30,33 @@ export function CameraRecord({ camera }: { camera: Camera }) {
   }
   const device = fresh ?? kept.data
   const failure = error ?? (kept.error ? describeError(kept.error) : null)
-  const value = (v: string | null | undefined) => v ?? t('non donné par la caméra', 'not given by the camera')
+  const value = (v: string | null | undefined) => v ?? t('cameraRecord.notGivenByTheCamera')
   return (
     <Card>
       <CardHeader
-        title={t('Fiche de la caméra', 'Camera record')}
-        subtitle={t('Ce que la caméra dit d’elle-même (ONVIF)', 'What the camera says about itself (ONVIF)')}
+        title={t('cameraRecord.cameraRecord')}
+        subtitle={t('cameraRecord.whatTheCameraSaysAbout')}
         actions={
           camera.ptz && !demo ? (
-            <IconButton label={t('Relire la fiche', 'Read the record again')} icon={<RefreshCw className="size-4" />} disabledReason={busy ? t('Lecture en cours…', 'Reading…') : null} onClick={() => void reload()} />
+            <IconButton label={t('cameraRecord.readTheRecordAgain')} icon={<RefreshCw className="size-4" />} disabledReason={busy ? t('cameraRecord.reading') : null} onClick={() => void reload()} />
           ) : undefined
         }
       />
       <div className="px-4 py-2">
         {demo ? (
-          <EmptyState title={t('Indisponible en mode démo.', 'Not available in demo mode.')} />
+          <EmptyState title={t('common.notAvailableInDemoMode')} />
         ) : !camera.ptz ? (
-          <EmptyState title={t('Port ONVIF non réglé', 'ONVIF port not set')}>
-            {t('Réglez le port ONVIF de la caméra (Modifier → Port ONVIF) pour lire son fabricant, son modèle, son firmware et son numéro de série.', 'Set the camera’s ONVIF port (Edit → ONVIF port) to read its maker, model, firmware and serial number.')}
+          <EmptyState title={t('cameraRecord.oNVIFPortNotSet')}>
+            {t('cameraRecord.setTheCamerasONVIFPort')}
           </EmptyState>
         ) : device ? (
           <InfoList
             items={[
-              [t('Fabricant', 'Maker'), value(device.manufacturer)],
-              [t('Modèle', 'Model'), value(device.model)],
-              [t('Firmware', 'Firmware'), value(device.firmware)],
-              [t('Numéro de série', 'Serial number'), value(device.serial)],
-              [t('Matériel', 'Hardware'), value(device.hardware)],
+              [t('cameraRecord.maker'), value(device.manufacturer)],
+              [t('cameraRecord.model'), value(device.model)],
+              [t('cameraRecord.firmware'), value(device.firmware)],
+              [t('cameraRecord.serialNumber'), value(device.serial)],
+              [t('cameraRecord.hardware'), value(device.hardware)],
             ]}
           />
         ) : failure ? (

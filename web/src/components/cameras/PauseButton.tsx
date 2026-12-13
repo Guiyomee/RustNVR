@@ -10,10 +10,10 @@ import { Button, IconButton } from '../ui/Button'
 
 /** Why the camera cannot be paused or resumed from here, or null. */
 function blocker(camera: Camera, canManage: boolean, demo: boolean, readOnly: string | null): string | null {
-  if (demo) return t('Indisponible en mode démo.', 'Not available in demo mode.')
+  if (demo) return t('common.notAvailableInDemoMode')
   if (readOnly) return readOnly
-  if (!canManage) return t('Ce serveur ne permet pas de piloter les caméras.', 'This server cannot drive the cameras.')
-  if (!camera.enabled) return t('Caméra désactivée dans sa configuration.', 'Camera turned off in its configuration.')
+  if (!canManage) return t('pauseButton.thisServerCannotDriveThe')
+  if (!camera.enabled) return t('pauseButton.cameraTurnedOffInIts')
   return null
 }
 
@@ -28,9 +28,9 @@ export function PauseButton({ camera, compact = false }: { camera: Camera; compa
   const { source } = useData()
   const [busy, setBusy] = useState(false)
   const label = camera.paused
-    ? t(`Reprendre ${camera.name}`, `Resume ${camera.name}`)
-    : t(`Mettre ${camera.name} en pause jusqu’au redémarrage`, `Pause ${camera.name} until restart`)
-  const reason = blocker(camera, canManage, demo, readOnly) ?? (busy ? t('Modification en cours…', 'Changing…') : null)
+    ? t('pauseButton.resumeName', { name: camera.name })
+    : t('pauseButton.pauseNameUntilRestart', { name: camera.name })
+  const reason = blocker(camera, canManage, demo, readOnly) ?? (busy ? t('common.changing') : null)
   const toggle = async () => {
     setBusy(true)
     try {
@@ -45,7 +45,7 @@ export function PauseButton({ camera, compact = false }: { camera: Camera; compa
   if (compact) return <IconButton label={label} icon={icon} disabledReason={reason} onClick={() => void toggle()} />
   return (
     <Button icon={icon} title={label} disabledReason={reason} onClick={() => void toggle()}>
-      {camera.paused ? t('Reprendre', 'Resume') : t('Mettre en pause', 'Pause')}
+      {camera.paused ? t('common.resume') : t('pauseButton.pause')}
     </Button>
   )
 }

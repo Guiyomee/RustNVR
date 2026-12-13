@@ -7,8 +7,10 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64.workspace = true
 bytes.workspace = true
 percent-encoding = "2.3"
+ring = "0.17"
 serde.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }

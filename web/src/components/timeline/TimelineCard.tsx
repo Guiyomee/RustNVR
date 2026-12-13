@@ -50,21 +50,21 @@ export function TimelineCard({ rows, onSelect }: { rows: TimelineRow[]; onSelect
   return (
     <Card>
       <CardHeader
-        title={end === null && hours === 24 ? t("Timeline aujourd'hui", "Timeline today") : 'Timeline'}
+        title={end === null && hours === 24 ? t('timelineCard.timelineToday') : 'Timeline'}
         subtitle={`${formatDate(win.start)} ${formatTime(win.start)} → ${formatTime(win.end)}`}
         icon={<Clock className="size-4" />}
         actions={
           <div className="flex flex-wrap items-center justify-end gap-2">
-            <Segmented label={t('Durée affichée', 'Shown length')} options={WINDOW_OPTIONS} value={hours} onChange={(h) => setHours(h)} />
-            <IconButton label={t('Période précédente', 'Previous period')} icon={<ChevronLeft className="size-4" />} onClick={() => shift(-1)} />
+            <Segmented label={t('timelineCard.shownLength')} options={WINDOW_OPTIONS} value={hours} onChange={(h) => setHours(h)} />
+            <IconButton label={t('timelineCard.previousPeriod')} icon={<ChevronLeft className="size-4" />} onClick={() => shift(-1)} />
             <IconButton
-              label={t('Période suivante', 'Next period')}
+              label={t('timelineCard.nextPeriod')}
               icon={<ChevronRight className="size-4" />}
               onClick={() => shift(1)}
-              disabledReason={atPresent ? t('Déjà sur la période actuelle.', 'Already on the current period.') : null}
+              disabledReason={atPresent ? t('timelineCard.alreadyOnTheCurrentPeriod') : null}
             />
-            <Button size="sm" onClick={() => setEnd(null)} disabledReason={end === null ? t('Déjà sur la période actuelle.', 'Already on the current period.') : null}>
-              {t('Maintenant', 'Now')}
+            <Button size="sm" onClick={() => setEnd(null)} disabledReason={end === null ? t('timelineCard.alreadyOnTheCurrentPeriod') : null}>
+              {t('timelineCard.now')}
             </Button>
           </div>
         }
@@ -74,7 +74,7 @@ export function TimelineCard({ rows, onSelect }: { rows: TimelineRow[]; onSelect
           {data.error ? (
             <ErrorState error={data.error} onRetry={data.reload} compact />
           ) : !data.data ? (
-            <LoadingState compact label={t('Chargement des enregistrements…', 'Loading recordings…')} />
+            <LoadingState compact label={t('timelineCard.loadingRecordings')} />
           ) : (
             <Timeline
               rows={rows}

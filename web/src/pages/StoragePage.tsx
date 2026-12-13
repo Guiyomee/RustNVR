@@ -12,8 +12,8 @@ import type { DayStorage, Destination } from '../types/api'
 import { t } from '../lib/i18n'
 
 function retentionLabel(d: Destination): string {
-  const parts = [d.retention_days != null && t(`${d.retention_days} jours`, `${d.retention_days} days`), d.max_size_gb != null && t(`${d.max_size_gb} Go max.`, `${d.max_size_gb} GB max.`)].filter(Boolean)
-  return parts.length > 0 ? t(`rétention ${parts.join(', ')}`, `retention ${parts.join(', ')}`) : t('conservation illimitée', 'unlimited retention')
+  const parts = [d.retention_days != null && t('storage.retentionDaysDays', { retention_days: d.retention_days }), d.max_size_gb != null && t('storage.maxSizeGbGBMax', { max_size_gb: d.max_size_gb })].filter(Boolean)
+  return parts.length > 0 ? t('storage.retentionParts', { parts: parts.join(', ') }) : t('storage.unlimitedRetention')
 }
 
 /** Bytes written per day: one series, one bar per day, value on hover. */
@@ -21,10 +21,10 @@ function DailyChart({ days }: { days: DayStorage[] }) {
   const [hover, setHover] = useState<number | null>(null)
   const shown = days.slice(-31)
   const max = Math.max(1, ...shown.map((d) => d.bytes))
-  if (shown.length === 0) return <EmptyState title={t('Aucun enregistrement', 'No recording')} />
+  if (shown.length === 0) return <EmptyState title={t('storage.noRecording')} />
   return (
     <div>
-      <div className="relative flex h-44 items-end gap-0.5 border-b border-line" role="img" aria-label={t('Espace occupé par jour', 'Space used per day')}>
+      <div className="relative flex h-44 items-end gap-0.5 border-b border-line" role="img" aria-label={t('storage.spaceUsedPerDay')}>
         {shown.map((d, i) => (
           <div
             key={d.day}
@@ -44,11 +44,11 @@ function DailyChart({ days }: { days: DayStorage[] }) {
       </div>
       <div className="mt-1 flex justify-between text-[11px] text-muted tabular">
         <span>{shown[0]?.day}</span>
-        <span>{t('max. ', 'max. ')}{formatBytes(max)}{t(' / jour', ' / day')}</span>
+        <span>{t('storage.max')}{formatBytes(max)}{t('storage.day')}</span>
         <span>{shown[shown.length - 1]?.day}</span>
       </div>
       <details className="mt-3 text-xs">
-        <summary className="cursor-pointer text-muted hover:text-fg">{t('Voir le tableau', 'Show the table')}</summary>
+        <summary className="cursor-pointer text-muted hover:text-fg">{t('storage.showTheTable')}</summary>
         <table className="mt-2 w-full">
           <tbody className="divide-y divide-line">
             {[...shown].reverse().map((d) => (
@@ -76,7 +76,7 @@ export function StoragePage() {
 
   return (
     <>
-      <PageHeader title={t('Stockage', 'Storage')} description={s ? t(`Enregistrements dans ${where}`, `Recordings in ${where}`) : undefined} />
+      <PageHeader title={t('common.storage')} description={s ? t('storage.recordingsInWhere', { where }) : undefined} />
       {storage.error && !s ? (
         <Card>
           <ErrorState error={storage.error} onRetry={storage.reload} />
@@ -86,30 +86,30 @@ export function StoragePage() {
       ) : (
         <div className="grid gap-4 xl:grid-cols-3">
           <Card>
-            <CardHeader title={t('Disque des enregistrements', 'Recordings disk')} icon={<HardDrive className="size-4" />} subtitle={`${dest ? `${dest.name} · ` : ''}${t(`Calculé le ${formatDateTime(s.computed_at_ms)}`, `Computed on ${formatDateTime(s.computed_at_ms)}`)}`} />
+            <CardHeader title={t('storage.recordingsDisk')} icon={<HardDrive className="size-4" />} subtitle={`${dest ? `${dest.name} · ` : ''}${t('storage.computedOnComputedAtMs', { computed_at_ms: formatDateTime(s.computed_at_ms) })}`} />
             <div className="p-4">
               <StorageSummary storage={s} />
             </div>
           </Card>
 
           <Card className="xl:col-span-2">
-            <CardHeader title={t('Espace occupé par jour', 'Space used per day')} icon={<CalendarDays className="size-4" />} subtitle={t('Toutes caméras, jours UTC', 'All cameras, UTC days')} />
+            <CardHeader title={t('storage.spaceUsedPerDay')} icon={<CalendarDays className="size-4" />} subtitle={t('storage.allCamerasUTCDays')} />
             <div className="p-4">
               <DailyChart days={s.days} />
             </div>
           </Card>
 
           <Card className="xl:col-span-2">
-            <CardHeader title={t('Enregistrements par caméra', 'Recordings per camera')} icon={<Video className="size-4" />} />
+            <CardHeader title={t('storage.recordingsPerCamera')} icon={<Video className="size-4" />} />
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead className="border-b border-line text-left text-xs text-muted">
                   <tr>
-                    <th className="px-4 py-2.5 font-medium">{t('Caméra', 'Camera')}</th>
-                    <th className="px-4 py-2.5 text-right font-medium">{t('Taille', 'Size')}</th>
-                    <th className="px-4 py-2.5 text-right font-medium">{t('Segments', 'Segments')}</th>
-                    <th className="px-4 py-2.5 font-medium">{t('Plus ancien', 'Oldest')}</th>
-                    <th className="px-4 py-2.5 font-medium">{t('Part', 'Share')}</th>
+                    <th className="px-4 py-2.5 font-medium">{t('common.camera')}</th>
+                    <th className="px-4 py-2.5 text-right font-medium">{t('storage.size')}</th>
+                    <th className="px-4 py-2.5 text-right font-medium">{t('storage.segments')}</th>
+                    <th className="px-4 py-2.5 font-medium">{t('storage.oldest')}</th>
+                    <th className="px-4 py-2.5 font-medium">{t('storage.share')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line">
@@ -138,25 +138,25 @@ export function StoragePage() {
           </Card>
 
           <Card>
-            <CardHeader title={t('Points de stockage et rétention', 'Storage destinations and retention')} icon={<Network className="size-4" />} />
+            <CardHeader title={t('storage.storageDestinationsAndRetention')} icon={<Network className="size-4" />} />
             <ul className="divide-y divide-line">
               {s.destinations.map((d) => (
                 <li key={d.id} className="space-y-0.5 px-4 py-3 text-sm">
                   <div className="flex flex-wrap items-center gap-2 font-medium">
                     {d.name}
-                    {d.id === s.default_destination && <Badge tone="info">{t('Par défaut', 'Default')}</Badge>}
-                    {d.available ? <Badge tone="ok">{t('Disponible', 'Available')}</Badge> : <Badge tone="err">{t('Indisponible', 'Unavailable')}</Badge>}
+                    {d.id === s.default_destination && <Badge tone="info">{t('common.default')}</Badge>}
+                    {d.available ? <Badge tone="ok">{t('storage.available')}</Badge> : <Badge tone="err">{t('common.unavailable')}</Badge>}
                   </div>
                   <p className="truncate font-mono text-xs text-muted">{d.path}</p>
                   <p className="text-xs text-muted tabular">
-                    {formatBytes(d.recordings_bytes)}{t(' de vidéos · ', ' of videos · ')}{retentionLabel(d)}
+                    {formatBytes(d.recordings_bytes)}{t('storage.ofVideos')}{retentionLabel(d)}
                   </p>
                 </li>
               ))}
             </ul>
             <div className="border-t border-line p-4">
-              <Button onClick={() => navigate('/settings?section=storage')} disabledReason={retention ? null : t("Ce serveur ne permet pas de modifier le stockage depuis l'interface.", "This server does not allow changing storage from the interface.")}>
-                {t('Gérer dans Paramètres → Stockage', 'Manage in Settings → Storage')}
+              <Button onClick={() => navigate('/settings?section=storage')} disabledReason={retention ? null : t('storage.thisServerDoesNotAllow')}>
+                {t('storage.manageInSettingsStorage')}
               </Button>
             </div>
           </Card>

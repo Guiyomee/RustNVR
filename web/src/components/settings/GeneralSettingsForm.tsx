@@ -25,30 +25,30 @@ interface FieldDef {
 
 const FIELDS: Record<GeneralSection, FieldDef[]> = {
   recording: [
-    { key: 'recording.segment_seconds', label: t('Durée des segments', 'Segment length'), help: t('Taille des fichiers ; coupés sur une image clé.', 'File size; cut on a key frame.'), min: 5, max: 3600, unit: 's' },
-    { key: 'recording.fragment_millis', label: t('Durée des fragments', 'Fragment length'), help: t('Perte maximale ≈ 2 × cette durée en cas de crash.', 'At most ≈ 2 × this length lost on a crash.'), min: 100, max: 10000, unit: 'ms' },
-    { key: 'recording.pre_roll_seconds', label: t('Avant un mouvement', 'Before motion'), help: t('Enregistrement « sur mouvement » : vidéo gardée avant chaque événement.', '« On motion » recording: video kept before each event.'), min: 0, max: 60, unit: 's' },
-    { key: 'recording.post_roll_seconds', label: t('Après un mouvement', 'After motion'), help: t('Enregistrement « sur mouvement » : vidéo gardée après chaque événement.', '« On motion » recording: video kept after each event.'), min: 0, max: 600, unit: 's' },
-    { key: 'recording.queue_frames', label: t("File d'images", "Frame queue"), help: t("Images en attente avant l'enregistreur (avancé).", "Frames waiting before the recorder (advanced)."), min: 8, max: 8192, unit: 'images' },
-    { key: 'recording.max_timestamp_jump_seconds', label: t("Saut d'horodatage max.", "Max. timestamp jump"), help: t('Au-delà, un nouveau segment commence (avancé).', 'Beyond it, a new segment starts (advanced).'), min: 1, max: 300, unit: 's' },
-    { key: 'recording.retry_after_error_seconds', label: t('Nouvel essai après erreur', 'Retry after error'), help: t("Délai après une erreur d'écriture, doublé à chaque échec (avancé).", "Delay after a write error, doubled on each failure (advanced)."), min: 1, max: 600, unit: 's' },
+    { key: 'recording.segment_seconds', label: t('generalSettingsForm.segmentLength'), help: t('generalSettingsForm.fileSizeCutOnA'), min: 5, max: 3600, unit: 's' },
+    { key: 'recording.fragment_millis', label: t('generalSettingsForm.fragmentLength'), help: t('generalSettingsForm.atMost2ThisLength'), min: 100, max: 10000, unit: 'ms' },
+    { key: 'recording.pre_roll_seconds', label: t('generalSettingsForm.beforeMotion'), help: t('generalSettingsForm.onMotionRecordingVideoKept'), min: 0, max: 60, unit: 's' },
+    { key: 'recording.post_roll_seconds', label: t('generalSettingsForm.afterMotion'), help: t('generalSettingsForm.onMotionRecordingVideoKept2'), min: 0, max: 600, unit: 's' },
+    { key: 'recording.queue_frames', label: t('generalSettingsForm.frameQueue'), help: t('generalSettingsForm.framesWaitingBeforeTheRecorder'), min: 8, max: 8192, unit: 'images' },
+    { key: 'recording.max_timestamp_jump_seconds', label: t('generalSettingsForm.maxTimestampJump'), help: t('generalSettingsForm.beyondItANewSegment'), min: 1, max: 300, unit: 's' },
+    { key: 'recording.retry_after_error_seconds', label: t('generalSettingsForm.retryAfterError'), help: t('generalSettingsForm.delayAfterAWriteError'), min: 1, max: 600, unit: 's' },
   ],
   motion: [
-    { key: 'motion.fps', label: t('Images analysées', 'Analysed pictures'), help: t('Par seconde ; plus = plus réactif, plus de CPU.', 'Per second; more = more responsive, more CPU.'), min: 1, max: 15, unit: 'i/s' },
-    { key: 'motion.width', label: t("Largeur d'analyse", "Analysis width"), help: t('Plus = petits objets mieux vus, plus de CPU.', 'More = small objects better seen, more CPU.'), min: 160, max: 640, unit: 'px' },
-    { key: 'motion.post_seconds', label: t("Fin d'un événement", "End of an event"), help: t('Après ce délai sans mouvement.', 'After this long without motion.'), min: 1, max: 300, unit: 's' },
-    { key: 'motion.max_event_seconds', label: t('Durée max. d’un événement', 'Max. event length'), help: t('Les événements plus longs sont découpés.', 'Longer events are split.'), min: 30, max: 3600, unit: 's' },
-    { key: 'motion.events_retention_days', label: t('Conservation des événements', 'Event retention'), help: t('Vignettes comprises.', 'Thumbnails included.'), min: 1, max: 3650, unit: 'jours' },
+    { key: 'motion.fps', label: t('generalSettingsForm.analysedPictures'), help: t('generalSettingsForm.perSecondMoreMoreResponsive'), min: 1, max: 15, unit: 'i/s' },
+    { key: 'motion.width', label: t('generalSettingsForm.analysisWidth'), help: t('generalSettingsForm.moreSmallObjectsBetterSeen'), min: 160, max: 640, unit: 'px' },
+    { key: 'motion.post_seconds', label: t('generalSettingsForm.endOfAnEvent'), help: t('generalSettingsForm.afterThisLongWithoutMotion'), min: 1, max: 300, unit: 's' },
+    { key: 'motion.max_event_seconds', label: t('generalSettingsForm.maxEventLength'), help: t('generalSettingsForm.longerEventsAreSplit'), min: 30, max: 3600, unit: 's' },
+    { key: 'motion.events_retention_days', label: t('generalSettingsForm.eventRetention'), help: t('generalSettingsForm.thumbnailsIncluded'), min: 1, max: 3650, unit: 'jours' },
   ],
-  live: [{ key: 'live_max_bitrate_kbps', label: t('Débit de la conversion H.264', 'H.264 conversion bitrate'), help: t('Pour les navigateurs sans H.265 (Firefox).', 'For browsers without H.265 (Firefox).'), min: 100, max: 20000, unit: 'kbit/s' }],
-  storage: [{ key: 'low_space_percent', label: t("Seuil d'alerte d'espace disque", "Disk space warning threshold"), help: t("Au-delà, l'interface et Home Assistant signalent un manque d'espace.", "Beyond it, the interface and Home Assistant report a lack of space."), min: 50, max: 99, unit: '%' }],
+  live: [{ key: 'live_max_bitrate_kbps', label: t('generalSettingsForm.h264ConversionBitrate'), help: t('generalSettingsForm.forBrowsersWithoutH265'), min: 100, max: 20000, unit: 'kbit/s' }],
+  storage: [{ key: 'low_space_percent', label: t('generalSettingsForm.diskSpaceWarningThreshold'), help: t('generalSettingsForm.beyondItTheInterfaceAnd'), min: 50, max: 99, unit: '%' }],
 }
 
 const NOTE: Record<GeneralSection, string> = {
-  recording: t('Enregistrer redémarre les caméras (quelques secondes sans enregistrement).', 'Saving restarts the cameras (a few seconds without recording).'),
-  motion: t('Enregistrer redémarre la détection des caméras concernées.', 'Saving restarts detection on the cameras concerned.'),
-  live: t("S'applique aux prochaines conversions ; changer l'accélération matérielle relance l'essai sur la carte.", "Applies to the next conversions; changing the hardware acceleration runs the test on the card again."),
-  storage: t('Contrôlé chaque minute.', 'Checked every minute.'),
+  recording: t('generalSettingsForm.savingRestartsTheCamerasA'),
+  motion: t('generalSettingsForm.savingRestartsDetectionOnThe'),
+  live: t('generalSettingsForm.appliesToTheNextConversions'),
+  storage: t('generalSettingsForm.checkedEveryMinute'),
 }
 
 function read(s: GeneralSettings, key: string): number {
@@ -68,19 +68,19 @@ function HwStatus({ hw }: { hw: HwAccel }) {
   const how =
     hw.api === 'nvenc'
       ? 'NVENC'
-      : ['VAAPI', hw.device, hw.driver, hw.constant_qp && t('qualité constante, sans plafond de débit', 'constant quality, no bit rate cap')].filter(Boolean).join(', ')
+      : ['VAAPI', hw.device, hw.driver, hw.constant_qp && t('generalSettingsForm.constantQualityNoBitRate')].filter(Boolean).join(', ')
   const [tone, text] = ((): [string, string] => {
     switch (hw.state) {
       case 'active':
-        return ['text-ok', t(`Conversions sur la carte graphique : ${hw.card ?? ''} (${how}).`, `Conversions on the graphics card: ${hw.card ?? ''} (${how}).`)]
+        return ['text-ok', t('generalSettingsForm.conversionsOnTheGraphicsCard', { card: hw.card ?? '', how })]
       case 'testing':
-        return ['text-muted', t('Essai de conversion sur la carte graphique en cours…', 'Test conversion on the graphics card running…')]
+        return ['text-muted', t('generalSettingsForm.testConversionOnTheGraphics')]
       case 'no_card':
-        return ['text-muted', t('Aucune carte graphique utilisable par RustNVR (NVIDIA, Intel ou AMD) : conversions sur le processeur (voir Paramètres → Intelligence artificielle → Cartes graphiques).', 'No graphics card usable by RustNVR (NVIDIA, Intel or AMD): conversions on the processor (see Settings → Artificial intelligence → Graphics cards).')]
+        return ['text-muted', t('generalSettingsForm.noGraphicsCardUsableBy')]
       case 'failed':
-        return ['text-warn', t('L’essai sur la carte graphique a échoué : conversions sur le processeur.', 'The test on the graphics card failed: conversions on the processor.')]
+        return ['text-warn', t('generalSettingsForm.theTestOnTheGraphics')]
       default:
-        return ['text-muted', t('Conversions sur le processeur.', 'Conversions on the processor.')]
+        return ['text-muted', t('generalSettingsForm.conversionsOnTheProcessor')]
     }
   })()
   return (
@@ -105,8 +105,8 @@ export function GeneralSettingsForm({ section }: { section: GeneralSection }) {
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState<GeneralSettings | null>(null)
 
-  if (demo) return <p className="px-5 py-4 text-sm text-muted">{t('Non modifiable en mode démo.', 'Cannot be changed in demo mode.')}</p>
-  if (!writable) return <p className="px-5 py-4 text-sm text-muted">{t("Ce serveur ne permet pas de modifier ces réglages depuis l'interface.", "This server does not allow changing these settings from the interface.")}</p>
+  if (demo) return <p className="px-5 py-4 text-sm text-muted">{t('generalSettingsForm.cannotBeChangedInDemo')}</p>
+  if (!writable) return <p className="px-5 py-4 text-sm text-muted">{t('common.thisServerDoesNotAllow')}</p>
   if (loaded.error) return <ErrorState error={loaded.error} onRetry={loaded.reload} compact />
   const s = saved ?? loaded.data
   if (!s) return <LoadingState compact />
@@ -153,9 +153,9 @@ export function GeneralSettingsForm({ section }: { section: GeneralSection }) {
         <label className="flex items-start gap-2 text-sm">
           <input type="checkbox" className="mt-0.5 size-4 accent-accent" checked={transcode ?? s.live_transcode} onChange={(e) => setTranscode(e.target.checked)} />
           <span>
-            {t('Convertir le direct en H.264 pour les navigateurs qui ne lisent pas le H.265', 'Convert the live view to H.264 for browsers that cannot play H.265')}
+            {t('generalSettingsForm.convertTheLiveViewTo')}
             <span className="block text-xs text-muted">
-              {t('Par FFmpeg (', 'By FFmpeg (')}<code>{s.ffmpeg}</code>{t("), seulement pendant qu'on regarde.", "), only while someone watches.")}
+              {t('generalSettingsForm.byFFmpeg')}<code>{s.ffmpeg}</code>{t('generalSettingsForm.onlyWhileSomeoneWatches')}
             </span>
           </span>
         </label>
@@ -165,9 +165,9 @@ export function GeneralSettingsForm({ section }: { section: GeneralSection }) {
           <label className="flex items-start gap-2">
             <input type="checkbox" className="mt-0.5 size-4 accent-accent" checked={(hwaccel ?? currentHw) === 'auto'} onChange={(e) => setHwaccel(e.target.checked ? 'auto' : 'off')} />
             <span>
-              {t('Convertir sur la carte graphique quand c’est possible (accélération matérielle)', 'Convert on the graphics card when possible (hardware acceleration)')}
+              {t('generalSettingsForm.convertOnTheGraphicsCard')}
               <span className="block text-xs text-muted">
-                {t('Direct, relecture et exports convertis en H.264, par NVIDIA (NVENC), Intel Quick Sync ou AMD (VAAPI). Un essai est fait au démarrage ; sans carte utilisable, ou si l’essai échoue, le processeur s’en charge comme avant.', 'Live view, playback and exports converted to H.264, by NVIDIA (NVENC), Intel Quick Sync or AMD (VAAPI). A test runs at startup; without a usable card, or if the test fails, the processor does it as before.')}{' '}
+                {t('generalSettingsForm.liveViewPlaybackAndExports')}{' '}
                 <ConfigKey name="live.hwaccel" />
               </span>
             </span>
@@ -199,14 +199,14 @@ export function GeneralSettingsForm({ section }: { section: GeneralSection }) {
         <Button
           variant="primary"
           icon={<Save className="size-4" />}
-          disabledReason={viewerReason ? viewerReason : invalid ? t(`${invalid.label} : entre ${invalid.min} et ${invalid.max}.`, `${invalid.label}: between ${invalid.min} and ${invalid.max}.`) : !changed ? t('Aucun changement.', 'No change.') : busy ? t('Application…', 'Applying…') : null}
+          disabledReason={viewerReason ? viewerReason : invalid ? t('generalSettingsForm.labelBetweenMinAndMax', { label: invalid.label, min: invalid.min, max: invalid.max }) : !changed ? t('common.noChange') : busy ? t('common.applying') : null}
           onClick={() => void save()}
         >
-          {t('Enregistrer', 'Save')}
+          {t('common.save')}
         </Button>
         <span className="text-xs text-muted">{NOTE[section]}</span>
       </div>
-      {s.managed && <p className="text-xs text-muted">{t("Ces réglages viennent de l'interface (settings.ui.toml) et remplacent ceux de config.toml.", "These settings come from the interface (settings.ui.toml) and replace those of config.toml.")}</p>}
+      {s.managed && <p className="text-xs text-muted">{t('generalSettingsForm.theseSettingsComeFromThe')}</p>}
     </div>
   )
 }

@@ -49,8 +49,14 @@ impl AutoBackups {
     pub(super) fn load(config_file: Option<&Path>) -> Self {
         let settings = config_file
             .map(settings_file)
-            .and_then(|path| match std::fs::read_to_string(&path) {
-                Ok(text) => match toml::from_str::<AutoBackupConfig>(&text) {
+            .and_then(|path| match std::fs::read_to_string(&path).map(|t| {
+                rustnvr_core::sealed::open_text(&t, rustnvr_core::sealed::current())
+            }) {
+                Ok(Err(e)) => {
+                    warn!(path = %path.display(), error = %e, "automatic backups: settings unreadable, off");
+                    None
+                }
+                Ok(Ok(text)) => match toml::from_str::<AutoBackupConfig>(&text) {
                     Ok(s) => Some(s),
                     Err(e) => {
                         warn!(path = %path.display(), error = %e, "automatic backups: settings unreadable, off");
@@ -349,6 +355,7 @@ pub(super) async fn set(
         return Err(ControlError::Invalid(problems.join("; ")));
     }
     let body = toml::to_string(&settings).map_err(|e| ControlError::Internal(e.to_string()))?;
+    let body = rustnvr_core::sealed::seal_current(body).map_err(ControlError::Internal)?;
     let text = format!(
         "# Sauvegardes automatiques choisies dans l'interface web de RustNVR (fichier\n\
          # géré automatiquement, à garder privé : il contient la phrase secrète).\n\n{body}"

@@ -87,8 +87,7 @@ fn ffmpeg_args() -> Vec<String> {
         "32k",
         "-analyzeduration",
         "0",
-        "-fflags",
-        "nobuffer",
+        // No `-fflags nobuffer`: it throws away the first key frame.
         "-f",
         "mp4",
         "-i",

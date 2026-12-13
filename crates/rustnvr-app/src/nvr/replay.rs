@@ -4,7 +4,10 @@
 use super::Shared;
 use super::detection::{at_line, camera_settings, place};
 use crate::captures::{self, Capture};
-use rustnvr_api::{CaptureDay, CapturePicture, ControlError, ReplayPicture, ReplayResult};
+use rustnvr_api::{
+    CaptureDay, CapturePicture, CaptureSelection, CapturesSelected, ControlError, ReplayPicture,
+    ReplayResult,
+};
 use rustnvr_core::{CameraId, DetectedObject, MotionSettings};
 use std::path::PathBuf;
 use tracing::info;
@@ -109,6 +112,62 @@ pub(super) async fn delete(
     .await?;
     info!(%camera, day, file = file.as_deref().unwrap_or("all"), pictures = removed, "kept pictures deleted");
     Ok(removed)
+}
+
+/// Counts the kept pictures of `selection`, and deletes them when `delete`.
+pub(super) async fn select(
+    shared: &Shared,
+    selection: CaptureSelection,
+    delete: bool,
+) -> Result<CapturesSelected, ControlError> {
+    let root = root(shared)?;
+    let to_ms = selection.to_ms.unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(i64::MAX, |d| {
+                i64::try_from(d.as_millis()).unwrap_or(i64::MAX)
+            })
+    });
+    let from_ms = selection.from_ms.unwrap_or(0);
+    if to_ms <= from_ms {
+        return Err(ControlError::Invalid(
+            "`to_ms` must be after `from_ms`".to_owned(),
+        ));
+    }
+    let camera = selection.camera.filter(|c| !c.is_empty());
+    if let Some(c) = &camera {
+        CameraId::new(c).map_err(|e| ControlError::Invalid(e.to_string()))?;
+    }
+    let with_kept = match selection.kept.as_deref() {
+        None | Some("") => None,
+        Some("none") => Some(false),
+        Some("some") => Some(true),
+        Some(other) => {
+            return Err(ControlError::Invalid(format!(
+                "unknown `kept` value `{other}` (none, some)"
+            )));
+        }
+    };
+    let s = captures::Selection {
+        camera,
+        from_ms,
+        to_ms,
+        with_kept,
+        labels: selection.objects,
+    };
+    let done = blocking(move || Ok(captures::select(&root, &s, delete))).await?;
+    if delete {
+        info!(
+            pictures = done.count,
+            bytes = done.bytes,
+            "kept pictures deleted by selection"
+        );
+    }
+    Ok(CapturesSelected {
+        count: done.count,
+        bytes: done.bytes,
+        deleted: delete,
+    })
 }
 
 /// Labels of `found` that count for the camera now: for a crossing picture,

@@ -491,6 +491,16 @@ fn public(path: &str) -> bool {
             path,
             "/api/v1/auth/status" | "/api/v1/auth/login" | "/api/v1/auth/setup"
         )
+        // Translation files: needed by the login page, they hold no secret.
+        || path == "/api/v1/languages"
+        || path
+            .strip_prefix("/api/v1/languages/")
+            .is_some_and(|f| !f.is_empty() && !f.contains('/'))
+        // Event clips: their name is the secret (128 random bits), given
+        // only on MQTT and to the webhooks, for Home Assistant.
+        || path
+            .strip_prefix("/api/v1/clips/")
+            .is_some_and(|f| !f.is_empty() && !f.contains('/'))
 }
 
 /// Requests allowed to viewers: reading, their own session and password,
@@ -566,6 +576,8 @@ fn audited(method: &Method, path: &str) -> bool {
             | "/webhooks/test"
             | "/updates/check"
             | "/backup/inspect"
+            | "/events/delete/preview"
+            | "/ai/captures/delete/preview"
     ) || route.starts_with("/discovery/")
         || route.ends_with("/live/webrtc")
         || route.ends_with("/probe")
@@ -1717,5 +1729,16 @@ mod tests {
         // Exporting an extract changes nothing.
         assert!(viewer_may(&Method::POST, "/api/v1/cameras/jardin/export"));
         assert!(!viewer_may(&Method::PUT, "/api/v1/cameras/jardin/export"));
+    }
+
+    #[test]
+    fn only_the_login_and_the_event_clips_are_public() {
+        assert!(public("/index.html"));
+        assert!(public("/api/v1/auth/login"));
+        assert!(public("/api/v1/clips/0123456789abcdef0123456789abcdef.mp4"));
+        assert!(!public("/api/v1/clips/"));
+        assert!(!public("/api/v1/clips/a/b.mp4"));
+        assert!(!public("/api/v1/cameras"));
+        assert!(!public("/api/v1/exports/x.mp4"));
     }
 }

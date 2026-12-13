@@ -533,7 +533,7 @@ reste sur le processeur** et un avertissement l'explique dans le journal.
 Vérifié sur la HD 530 (branche `legacy1`) ; ⚠ la branche actuelle (12e
 génération et plus) n'est pas encore testée sur une vraie puce.
 
-### Sur une carte NVIDIA (CUDA) *(après la 2026.11.12, en test)*
+### Sur une carte NVIDIA (CUDA) *(depuis la 2026.12.01, en test)*
 
 D'après la PR #22 de cddu33 sur GitHub, reprise en téléchargement à la
 demande comme OpenVINO. En **Automatique**, une carte NVIDIA passe avant la

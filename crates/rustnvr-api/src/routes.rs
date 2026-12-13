@@ -606,6 +606,8 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
     let api = Router::new()
         .route("/health", get(health))
         .route("/capabilities", get(capabilities))
+        .route("/languages", get(crate::languages::list))
+        .route("/languages/{code}", get(crate::languages::file))
         .route("/system", get(system))
         .route("/system/power", get(crate::power::power))
         .route("/system/restart", post(crate::power::restart))
@@ -625,6 +627,7 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
         .route("/cameras/{id}/recordings", get(camera_recordings))
         .route("/cameras/{id}/export", post(crate::export::prepare))
         .route("/exports/{file}", get(crate::export::download))
+        .route("/clips/{file}", get(crate::event_clips::clip))
         .route("/cameras/{id}/playlist.m3u8", get(camera_playlist))
         .route("/cameras/{id}/live", get(live::handler))
         .route("/cameras/{id}/live/webrtc", post(live::webrtc))
@@ -643,6 +646,14 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
         )
         .route("/events", get(detection::events))
         .route("/events/stats", get(crate::stats::stats))
+        .route(
+            "/events/delete",
+            axum::routing::post(crate::deletion::delete_events),
+        )
+        .route(
+            "/events/delete/preview",
+            axum::routing::post(crate::deletion::preview_events_deletion),
+        )
         .route("/crossings", get(crate::stats::crossings))
         .route(
             "/events/{id}",
@@ -706,6 +717,11 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
         .route("/ai/probe", post(detection::ai_probe))
         .route("/ai/models/{id}", post(detection::ai_download_model))
         .route("/ai/captures", get(crate::replay::days))
+        .route("/ai/captures/delete", post(crate::replay::delete_selection))
+        .route(
+            "/ai/captures/delete/preview",
+            post(crate::replay::preview_delete_selection),
+        )
         .route(
             "/ai/captures/{camera}/{day}",
             get(crate::replay::pictures).delete(crate::replay::delete),
@@ -730,6 +746,20 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
             get(crate::timelapse::timelapse)
                 .post(crate::timelapse::make_timelapse)
                 .delete(crate::timelapse::delete_timelapse),
+        )
+        .route(
+            "/cameras/{id}/timelapse-rules/{rule}",
+            get(crate::timelapse::rule_videos),
+        )
+        .route(
+            "/cameras/{id}/timelapse-rules/{rule}/{name}",
+            get(crate::timelapse::rule_video)
+                .post(crate::timelapse::make_rule_video)
+                .delete(crate::timelapse::delete_rule_video),
+        )
+        .route(
+            "/cameras/{id}/timelapse-once/{name}",
+            post(crate::timelapse::make_once_video),
         )
         .route(
             "/webhooks",

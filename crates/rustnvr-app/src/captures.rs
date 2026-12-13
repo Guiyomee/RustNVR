@@ -229,6 +229,104 @@ pub fn delete_day(root: &Path, camera: &str, day: &str) -> io::Result<usize> {
     Ok(count)
 }
 
+/// Which kept pictures a bulk deletion takes ([`select`]): those analysed in
+/// `[from_ms, to_ms)` matching every filter given.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Selection {
+    /// Only this camera (`None`: all of them).
+    pub camera: Option<String>,
+    /// Analysed at or after (ms since the Unix epoch).
+    pub from_ms: i64,
+    /// Analysed before.
+    pub to_ms: i64,
+    /// `Some(false)`: nothing counted for the camera (the noise);
+    /// `Some(true)`: something did; `None`: both.
+    pub with_kept: Option<bool>,
+    /// Only the pictures where one of these labels counted.
+    pub labels: Option<Vec<String>>,
+}
+
+/// How many pictures a [`Selection`] takes, and their size (`.json`
+/// included).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Selected {
+    /// Pictures.
+    pub count: usize,
+    /// Bytes.
+    pub bytes: u64,
+}
+
+impl Selection {
+    fn takes(&self, c: &Capture) -> bool {
+        c.at_ms >= self.from_ms
+            && c.at_ms < self.to_ms
+            && self.with_kept.is_none_or(|k| k == !c.kept.is_empty())
+            && self
+                .labels
+                .as_ref()
+                .is_none_or(|l| c.kept.iter().any(|k| l.contains(k)))
+    }
+}
+
+/// UTC day of `ms`, `YYYY-MM-DD` (the oldest or newest possible day when out
+/// of range).
+fn utc_day(ms: i64, fallback: &str) -> String {
+    jiff::Timestamp::from_millisecond(ms).map_or_else(
+        |_| fallback.to_owned(),
+        |t| {
+            t.to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                .date()
+                .to_string()
+        },
+    )
+}
+
+/// The pictures of `selection` under `root`: counted, and deleted with their
+/// `.json` when `delete` (a day folder left empty goes too). Blocking.
+pub fn select(root: &Path, selection: &Selection, delete: bool) -> Selected {
+    let first = utc_day(selection.from_ms, "0000-01-01");
+    // The day of the last millisecond taken.
+    let last = utc_day(selection.to_ms.saturating_sub(1), "9999-12-31");
+    let mut out = Selected::default();
+    for (camera, cam_dir) in subdirs(&root.join(DIR)) {
+        if CameraId::new(&camera).is_err()
+            || selection.camera.as_ref().is_some_and(|c| *c != camera)
+        {
+            continue;
+        }
+        for (day, dir) in subdirs(&cam_dir) {
+            if !valid_day(&day) || day < first || day > last {
+                continue;
+            }
+            let Ok(list) = list(root, &camera, &day) else {
+                continue;
+            };
+            for (file, capture) in list {
+                if !selection.takes(&capture) {
+                    continue;
+                }
+                let jpg = dir.join(&file);
+                let json = dir.join(format!("{}.json", file.trim_end_matches(".jpg")));
+                let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
+                let bytes = size(&jpg) + size(&json);
+                if delete {
+                    if std::fs::remove_file(&jpg).is_err() {
+                        continue;
+                    }
+                    let _ = std::fs::remove_file(&json);
+                }
+                out.count += 1;
+                out.bytes += bytes;
+            }
+            if delete {
+                // Only when empty.
+                let _ = std::fs::remove_dir(&dir);
+            }
+        }
+    }
+    out
+}
+
 /// Deletes the days older than `days` days before `now_ms`; how many days.
 /// Blocking.
 pub fn prune(root: &Path, days: u32, now_ms: i64) -> usize {
@@ -274,6 +372,62 @@ mod tests {
             }],
             kept: vec!["person".into()],
         }
+    }
+
+    #[test]
+    fn selects_and_deletes_pictures() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let root = dir.path();
+        let garage = CameraId::new("garage").expect("id");
+        let jardin = CameraId::new("jardin").expect("id");
+        // 2026-11-05 13:07:21.110 UTC.
+        let t = 1_793_884_041_110;
+        let noise = |at| Capture {
+            kept: Vec::new(),
+            found: Vec::new(),
+            ..capture(at, Some(7), None)
+        };
+        save(root, &garage, b"person", &capture(t, Some(1), None)).expect("save");
+        save(root, &garage, b"noise", &noise(t + 1_000)).expect("save");
+        save(root, &garage, b"old noise", &noise(t - 86_400_000)).expect("save");
+        save(root, &jardin, b"noise", &noise(t + 2_000)).expect("save");
+        let all = Selection {
+            from_ms: 0,
+            to_ms: t + 10_000,
+            ..Selection::default()
+        };
+        let count = |s: &Selection| select(root, s, false).count;
+        assert_eq!(count(&all), 4);
+        let garage_noise = Selection {
+            camera: Some("garage".into()),
+            with_kept: Some(false),
+            ..all.clone()
+        };
+        assert_eq!(count(&garage_noise), 2);
+        assert_eq!(
+            count(&Selection {
+                labels: Some(vec!["person".into()]),
+                ..all.clone()
+            }),
+            1
+        );
+        // The day of `t` only.
+        assert_eq!(
+            count(&Selection {
+                from_ms: t,
+                ..all.clone()
+            }),
+            3
+        );
+        let before = days(root);
+        let done = select(root, &garage_noise, true);
+        assert_eq!(done.count, 2);
+        assert!(done.bytes > 0);
+        // The person stays; the old day, left empty, is gone.
+        assert_eq!(list(root, "garage", "2026-11-05").expect("list").len(), 1);
+        assert!(!root.join(".captures/garage/2026-11-04").exists());
+        assert_eq!(days(root).len(), before.len() - 1);
+        assert_eq!(count(&all), 2);
     }
 
     #[test]

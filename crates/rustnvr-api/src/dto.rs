@@ -775,3 +775,24 @@ impl Default for WallSettings {
         }
     }
 }
+
+/// `GET /languages`: translation files added next to the configuration
+/// (`<config folder>/lang/<code>.json`).
+#[derive(Clone, Debug, Serialize)]
+pub struct LanguagesDto {
+    /// Sorted by code.
+    pub languages: Vec<LanguageDto>,
+}
+
+/// One translation file added by the user.
+#[derive(Clone, Debug, Serialize)]
+pub struct LanguageDto {
+    /// Language code, the file name without `.json` (`da`, `pt-br`…).
+    pub code: String,
+    /// Name of the language in itself (`language.name` of the file,
+    /// « Dansk »), if it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Texts given (the others show in English).
+    pub translated: usize,
+}

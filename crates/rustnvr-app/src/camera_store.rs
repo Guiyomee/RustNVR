@@ -142,6 +142,7 @@ pub fn save<'a>(
             .collect(),
     };
     let body = toml::to_string(&file).map_err(io::Error::other)?;
+    let body = rustnvr_core::sealed::seal_current(body).map_err(io::Error::other)?;
     let tmp = path.with_file_name(format!("{MANAGED_CAMERAS_FILE}.tmp"));
     let mut opts = OpenOptions::new();
     opts.write(true).create(true).truncate(true);

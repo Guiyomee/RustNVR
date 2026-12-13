@@ -245,14 +245,45 @@ plein, « maintenant » en tirets gris.
 
 ## Langues
 
-Français (par défaut) ou anglais, choisi dans Paramètres → Général → Langue
-et retenu par le navigateur (`localStorage` `rustnvr.lang`) ; changer de
-langue recharge la page. Chaque texte porte ses deux versions au même endroit :
-`t('Texte français', 'English text')` (`lib/i18n.ts`), sans fichier de
-traduction séparé ni bibliothèque. Dates et nombres suivent `locale()`
-(`fr-FR` ou `en-GB`) ; les noms d'objets COCO sont traduits par
-`lib/objects.ts`. Les messages qui viennent du serveur (erreurs, journal)
-restent en français. Pour un nouveau texte : toujours écrire les deux versions.
+Anglais, français ou une autre langue, choisie dans Paramètres → Général →
+Langue et retenue par le navigateur (`localStorage` `rustnvr.lang`) ;
+changer de langue recharge la page. Sans choix, le navigateur prend sa
+propre langue si un fichier existe pour elle, l'anglais sinon. Le code ne contient
+**aucun mot** : chaque texte est une clé, `t('settings.backup')`, et ses
+valeurs s'écrivent `{nom}` en second argument :
+`t('deleteEventsDialog.deleteCount', { count })` (`lib/i18n.ts`, sans bibliothèque).
+
+Les textes sont dans `src/locales/<code>.json` :
+- `en.json` : la référence, seule langue compilée dans le code ; elle donne
+  le texte de toute clé qu'une langue n'a pas, et son type (`MessageKey`)
+  fait refuser par TypeScript une clé inconnue ;
+- `fr.json` : complet, exigé ;
+- les autres langues : partielles.
+
+Sauf `en.json`, ces fichiers sont copiés tels quels dans `dist/lang/`, avec
+la liste `dist/lang/index.json` (code, nom, textes traduits ; extension de
+`vite.config.ts`, qui les sert aussi en développement), et chargés
+seulement si on les choisit. Chaque fichier donne le nom de sa langue dans
+la sienne (`language.name`, « Dansk »), affiché par le menu des langues
+(`Intl.DisplayNames` à défaut). `<dossier de config>/lang/<code>.json`
+(lus par `GET /languages`) passent devant pour les clés qu'ils ont.
+
+La langue est chargée avant le reste (`main.tsx` attend `loadLanguage()`
+puis importe `boot.tsx`), pour que les textes écrits hors des composants
+suivent. Guide des traducteurs : `src/locales/README.md` (en anglais).
+
+**Nouveau texte** : une clé `zone.nom` (le fichier ou la page qui
+l'utilise, `common` si plusieurs), ajoutée à `en.json` **et** `fr.json`.
+`npm run i18n` retire les clés que le code n'utilise plus et trie les
+fichiers ; `npm run build` vérifie (`scripts/i18n.mjs check`) chaque `t()`
+(clé connue, valeurs de ses `{nom}`), qu'aucune clé n'est inutilisée ni
+absente de `fr.json`, et que les traductions ne cassent rien ({nom}
+inconnu, HTML).
+
+Dates et nombres suivent `locale()` (`fr-FR`, `en-GB` ou le code de la
+langue) ; les jours de la semaine viennent d'`Intl`, les noms d'objets COCO
+de `lib/objects.ts`. Les messages qui viennent du serveur (erreurs, journal)
+restent en français.
 
 ## Accessibilité et performance
 

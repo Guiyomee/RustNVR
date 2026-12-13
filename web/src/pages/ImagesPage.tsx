@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { describeError } from '../api/client'
 import { captureUrl, deleteCapture, getAi, getCaptureDays, getCapturePictures, replayCaptures } from '../api/endpoints'
 import { useAuth, useReadOnly } from '../auth/AuthGate'
+import { DeletePicturesDialog } from '../components/images/DeletePicturesDialog'
 import { Button } from '../components/ui/Button'
 import { Card, PageHeader } from '../components/ui/Card'
 import { ConfirmDialog, Modal } from '../components/ui/Modal'
@@ -13,20 +14,20 @@ import { formatBytes, formatDateTime, formatTime } from '../lib/format'
 import { t } from '../lib/i18n'
 import { objectLabel } from '../lib/objects'
 import { Link } from '../lib/router'
-import type { CapturePicture, DetectedObject, ReplayResult } from '../types/api'
+import type { CapturePicture, CapturesSelected, DetectedObject, ReplayResult } from '../types/api'
 
 /** « Personne 81 %, Voiture 64 % » (objects that do not count marked), or « rien ». */
 function describe(found: DetectedObject[], kept: string[]): string {
-  if (found.length === 0) return t('rien', 'nothing')
+  if (found.length === 0) return t('images.nothing')
   return found
-    .map((o) => `${objectLabel(o.label)} ${Math.round(o.score * 100)} %${kept.includes(o.label) ? '' : t(' (ne compte pas)', ' (does not count)')}`)
+    .map((o) => `${objectLabel(o.label)} ${Math.round(o.score * 100)} %${kept.includes(o.label) ? '' : t('images.doesNotCount')}`)
     .join(', ')
 }
 
 function source(p: CapturePicture): string {
-  if (p.line) return t(`Ligne « ${p.line} »`, `Line « ${p.line} »`)
-  if (p.event) return t(`Événement ${p.event} · image ${p.picture ?? 1}`, `Event ${p.event} · picture ${p.picture ?? 1}`)
-  return t('Essai', 'Test')
+  if (p.line) return t('images.lineLine', { line: p.line })
+  if (p.event) return t('images.eventEventPicturePicture', { event: p.event, picture: p.picture ?? 1 })
+  return t('images.test')
 }
 
 function Boxes({ objects, className, labels }: { objects: DetectedObject[]; className: string; labels?: boolean }) {
@@ -68,8 +69,8 @@ function Viewer({ camera, day, pictures, index, onIndex, onClose, onDeleted, aiA
     setNow(null)
     setError(null)
   }, [index])
-  const analyseReason = !aiActive ? t('Reconnaissance d’objets arrêtée (Paramètres → Intelligence artificielle).', 'Object recognition off (Settings → Artificial intelligence).') : !admin ? t('Réservé aux administrateurs.', 'Administrators only.') : busy ? t('Analyse…', 'Analysing…') : null
-  const deleteReason = !admin ? t('Réservé aux administrateurs.', 'Administrators only.') : deleting ? t('Suppression…', 'Deleting…') : null
+  const analyseReason = !aiActive ? t('images.objectRecognitionOffSettingsArtificial') : !admin ? t('common.administratorsOnly') : busy ? t('images.analysing') : null
+  const deleteReason = !admin ? t('common.administratorsOnly') : deleting ? t('common.deleting') : null
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (confirming || e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return
@@ -120,21 +121,21 @@ function Viewer({ camera, day, pictures, index, onIndex, onClose, onDeleted, aiA
       onClose={onClose}
       footer={
         <div className="flex w-full flex-wrap items-center gap-2">
-          <Button size="sm" icon={<ChevronLeft className="size-4" />} disabledReason={index === 0 ? t('Première image.', 'First picture.') : null} onClick={() => onIndex(index - 1)}>
-            {t('Précédente', 'Previous')}
+          <Button size="sm" icon={<ChevronLeft className="size-4" />} disabledReason={index === 0 ? t('images.firstPicture') : null} onClick={() => onIndex(index - 1)}>
+            {t('images.previous')}
           </Button>
           <span className="tabular px-1 text-xs text-muted">
             {index + 1} / {pictures.length}
           </span>
-          <Button size="sm" icon={<ChevronRight className="size-4" />} disabledReason={index >= pictures.length - 1 ? t('Dernière image.', 'Last picture.') : null} onClick={() => onIndex(index + 1)}>
-            {t('Suivante', 'Next')}
+          <Button size="sm" icon={<ChevronRight className="size-4" />} disabledReason={index >= pictures.length - 1 ? t('images.lastPicture') : null} onClick={() => onIndex(index + 1)}>
+            {t('images.next')}
           </Button>
           <span className="flex-1" />
           <Button size="sm" variant="primary" icon={<Sparkles className="size-4" />} disabledReason={analyseReason} onClick={() => void analyse()}>
-            {now ? t('Analyser de nouveau', 'Analyse again') : t('Analyser avec l’IA', 'Analyse with the AI')}
+            {now ? t('images.analyseAgain') : t('images.analyseWithTheAI')}
           </Button>
           <Button size="sm" variant="danger" icon={<Trash2 className="size-4" />} disabledReason={deleteReason} onClick={() => setConfirming(true)}>
-            {t('Supprimer', 'Delete')}
+            {t('common.delete')}
           </Button>
         </div>
       }
@@ -147,7 +148,7 @@ function Viewer({ camera, day, pictures, index, onIndex, onClose, onDeleted, aiA
         </div>
         <div className="space-y-0.5 text-sm">
           <p>
-            <span className="text-muted">{t('Trouvé à l’époque : ', 'Found then: ')}</span>
+            <span className="text-muted">{t('images.foundThen')}</span>
             {describe(p.found, p.kept)}
             <span className="text-xs text-muted">
               {' '}
@@ -156,26 +157,26 @@ function Viewer({ camera, day, pictures, index, onIndex, onClose, onDeleted, aiA
           </p>
           {now && (
             <p className={now.changed ? 'font-medium text-warn' : ''}>
-              <span className="text-muted">{t('Maintenant : ', 'Now: ')}</span>
+              <span className="text-muted">{t('images.now')}</span>
               {describe(now.found, now.kept)}
               <span className="text-xs text-muted">
                 {' '}
-                · {now.ms} ms · {now.changed ? t('différent', 'different') : t('identique', 'same')}
+                · {now.ms} ms · {now.changed ? t('images.different') : t('images.same')}
               </span>
             </p>
           )}
           {error && <p className="text-err">{error}</p>}
           <p className="text-xs text-muted">
-            {t('Pointillés : trouvé à l’époque ; trait plein : trouvé maintenant. Clavier : ← → images, A analyser, Suppr supprimer.', 'Dashed: found then; solid: found now. Keyboard: ← → pictures, A analyse, Delete delete.')}
+            {t('images.dashedFoundThenSolidFound')}
           </p>
         </div>
       </div>
       <ConfirmDialog
         open={confirming}
         danger
-        title={t('Supprimer cette image ?', 'Delete this picture?')}
-        message={t('L’image et ce que l’IA y a trouvé sont effacés pour de bon. L’événement et sa vidéo restent.', 'The picture and what the AI found in it are erased for good. The event and its video stay.')}
-        confirmLabel={t('Supprimer', 'Delete')}
+        title={t('images.deleteThisPicture')}
+        message={t('images.thePictureAndWhatThe')}
+        confirmLabel={t('common.delete')}
         onConfirm={() => void remove()}
         onCancel={() => setConfirming(false)}
       />
@@ -205,6 +206,8 @@ export function ImagesPage() {
   const admin = !readOnly && (!user || user.role === 'admin')
   const [toDelete, setToDelete] = useState<CapturePicture | null>(null)
   const [gridError, setGridError] = useState<string | null>(null)
+  const [bulkOpen, setBulkOpen] = useState(false)
+  const [bulkDone, setBulkDone] = useState<CapturesSelected | null>(null)
   const removeTile = async (pic: CapturePicture) => {
     setToDelete(null)
     setGridError(null)
@@ -219,13 +222,19 @@ export function ImagesPage() {
   const all = pictures.data ?? []
   const shown = all.map((p, i) => ({ p, i })).filter(({ p }) => !onlyFound || p.kept.length > 0)
 
-  const header = <PageHeader title={t('Images', 'Pictures')} description={t('Images analysées par l’IA et ce qu’elle y a trouvé. Cliquez sur une image pour l’agrandir et la faire analyser de nouveau avec les réglages actuels.', 'Pictures analysed by the AI and what it found. Click a picture to enlarge it and have it analysed again with the current settings.')} />
+  const bulkButton =
+    list.length > 0 ? (
+      <Button icon={<Trash2 className="size-4" />} disabledReason={admin ? null : t('common.administratorsOnly')} onClick={() => (setBulkDone(null), setBulkOpen(true))}>
+        {t('images.deletePictures')}
+      </Button>
+    ) : undefined
+  const header = <PageHeader title={t('common.pictures')} description={t('images.picturesAnalysedByTheAI')} actions={bulkButton} />
   if (demo) {
     return (
       <>
         {header}
         <Card>
-          <EmptyState title={t('Non disponible en mode démo', 'Not available in demo mode')} icon={<Images className="size-7" />} />
+          <EmptyState title={t('images.notAvailableInDemoMode')} icon={<Images className="size-7" />} />
         </Card>
       </>
     )
@@ -239,13 +248,13 @@ export function ImagesPage() {
         <LoadingState />
       ) : list.length === 0 ? (
         <Card>
-          <EmptyState title={t('Aucune image gardée', 'No kept picture')} icon={<Images className="size-7" />}>
+          <EmptyState title={t('images.noKeptPicture')} icon={<Images className="size-7" />}>
             <p className="max-w-md text-sm text-muted">
-              {t('Cochez « Garder les images analysées » dans ', 'Tick « Keep the analysed pictures » in ')}
+              {t('images.tickKeepTheAnalysedPictures')}
               <Link to="/settings?section=ai" className="text-accent hover:underline">
-                {t('Paramètres → Intelligence artificielle', 'Settings → Artificial intelligence')}
+                {t('images.settingsArtificialIntelligence')}
               </Link>
-              {t(', puis attendez quelques événements.', ', then wait for a few events.')}
+              {t('images.thenWaitForAFew')}
             </p>
           </EmptyState>
         </Card>
@@ -253,7 +262,7 @@ export function ImagesPage() {
         <div className="space-y-4">
           <div className="flex flex-wrap items-end gap-3">
             <label className="text-sm">
-              {t('Caméra', 'Camera')}
+              {t('common.camera')}
               <select className="mt-1 block h-9 rounded-md border border-line bg-bg-2 px-2 text-sm" value={cam ?? ''} onChange={(e) => setCamera(e.target.value)}>
                 {cameraIds.map((c) => (
                   <option key={c} value={c}>
@@ -263,18 +272,18 @@ export function ImagesPage() {
               </select>
             </label>
             <label className="text-sm">
-              {t('Journée (UTC)', 'Day (UTC)')}
+              {t('images.dayUTC')}
               <select className="mt-1 block h-9 rounded-md border border-line bg-bg-2 px-2 text-sm" value={chosenDay ?? ''} onChange={(e) => setDay(e.target.value)}>
                 {camDays.map((d) => (
                   <option key={d.day} value={d.day}>
-                    {d.day} · {d.count} {t('images', 'pictures')} · {formatBytes(d.bytes)}
+                    {d.day} · {d.count} {t('images.pictures')} · {formatBytes(d.bytes)}
                   </option>
                 ))}
               </select>
             </label>
             <label className="flex h-9 items-center gap-2 text-sm">
               <input type="checkbox" className="size-4 accent-accent" checked={onlyFound} onChange={(e) => setOnlyFound(e.target.checked)} />
-              {t('Seulement avec un objet', 'Only with an object')}
+              {t('images.onlyWithAnObject')}
             </label>
           </div>
           {pictures.error ? (
@@ -288,8 +297,8 @@ export function ImagesPage() {
                   {admin && (
                     <button
                       type="button"
-                      aria-label={t(`Supprimer l’image de ${formatTime(p.at_ms, true)}`, `Delete the picture of ${formatTime(p.at_ms, true)}`)}
-                      title={t('Supprimer cette image', 'Delete this picture')}
+                      aria-label={t('images.deleteThePictureOfAt', { at_ms: formatTime(p.at_ms, true) })}
+                      title={t('images.deleteThisPicture2')}
                       onClick={() => setToDelete(p)}
                       className="absolute top-2 right-2 z-10 flex size-8 items-center justify-center rounded-md bg-black/60 text-white opacity-0 transition-opacity group-hover:opacity-100 hover:bg-err focus-visible:opacity-100"
                     >
@@ -313,17 +322,35 @@ export function ImagesPage() {
             </ul>
           )}
           {gridError && <p className="text-sm text-err">{gridError}</p>}
-          {shown.length === 0 && pictures.data && <p className="text-sm text-muted">{t('Aucune image avec un objet sur cette journée.', 'No picture with an object on this day.')}</p>}
+          {bulkDone && (
+            <p className="text-sm text-muted">
+              {t('images.countPictureSDeletedBytes', { count: bulkDone.count, bytes: formatBytes(bulkDone.bytes) })}
+            </p>
+          )}
+          {shown.length === 0 && pictures.data && <p className="text-sm text-muted">{t('images.noPictureWithAnObject')}</p>}
         </div>
       )}
       <ConfirmDialog
         open={toDelete !== null}
         danger
-        title={t('Supprimer cette image ?', 'Delete this picture?')}
-        message={t('L’image et ce que l’IA y a trouvé sont effacés pour de bon. L’événement et sa vidéo restent.', 'The picture and what the AI found in it are erased for good. The event and its video stay.')}
-        confirmLabel={t('Supprimer', 'Delete')}
+        title={t('images.deleteThisPicture')}
+        message={t('images.thePictureAndWhatThe')}
+        confirmLabel={t('common.delete')}
         onConfirm={() => toDelete && void removeTile(toDelete)}
         onCancel={() => setToDelete(null)}
+      />
+      <DeletePicturesDialog
+        open={bulkOpen}
+        camera={cam}
+        cameras={cameraIds.map((id) => ({ id, name: name(id) }))}
+        onClose={() => setBulkOpen(false)}
+        onDeleted={(r) => {
+          setBulkOpen(false)
+          setBulkDone(r)
+          setOpen(null)
+          pictures.reload()
+          days.reload()
+        }}
       />
       {open !== null && cam && chosenDay && (
         <Viewer

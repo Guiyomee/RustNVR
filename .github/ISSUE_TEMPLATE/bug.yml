@@ -1,0 +1,59 @@
+name: Bug
+description: Something does not work as it should / Quelque chose ne marche pas
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting it! English or French, as you prefer.
+        Merci de le signaler ! En français ou en anglais, comme vous voulez.
+
+        **Never paste a password, token or camera address**: replace them.
+        A security problem goes through the Security tab, never here.
+  - type: input
+    id: version
+    attributes:
+      label: RustNVR version
+      description: Settings → System, or `rustnvr --version`
+      placeholder: "2026.12.01"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installation
+      options:
+        - Docker
+        - Proxmox LXC
+        - Debian / Ubuntu (release archive)
+        - Home Assistant app
+        - Raspberry Pi / ARM
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: camera
+    attributes:
+      label: Camera(s) concerned
+      description: Brand, model and, if you know it, the codec (H.264 / H.265)
+      placeholder: "Reolink Video Doorbell, H.264"
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: What you did, what you saw, what you expected instead
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. …
+        2. …
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log lines
+      description: The lines around the problem (`docker logs rustnvr`, `journalctl -u rustnvr`, or Settings → Logs)
+      render: text

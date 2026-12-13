@@ -48,7 +48,7 @@ export function ProtectDialog({ open, onClose, onProtected, cameras, initialCame
   const fromMs = fromTimeInput(day, start)
   const toMs = fromTimeInput(day, end)
   const span = fromMs !== null && toMs !== null ? toMs - fromMs : null
-  const invalid = !camera ? t('Choisissez une caméra', 'Choose a camera') : span === null ? t('Heures invalides', 'Invalid times') : span <= 0 ? t('La fin doit être après le début', 'The end must be after the start') : span > MAX_MS ? t('31 jours au plus', '31 days at most') : null
+  const invalid = !camera ? t('common.chooseACamera') : span === null ? t('protectDialog.invalidTimes') : span <= 0 ? t('protectDialog.theEndMustBeAfter') : span > MAX_MS ? t('protectDialog.t31DaysAtMost') : null
 
   const run = async () => {
     if (invalid || fromMs === null || toMs === null) return
@@ -69,22 +69,22 @@ export function ProtectDialog({ open, onClose, onProtected, cameras, initialCame
   return (
     <Modal
       open={open}
-      title={t('Protéger un enregistrement', 'Protect a recording')}
+      title={t('protectDialog.protectARecording')}
       onClose={onClose}
       footer={
         <>
           <Button onClick={onClose} disabled={busy}>
-            {t('Annuler', 'Cancel')}
+            {t('common.cancel')}
           </Button>
-          <Button variant="primary" icon={<Shield className="size-4" />} disabledReason={busy ? t('Enregistrement…', 'Saving…') : invalid} onClick={() => void run()}>
-            {t('Protéger', 'Protect')}
+          <Button variant="primary" icon={<Shield className="size-4" />} disabledReason={busy ? t('common.saving') : invalid} onClick={() => void run()}>
+            {t('protectDialog.protect')}
           </Button>
         </>
       }
     >
       <div className="space-y-4 text-sm">
         <label className="block">
-          <span className="mb-1 block text-xs text-muted">{t('Caméra', 'Camera')}</span>
+          <span className="mb-1 block text-xs text-muted">{t('common.camera')}</span>
           <select className={`${input} w-full`} value={camera} onChange={(e) => setCamera(e.target.value)} disabled={busy}>
             {cameras.map((c) => (
               <option key={c.id} value={c.id}>
@@ -95,32 +95,32 @@ export function ProtectDialog({ open, onClose, onProtected, cameras, initialCame
         </label>
         <div className="flex flex-wrap items-end gap-3">
           <label>
-            <span className="mb-1 block text-xs text-muted">{t('Début', 'Start')}</span>
+            <span className="mb-1 block text-xs text-muted">{t('common.start')}</span>
             <input type="time" step={1} className={input} value={start} onChange={(e) => setStart(e.target.value)} disabled={busy} />
           </label>
           <label>
-            <span className="mb-1 block text-xs text-muted">{t('Fin', 'End')}</span>
+            <span className="mb-1 block text-xs text-muted">{t('common.end')}</span>
             <input type="time" step={1} className={input} value={end} onChange={(e) => setEnd(e.target.value)} disabled={busy} />
           </label>
           {position !== null && (
             <div className="flex flex-wrap gap-1">
               <Button size="sm" disabled={busy} onClick={() => setStart(toTimeInput(position))}>
-                {t('Début = position', 'Start = position')}
+                {t('protectDialog.startPosition')}
               </Button>
               <Button size="sm" disabled={busy} onClick={() => setEnd(toTimeInput(position))}>
-                {t('Fin = position', 'End = position')}
+                {t('protectDialog.endPosition')}
               </Button>
             </div>
           )}
         </div>
         <label className="block">
-          <span className="mb-1 block text-xs text-muted">{t('Note (facultative)', 'Note (optional)')}</span>
-          <input className={`${input} w-full`} maxLength={200} placeholder={t('Ex. : livraison du colis, voiture abîmée…', 'E.g.: parcel delivery, damaged car…')} value={note} onChange={(e) => setNote(e.target.value)} disabled={busy} />
+          <span className="mb-1 block text-xs text-muted">{t('protectDialog.noteOptional')}</span>
+          <input className={`${input} w-full`} maxLength={200} placeholder={t('protectDialog.eGParcelDeliveryDamaged')} value={note} onChange={(e) => setNote(e.target.value)} disabled={busy} />
         </label>
-        {span !== null && span > 0 && !invalid && <p className="text-xs text-muted">{t('Durée protégée : ', 'Protected length: ')}{formatDuration(span)}.</p>}
+        {span !== null && span > 0 && !invalid && <p className="text-xs text-muted">{t('protectDialog.protectedLength')}{formatDuration(span)}.</p>}
         {error && <p className="text-err">{error}</p>}
         <p className="text-xs text-muted">
-          {t('Les enregistrements de cette période ne seront jamais effacés, ni par la rétention, ni quand la place manque, jusqu’à « Ne plus protéger ». Ils restent sur chaque point de stockage où ils existent.', 'The recordings of this period will never be deleted, neither by retention nor when space runs out, until « Stop protecting ». They stay on each storage destination where they exist.')}
+          {t('protectDialog.theRecordingsOfThisPeriod')}
         </p>
       </div>
     </Modal>
@@ -159,13 +159,13 @@ export function ProtectedList({
   }
   return (
     <Card>
-      <CardHeader title={t('Enregistrements protégés', 'Protected recordings')} subtitle={t('Jamais effacés par la rétention ni par manque de place', 'Never deleted by retention nor by lack of space')} icon={<Shield className="size-4" />} />
+      <CardHeader title={t('protectDialog.protectedRecordings')} subtitle={t('protectDialog.neverDeletedByRetentionNor')} icon={<Shield className="size-4" />} />
       {error && !list ? (
         <ErrorState compact error={error} onRetry={onReload} />
       ) : !list ? (
         <LoadingState compact />
       ) : list.length === 0 ? (
-        <p className="px-4 py-3 text-sm text-muted">{t('Aucun. Le bouton « Protéger » garde un passage important au-delà de la rétention.', 'None. The « Protect » button keeps an important moment beyond the retention.')}</p>
+        <p className="px-4 py-3 text-sm text-muted">{t('protectDialog.noneTheProtectButtonKeeps')}</p>
       ) : (
         <ul className="divide-y divide-line">
           {list.map((p) => (
@@ -178,10 +178,10 @@ export function ProtectedList({
               {p.note && <span className="text-muted">« {p.note} »</span>}
               <span className="ml-auto flex gap-2">
                 <Button size="sm" onClick={() => onPlay(p)}>
-                  {t('Lire', 'Play')}
+                  {t('common.play')}
                 </Button>
-                <Button size="sm" icon={<ShieldOff className="size-3.5" />} disabledReason={readOnly ?? (busy === p.id ? t('En cours…', 'In progress…') : null)} onClick={() => void remove(p.id)}>
-                  {t('Ne plus protéger', 'Stop protecting')}
+                <Button size="sm" icon={<ShieldOff className="size-3.5" />} disabledReason={readOnly ?? (busy === p.id ? t('common.inProgress') : null)} onClick={() => void remove(p.id)}>
+                  {t('protectDialog.stopProtecting')}
                 </Button>
               </span>
             </li>

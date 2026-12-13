@@ -6,7 +6,7 @@ const nf0 = new Intl.NumberFormat(locale(), { maximumFractionDigits: 0 })
 
 export function formatBytes(bytes: number | null | undefined): string {
   if (bytes === null || bytes === undefined) return '—'
-  const units = [t('o', 'B'), t('Ko', 'KB'), t('Mo', 'MB'), t('Go', 'GB'), t('To', 'TB'), t('Po', 'PB')]
+  const units = [t('format.b'), t('format.kB'), t('format.mB'), t('format.gB'), t('format.tB'), t('format.pB')]
   let v = bytes
   let i = 0
   while (v >= 1024 && i < units.length - 1) {
@@ -37,7 +37,7 @@ export function formatDuration(ms: number | null | undefined): string {
   const h = Math.floor((s % 86400) / 3600)
   const m = Math.floor((s % 3600) / 60)
   const sec = s % 60
-  if (d > 0) return t(`${d} j ${h} h`, `${d} d ${h} h`)
+  if (d > 0) return t('format.dDHH', { d, h })
   if (h > 0) return `${h} h ${String(m).padStart(2, '0')} min`
   if (m > 0) return `${m} min ${String(sec).padStart(2, '0')} s`
   return `${sec} s`
@@ -85,6 +85,6 @@ export function fromDateInput(v: string): number | null {
 
 /** Recording destinations of a camera, for display (`local` → disque local). */
 export function destinationsLabel(ids: string[]): string {
-  if (ids.length === 0) return t('disque local', 'local disk')
-  return ids.map((id) => (id === 'local' ? t('disque local', 'local disk') : id)).join(' + ')
+  if (ids.length === 0) return t('format.localDisk')
+  return ids.map((id) => (id === 'local' ? t('format.localDisk') : id)).join(' + ')
 }

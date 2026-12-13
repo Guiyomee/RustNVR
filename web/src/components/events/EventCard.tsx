@@ -14,11 +14,11 @@ import { Button } from '../ui/Button'
 import { t } from '../../lib/i18n'
 
 export const EVENT_KIND_LABEL: Record<EventKind, string> = {
-  motion: t('Mouvement', 'Motion'),
-  manual: t('Manuel', 'Manual'),
-  person: t('Personne', 'Person'),
-  vehicle: t('Véhicule', 'Vehicle'),
-  animal: t('Animal', 'Animal'),
+  motion: t('common.motion'),
+  manual: t('eventCard.manual'),
+  person: t('common.person'),
+  vehicle: t('eventCard.vehicle'),
+  animal: t('eventCard.animal'),
 }
 
 /** French names of common labels (COCO classes used by DeepStack / CodeProject.AI). */
@@ -72,7 +72,7 @@ function Thumbnail({ event, className }: { event: NvrEvent; className: string })
       ) : demo ? (
         <div className="h-full w-full" style={{ background: `linear-gradient(160deg, hsl(${hue} 30% 28%), hsl(${hue} 20% 12%))` }} aria-hidden>
           {visible && demoPicture(event.camera) && <img src={demoPicture(event.camera) ?? ''} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />}
-          <span className="absolute right-1 bottom-1 rounded bg-black/55 px-1 text-[9px] font-semibold text-warn">{t('DÉMO', 'DEMO')}</span>
+          <span className="absolute right-1 bottom-1 rounded bg-black/55 px-1 text-[9px] font-semibold text-warn">{t('eventCard.dEMO')}</span>
         </div>
       ) : (
         <div className="flex h-full w-full items-center justify-center text-muted" aria-hidden>
@@ -101,7 +101,7 @@ export const EventRow = memo(function EventRow({ event, cameraName, onClick }: {
         </div>
         <div className="shrink-0 text-right">
           <div className="tabular text-xs">{formatTime(event.start_ms)}</div>
-          <div className="tabular text-[11px] text-muted">{event.end_ms === null ? t('en cours', 'ongoing') : formatDuration(event.end_ms - event.start_ms)}</div>
+          <div className="tabular text-[11px] text-muted">{event.end_ms === null ? t('eventCard.ongoing') : formatDuration(event.end_ms - event.start_ms)}</div>
         </div>
       </button>
     </li>
@@ -122,7 +122,7 @@ export const EventCard = memo(function EventCard({ event, cameraName, onClick }:
             <span className="size-2 rounded-full bg-motion" aria-hidden />
             {EVENT_KIND_LABEL[event.kind]}
           </span>
-          {demo ? <Badge tone="demo">{t('Démo', 'Demo')}</Badge> : event.end_ms === null && <Badge tone="warn">{t('En cours', 'Ongoing')}</Badge>}
+          {demo ? <Badge tone="demo">{t('common.demo')}</Badge> : event.end_ms === null && <Badge tone="warn">{t('eventCard.ongoing2')}</Badge>}
         </div>
         <p className="truncate text-xs text-muted">
           {cameraName}
@@ -178,7 +178,7 @@ function journeyText(events: NvrEvent[], name: (id: string) => string) {
   const ongoing = events.some((e) => e.end_ms === null)
   const end = Math.max(...events.map((e) => e.end_ms ?? e.start_ms))
   return {
-    title: label ? `${t('Trajet', 'Journey')} · ${objectLabel(label)}` : t('Trajet', 'Journey'),
+    title: label ? `${t('eventCard.journey')} · ${objectLabel(label)}` : t('eventCard.journey'),
     path: events.map((e) => name(e.camera)).join(' → '),
     start: first?.start_ms ?? 0,
     duration: ongoing || !first || !last ? null : end - first.start_ms,
@@ -202,7 +202,7 @@ function JourneyExport({ id, ongoing, compact = false }: { id: string; ongoing: 
       a.click()
       a.remove()
     } catch (err) {
-      source.store.notify('error', t(`Export du trajet : ${describeError(err)}`, `Journey export: ${describeError(err)}`))
+      source.store.notify('error', t('eventCard.journeyExportErr', { err: describeError(err) }))
     } finally {
       setBusy(false)
     }
@@ -212,21 +212,21 @@ function JourneyExport({ id, ongoing, compact = false }: { id: string; ongoing: 
       size="sm"
       variant={compact ? 'ghost' : 'secondary'}
       icon={<Download className="size-3.5" />}
-      aria-label={t('Exporter le trajet en un seul MP4', 'Export the journey as one MP4')}
+      aria-label={t('eventCard.exportTheJourneyAsOne')}
       disabledReason={
         demo
-          ? t('Indisponible en mode démo.', 'Not available in demo mode.')
+          ? t('common.notAvailableInDemoMode')
           : !canExport
-            ? t("L'export nécessite FFmpeg, qui n'a pas pu être lancé sur le serveur.", 'Exporting needs FFmpeg, which could not be started on the server.')
+            ? t('eventCard.exportingNeedsFFmpegWhichCould')
             : ongoing
-              ? t('Trajet en cours : exportable à sa fin.', 'Journey ongoing: can be exported once over.')
+              ? t('eventCard.journeyOngoingCanBeExported')
               : busy
-                ? t('Préparation du MP4…', 'Preparing the MP4…')
+                ? t('eventCard.preparingTheMP4')
                 : null
       }
       onClick={() => void run()}
     >
-      {compact ? null : busy ? t('Préparation…', 'Preparing…') : t('Exporter', 'Export')}
+      {compact ? null : busy ? t('common.preparing') : t('eventCard.export')}
     </Button>
   )
 }
@@ -237,7 +237,7 @@ export const JourneyCard = memo(function JourneyCard({ id, events, name, onClick
   const shown = events.slice(0, 4)
   return (
     <div className="card min-w-0 overflow-hidden transition-colors hover:border-accent/60 sm:col-span-2">
-      <button type="button" onClick={onClick} className="block w-full text-left" aria-label={t(`Lire le trajet ${j.path}`, `Play the journey ${j.path}`)}>
+      <button type="button" onClick={onClick} className="block w-full text-left" aria-label={t('eventCard.playTheJourneyPath', { path: j.path })}>
         <div className="grid aspect-[32/9] w-full gap-px bg-line" style={{ gridTemplateColumns: `repeat(${shown.length}, minmax(0, 1fr))` }}>
           {shown.map((e) => (
             <Thumbnail key={e.id} event={e} className="h-full w-full" />
@@ -251,7 +251,7 @@ export const JourneyCard = memo(function JourneyCard({ id, events, name, onClick
               <span className="size-2 rounded-full bg-accent" aria-hidden />
               {j.title}
             </span>
-            {j.duration === null && <Badge tone="warn">{t('En cours', 'Ongoing')}</Badge>}
+            {j.duration === null && <Badge tone="warn">{t('eventCard.ongoing2')}</Badge>}
           </div>
           <p className="truncate text-xs font-medium text-accent">{j.path}</p>
           <p className="tabular text-xs text-muted">
@@ -285,7 +285,7 @@ export const JourneyRow = memo(function JourneyRow({ id, events, name, onClick }
         </div>
         <div className="shrink-0 text-right">
           <div className="tabular text-xs">{formatTime(j.start)}</div>
-          <div className="tabular text-[11px] text-muted">{j.duration === null ? t('en cours', 'ongoing') : formatDuration(j.duration)}</div>
+          <div className="tabular text-[11px] text-muted">{j.duration === null ? t('eventCard.ongoing') : formatDuration(j.duration)}</div>
         </div>
       </button>
       <JourneyExport id={id} ongoing={j.duration === null} compact />

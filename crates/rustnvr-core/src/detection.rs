@@ -18,8 +18,101 @@ pub const MAX_MASKS: usize = 8;
 pub struct PrivacyMask {
     /// Name shown in the interface.
     pub name: String,
-    /// `[x1, y1, x2, y2]` in fractions of the picture.
+    /// `[x1, y1, x2, y2]` in fractions of the picture: the mask, or the box
+    /// around its polygon.
     pub rect: [f32; 4],
+    /// Corners of a polygonal mask (3 to [`MAX_MASK_POINTS`]), fractions of
+    /// the picture; empty: the rectangle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<[f32; 2]>,
+}
+
+/// Most corners of a polygonal privacy mask.
+pub const MAX_MASK_POINTS: usize = 32;
+
+/// Height of the bands a polygonal mask is blacked out with (fraction of
+/// the picture: 1/90, 12 lines of a 1080p picture).
+const MASK_BAND: f32 = 1.0 / 90.0;
+
+impl PrivacyMask {
+    /// Whether `(x, y)` (picture fractions) is hidden by this mask.
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        if self.points.len() >= 3 {
+            polygon_contains(&self.points, x, y)
+        } else {
+            let [x1, y1, x2, y2] = self.rect;
+            x >= x1 && x <= x2 && y >= y1 && y <= y2
+        }
+    }
+
+    /// Rectangles covering the mask, for FFmpeg (which only blacks out
+    /// rectangles) and the players: the rectangle itself, or for a polygon
+    /// horizontal bands, each as wide as the polygon within it (never less
+    /// than the polygon: nothing hidden shows), the same bands next to each
+    /// other merged.
+    pub fn rects(&self) -> Vec<[f32; 4]> {
+        if self.points.len() < 3 {
+            return vec![self.rect];
+        }
+        let clamp = |v: f32| v.clamp(0.0, 1.0);
+        let top = self.points.iter().map(|p| clamp(p[1])).fold(1.0, f32::min);
+        let bottom = self.points.iter().map(|p| clamp(p[1])).fold(0.0, f32::max);
+        let mut out: Vec<[f32; 4]> = Vec::new();
+        let mut y0 = top;
+        while y0 < bottom {
+            let y1 = (y0 + MASK_BAND).min(bottom);
+            if let Some((x0, x1)) = band_extent(&self.points, y0, y1) {
+                let band = [clamp(x0), y0, clamp(x1), y1];
+                match out.last_mut() {
+                    Some(last) if last[0] == band[0] && last[2] == band[2] && last[3] >= y0 => {
+                        last[3] = y1;
+                    }
+                    _ => out.push(band),
+                }
+            }
+            y0 = y1;
+        }
+        out
+    }
+}
+
+/// Whether `(x, y)` is inside the polygon `poly` (even-odd rule).
+fn polygon_contains(poly: &[[f32; 2]], x: f32, y: f32) -> bool {
+    if poly.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut j = poly.len() - 1;
+    for i in 0..poly.len() {
+        let ([xi, yi], [xj, yj]) = (poly[i], poly[j]);
+        if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// Leftmost and rightmost points of the polygon `poly` between the lines
+/// `y0` and `y1`: among its corners in the band and where its sides cross
+/// the two lines.
+fn band_extent(poly: &[[f32; 2]], y0: f32, y1: f32) -> Option<(f32, f32)> {
+    let mut xs: Vec<f32> = poly
+        .iter()
+        .filter(|p| p[1] >= y0 && p[1] <= y1)
+        .map(|p| p[0])
+        .collect();
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+        for y in [y0, y1] {
+            if (a[1] - y) * (b[1] - y) < 0.0 {
+                xs.push(a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]));
+            }
+        }
+    }
+    let min = xs.iter().copied().fold(f32::INFINITY, f32::min);
+    let max = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    (min <= max).then_some((min, max))
 }
 
 /// Motion detection settings of one camera, edited in the web interface.
@@ -58,6 +151,11 @@ pub struct MotionSettings {
     /// night from the recordings. Written only when set.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub timelapse: bool,
+    /// Time-lapses of its own ([`crate::timelapse`]): intervals, same time
+    /// each day, only the action, by day, week, month or year. Written only
+    /// when there are some.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timelapses: Vec<crate::timelapse::TimelapseRule>,
     /// The picture of an event (thumbnail, object recognition, notifications)
     /// is the photo the camera gives through ONVIF (`GetSnapshotUri`, full
     /// definition) instead of a picture of the detection stream; that one
@@ -89,6 +187,12 @@ pub struct MotionSettings {
     /// Written only when set.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub objects_required: bool,
+    /// With `objects_required`, on a camera recording only on motion: the
+    /// recordings of motion in which nothing was recognized are deleted
+    /// too, once written (those shared with another event, or in a
+    /// protected period, stay). Written only when set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drop_video_without_objects: bool,
 }
 
 /// Widths offered for the camera photo (0: the camera's own size).
@@ -155,11 +259,13 @@ impl Default for MotionSettings {
             schedule: Vec::new(),
             mute_notifications: false,
             timelapse: false,
+            timelapses: Vec::new(),
             camera_photo: false,
             camera_photo_width: 1920,
             no_picture_check: false,
             ignore_specks: false,
             objects_required: false,
+            drop_video_without_objects: false,
         }
     }
 }
@@ -185,20 +291,7 @@ impl MotionZone {
     /// Whether the point `(x, y)` (fractions of the picture) is inside the
     /// zone (even-odd rule).
     pub fn contains(&self, x: f32, y: f32) -> bool {
-        let poly = &self.points;
-        if poly.len() < 3 {
-            return false;
-        }
-        let mut inside = false;
-        let mut j = poly.len() - 1;
-        for i in 0..poly.len() {
-            let ([xi, yi], [xj, yj]) = (poly[i], poly[j]);
-            if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
-                inside = !inside;
-            }
-            j = i;
-        }
-        inside
+        polygon_contains(&self.points, x, y)
     }
 }
 
@@ -273,6 +366,15 @@ impl MotionSettings {
             if m.name.trim().is_empty() || m.name.len() > 64 {
                 p.push("chaque masque doit avoir un nom (64 caractères au plus)".to_owned());
             }
+            if !m.points.is_empty()
+                && (!(3..=MAX_MASK_POINTS).contains(&m.points.len())
+                    || m.points.iter().flatten().any(|v| !(0.0..=1.0).contains(v)))
+            {
+                p.push(format!(
+                    "masque {:?} : polygone invalide (3 à {MAX_MASK_POINTS} points, de 0 à 1)",
+                    m.name
+                ));
+            }
             if m.rect.iter().any(|v| !(0.0..=1.0).contains(v)) || x2 <= x1 || y2 <= y1 {
                 p.push(format!(
                     "masque {:?} : rectangle invalide (0 à 1, fin après le début)",
@@ -311,19 +413,19 @@ impl MotionSettings {
         if names.windows(2).any(|w| w[0] == w[1]) {
             p.push("deux lignes de passage portent le même nom".to_owned());
         }
+        p.extend(crate::timelapse::problems(&self.timelapses));
         p
     }
 
-    /// The masks as `[x1, y1, x2, y2]` rectangles.
+    /// The masks as `[x1, y1, x2, y2]` rectangles (a polygon as bands
+    /// covering it, [`PrivacyMask::rects`]).
     pub fn mask_rects(&self) -> Vec<[f32; 4]> {
-        self.masks.iter().map(|m| m.rect).collect()
+        self.masks.iter().flat_map(PrivacyMask::rects).collect()
     }
 
     /// Whether the point `(x, y)` (picture fractions) is hidden by a mask.
     pub fn masked(&self, x: f32, y: f32) -> bool {
-        self.masks
-            .iter()
-            .any(|m| x >= m.rect[0] && x <= m.rect[2] && y >= m.rect[1] && y <= m.rect[3])
+        self.masks.iter().any(|m| m.contains(x, y))
     }
 }
 
@@ -436,11 +538,13 @@ mod tests {
             schedule: Vec::new(),
             mute_notifications: false,
             timelapse: false,
+            timelapses: Vec::new(),
             camera_photo: false,
             camera_photo_width: 1920,
             no_picture_check: false,
             ignore_specks: false,
             objects_required: false,
+            drop_video_without_objects: false,
         };
         let object = |label: &str, bbox: [f32; 4]| DetectedObject {
             label: label.into(),
@@ -521,6 +625,7 @@ mod tests {
         let mask = |rect| PrivacyMask {
             name: "rue".into(),
             rect,
+            points: Vec::new(),
         };
         let s = MotionSettings {
             masks: vec![mask([0.6, 0.0, 1.0, 0.3])],
@@ -534,6 +639,79 @@ mod tests {
             ..MotionSettings::default()
         };
         assert_eq!(bad.problems().len(), 2, "{:?}", bad.problems());
+        // A polygon: two points are not enough, nor a corner outside.
+        let poly = |points: Vec<[f32; 2]>| PrivacyMask {
+            name: "fenêtre".into(),
+            rect: [0.0, 0.0, 1.0, 1.0],
+            points,
+        };
+        let bad = MotionSettings {
+            masks: vec![
+                poly(vec![[0.1, 0.1], [0.2, 0.2]]),
+                poly(vec![[0.1, 0.1], [0.2, 0.2], [1.5, 0.3]]),
+            ],
+            ..MotionSettings::default()
+        };
+        assert_eq!(bad.problems().len(), 2, "{:?}", bad.problems());
+    }
+
+    #[test]
+    fn polygon_masks_are_covered_by_their_bands() {
+        // A triangle: point at the top, wide at the bottom.
+        let m = PrivacyMask {
+            name: "toit".into(),
+            rect: [0.2, 0.1, 0.8, 0.7],
+            points: vec![[0.5, 0.1], [0.8, 0.7], [0.2, 0.7]],
+        };
+        assert!(m.contains(0.5, 0.5));
+        assert!(!m.contains(0.25, 0.2), "outside, beside the point");
+        let rects = m.rects();
+        assert!(rects.len() > 10, "{} bands", rects.len());
+        let covered = |x: f32, y: f32| {
+            rects
+                .iter()
+                .any(|r| x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3])
+        };
+        // Every point of the polygon is under a band.
+        for i in 0..=100 {
+            for j in 0..=100 {
+                let (x, y) = (i as f32 / 100.0, j as f32 / 100.0);
+                if m.contains(x, y) {
+                    assert!(covered(x, y), "({x}, {y}) shows");
+                }
+            }
+        }
+        // But not much more: the top corners of the box stay visible.
+        assert!(!covered(0.21, 0.12) && !covered(0.79, 0.12));
+        // A square polygon is one rectangle.
+        let square = PrivacyMask {
+            name: "carré".into(),
+            rect: [0.1, 0.1, 0.4, 0.4],
+            points: vec![[0.1, 0.1], [0.4, 0.1], [0.4, 0.4], [0.1, 0.4]],
+        };
+        let r = square.rects();
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!((r[0][0] - 0.1).abs() < 1e-6 && (r[0][3] - 0.4).abs() < 1e-5);
+        // A concave U: its middle band is covered whole (wider, never less).
+        let s = MotionSettings {
+            masks: vec![PrivacyMask {
+                name: "u".into(),
+                rect: [0.0, 0.0, 1.0, 1.0],
+                points: vec![
+                    [0.0, 0.0],
+                    [0.3, 0.0],
+                    [0.3, 0.6],
+                    [0.7, 0.6],
+                    [0.7, 0.0],
+                    [1.0, 0.0],
+                    [1.0, 1.0],
+                    [0.0, 1.0],
+                ],
+            }],
+            ..MotionSettings::default()
+        };
+        assert!(!s.masked(0.5, 0.3), "inside the U: seen by detection");
+        assert!(s.masked(0.5, 0.8));
     }
 
     #[test]
@@ -583,11 +761,13 @@ camera_photo = true",
             schedule: Vec::new(),
             mute_notifications: false,
             timelapse: false,
+            timelapses: Vec::new(),
             camera_photo: false,
             camera_photo_width: 1920,
             no_picture_check: false,
             ignore_specks: false,
             objects_required: false,
+            drop_video_without_objects: false,
         };
         assert_eq!(bad.problems().len(), 5, "{:?}", bad.problems());
     }

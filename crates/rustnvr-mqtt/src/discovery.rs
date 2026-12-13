@@ -4,8 +4,8 @@
 //! sensor, a recording sensor, a recording mode selector, switches for motion
 //! detection and sound, buttons creating an event and taking a picture, and
 //! camera entities showing the picture of the last event and the last picture
-//! taken (with object recognition: a person sensor and a camera entity of the
-//! last person, boxes drawn). The NVR itself is a device with the number of
+//! taken (with object recognition: person, vehicle and animal sensors and a
+//! camera entity of the last person, boxes drawn). The NVR itself is a device with the number of
 //! connected cameras, the disk usage and a switch pausing detection on every
 //! camera.
 //!
@@ -16,6 +16,10 @@
 use crate::{CameraView, Topics};
 use rustnvr_core::CameraId;
 use serde_json::{Value, json};
+
+/// State of the « Dernier clip » sensor: the end of the event of the clip,
+/// as a UTC date (a `timestamp` sensor, shown « 12 minutes ago »).
+const LAST_CLIP_TIME: &str = "{{ ((value_json.end_ms or value_json.start_ms) / 1000) | timestamp_custom('%Y-%m-%dT%H:%M:%S+00:00', false) }}";
 
 /// `(component, object suffix)` of the entities of a camera.
 const CAMERA_ENTITIES: &[(&str, &str)] = &[
@@ -36,6 +40,11 @@ const CAMERA_ENTITIES: &[(&str, &str)] = &[
     ("button", "reboot"),
     ("binary_sensor", "night"),
     ("switch", "notifications"),
+    ("binary_sensor", "vehicle"),
+    ("binary_sensor", "animal"),
+    ("binary_sensor", "clip_pending"),
+    ("sensor", "last_clip"),
+    ("sensor", "last_timelapse"),
 ];
 
 /// Discovery node identifier: the client identifier restricted to the
@@ -106,12 +115,14 @@ fn camera_device(node: &str, c: &CameraView) -> Value {
     device
 }
 
-/// Discovery messages of a camera: `(topic, JSON payload)`.
+/// Discovery messages of a camera: `(topic, JSON payload)`; `clips`: the
+/// event clips are made (`[mqtt.clips]`).
 pub(crate) fn camera_configs(
     prefix: &str,
     client_id: &str,
     topics: &Topics,
     c: &CameraView,
+    clips: bool,
 ) -> Vec<(String, String)> {
     let node = node_id(client_id);
     let device = camera_device(&node, c);
@@ -337,6 +348,72 @@ pub(crate) fn camera_configs(
             "command_topic": topics.camera(&c.id, "notifications/set"),
             "payload_on": "ON",
             "payload_off": "OFF",
+        }),
+    );
+    // Vehicle and animal sensors, like the person one (object recognition).
+    for (what, name, icon) in [
+        ("vehicle", "Véhicule", "mdi:car"),
+        ("animal", "Animal", "mdi:paw"),
+    ] {
+        if c.person_detection {
+            push(
+                "binary_sensor",
+                what,
+                entity(what, name),
+                json!({
+                    "device_class": "occupancy",
+                    "icon": icon,
+                    "state_topic": topics.camera(&c.id, what),
+                    "payload_on": "ON",
+                    "payload_off": "OFF",
+                }),
+            );
+        } else {
+            push("binary_sensor", what, Value::Null, Value::Null);
+        }
+    }
+    // Event clips: being made, and the address of the last one.
+    if clips {
+        push(
+            "binary_sensor",
+            "clip_pending",
+            entity("clip_pending", "Clip en cours"),
+            json!({
+                "icon": "mdi:movie-open-cog",
+                "state_topic": topics.camera(&c.id, "clip_pending"),
+                "payload_on": "ON",
+                "payload_off": "OFF",
+            }),
+        );
+        // The state is the end of the event (« 12 minutes ago », a readable
+        // history); the address is the `clip_url` attribute.
+        push(
+            "sensor",
+            "last_clip",
+            entity("last_clip", "Dernier clip"),
+            json!({
+                "icon": "mdi:filmstrip",
+                "device_class": "timestamp",
+                "state_topic": topics.camera(&c.id, "clip"),
+                "value_template": LAST_CLIP_TIME,
+                "json_attributes_topic": topics.camera(&c.id, "clip"),
+            }),
+        );
+    } else {
+        push("binary_sensor", "clip_pending", Value::Null, Value::Null);
+        push("sensor", "last_clip", Value::Null, Value::Null);
+    }
+    // The last time-lapse ready (daily, of a rule or on demand): its video,
+    // with the rule and addresses as attributes.
+    push(
+        "sensor",
+        "last_timelapse",
+        entity("last_timelapse", "Dernier time-lapse"),
+        json!({
+            "icon": "mdi:timelapse",
+            "state_topic": topics.camera(&c.id, "timelapse"),
+            "value_template": "{{ value_json.video }}",
+            "json_attributes_topic": topics.camera(&c.id, "timelapse"),
         }),
     );
     out
@@ -629,7 +706,7 @@ mod tests {
         let select: Value = serde_json::from_str(&payload).expect("json");
         assert_eq!(select["options"], json!(["Portail", "Allée"]));
         assert_eq!(select["command_topic"], "rustnvr/jardin/ptz/preset/set");
-        let configs = camera_configs("homeassistant", "rustnvr", &topics, &cam);
+        let configs = camera_configs("homeassistant", "rustnvr", &topics, &cam, true);
         assert_eq!(configs.len(), CAMERA_ENTITIES.len());
         let (topic, payload) = &configs[0];
         assert_eq!(
@@ -728,6 +805,20 @@ mod tests {
             "rustnvr/jardin/notifications/set"
         );
         assert_eq!(notifications["name"], "Notifications");
+        let vehicle: Value = serde_json::from_str(&configs[17].1).expect("json");
+        assert_eq!(vehicle["state_topic"], "rustnvr/jardin/vehicle");
+        assert_eq!(vehicle["name"], "Véhicule");
+        let animal: Value = serde_json::from_str(&configs[18].1).expect("json");
+        assert_eq!(animal["state_topic"], "rustnvr/jardin/animal");
+        assert_eq!(animal["unique_id"], "rustnvr_jardin_animal");
+        let pending: Value = serde_json::from_str(&configs[19].1).expect("json");
+        assert_eq!(pending["state_topic"], "rustnvr/jardin/clip_pending");
+        assert_eq!(pending["name"], "Clip en cours");
+        let clip: Value = serde_json::from_str(&configs[20].1).expect("json");
+        assert_eq!(clip["state_topic"], "rustnvr/jardin/clip");
+        assert_eq!(clip["value_template"], LAST_CLIP_TIME);
+        assert_eq!(clip["device_class"], "timestamp");
+        assert_eq!(clip["json_attributes_topic"], "rustnvr/jardin/clip");
         // The NVR: a switch pausing detection everywhere.
         let nvr = nvr_configs("homeassistant", "rustnvr", &topics);
         assert_eq!(nvr[0].0, "homeassistant/switch/rustnvr/detection/config");
@@ -739,7 +830,7 @@ mod tests {
             person_detection: false,
             ..cam.clone()
         };
-        let configs = camera_configs("homeassistant", "rustnvr", &topics, &without);
+        let configs = camera_configs("homeassistant", "rustnvr", &topics, &without, false);
         assert_eq!(
             configs[5].0,
             "homeassistant/binary_sensor/rustnvr/jardin_person/config"
@@ -747,12 +838,17 @@ mod tests {
         assert!(configs[5].1.is_empty());
         assert!(configs[6].1.is_empty());
         assert!(configs[8].1.is_empty());
+        assert!(configs[17].1.is_empty());
+        assert!(configs[18].1.is_empty());
+        // Without clips, their sensors are removed.
+        assert!(configs[19].1.is_empty());
+        assert!(configs[20].1.is_empty());
         // Without an ONVIF port, no restart button.
         let fixed = CameraView {
             onvif: false,
             ..cam.clone()
         };
-        let configs = camera_configs("homeassistant", "rustnvr", &topics, &fixed);
+        let configs = camera_configs("homeassistant", "rustnvr", &topics, &fixed, false);
         assert!(configs[14].1.is_empty());
         // Removal targets exactly the published topics.
         let removal = camera_config_topics("homeassistant", "rustnvr", &cam.id);

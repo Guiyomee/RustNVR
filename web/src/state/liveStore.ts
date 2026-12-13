@@ -126,9 +126,9 @@ export class LiveStore {
   private notifyTransition(before: Camera | undefined, after: Camera): void {
     if (!before || before.status === after.status) return
     if (before.status === 'online' && after.status !== 'online' && after.status !== 'stopped') {
-      this.notify('error', t(`${after.name} : flux perdu${after.last_error ? ` (${after.last_error})` : ''}`, `${after.name}: stream lost${after.last_error ? ` (${after.last_error})` : ''}`), after.id)
+      this.notify('error', t('liveStore.nameStreamLostLastError', { name: after.name, last_error: after.last_error ? ` (${after.last_error})` : '' }), after.id)
     } else if (before.status !== 'online' && after.status === 'online') {
-      this.notify('info', t(`${after.name} : flux rétabli`, `${after.name}: stream back`), after.id)
+      this.notify('info', t('liveStore.nameStreamBack', { name: after.name }), after.id)
     }
   }
 }

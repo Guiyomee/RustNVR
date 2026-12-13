@@ -185,7 +185,7 @@ export function WallPage() {
   return (
     <div ref={root} className={`fixed inset-0 bg-black text-fg ${controls ? '' : 'cursor-none'}`}>
       {n === 0 ? (
-        <div className="flex h-full items-center justify-center text-sm text-muted">{waiting ? t('Chargement…', 'Loading…') : t('Aucune caméra à afficher.', 'No camera to show.')}</div>
+        <div className="flex h-full items-center justify-center text-sm text-muted">{waiting ? t('common.loading') : t('wall.noCameraToShow')}</div>
       ) : (
         <div className="grid h-full w-full gap-0.5" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` }}>
           {cameras.map((c) => {
@@ -198,8 +198,8 @@ export function WallPage() {
                 style={{ order: big ? -1 : 0 }}
                 role="button"
                 tabIndex={0}
-                aria-label={solo ? t('Revenir au mur', 'Back to the wall') : t(`Afficher ${c.name} seule`, `Show ${c.name} alone`)}
-                title={solo ? t('Revenir au mur', 'Back to the wall') : t(`Afficher ${c.name} seule`, `Show ${c.name} alone`)}
+                aria-label={solo ? t('wall.backToTheWall') : t('wall.showNameAlone', { name: c.name })}
+                title={solo ? t('wall.backToTheWall') : t('wall.showNameAlone', { name: c.name })}
                 onClick={() => (solo ? closeSolo() : openSolo(c.id))}
                 onKeyDown={(e) => e.key === 'Enter' && (solo ? closeSolo() : openSolo(c.id))}
                 className={`relative min-h-0 min-w-0 cursor-pointer overflow-hidden bg-bg-2 ${big ? 'col-span-2 row-span-2 ring-2 ring-warn ring-inset' : ''}`}
@@ -207,7 +207,7 @@ export function WallPage() {
                 <CameraPlayer camera={c} active large={n === 1} />
                 <div className="pointer-events-none absolute top-1.5 left-1.5 flex gap-1">
                   <span className="rounded bg-black/60 px-1.5 py-0.5 text-xs font-semibold text-white">{c.name}</span>
-                  {c.motion.active && <span className="rounded bg-warn px-1.5 py-0.5 text-xs font-semibold text-black">{t('Mouvement', 'Motion')}</span>}
+                  {c.motion.active && <span className="rounded bg-warn px-1.5 py-0.5 text-xs font-semibold text-black">{t('common.motion')}</span>}
                 </div>
               </div>
             )
@@ -216,24 +216,24 @@ export function WallPage() {
       )}
 
       <div className="pointer-events-none absolute right-2 bottom-1.5 rounded bg-black/50 px-1.5 text-xs text-white/80 tabular">
-        {connection === 'open' ? '' : t('Reconnexion… · ', 'Reconnecting… · ')}
+        {connection === 'open' ? '' : t('wall.reconnecting')}
         {formatTime(now, true)}
       </div>
 
       {(controls || panel) && (
         <div className="absolute top-2 right-2 flex gap-1.5">
           {solo && (
-            <button type="button" title={t('Revenir au mur', 'Back to the wall')} aria-label={t('Revenir au mur', 'Back to the wall')} className="rounded-md bg-black/70 p-2 text-white hover:bg-black" onClick={closeSolo}>
+            <button type="button" title={t('wall.backToTheWall')} aria-label={t('wall.backToTheWall')} className="rounded-md bg-black/70 p-2 text-white hover:bg-black" onClick={closeSolo}>
               <LayoutGrid className="size-4" />
             </button>
           )}
-          <button type="button" title={t('Plein écran', 'Full screen')} aria-label={t('Plein écran', 'Full screen')} className="rounded-md bg-black/70 p-2 text-white hover:bg-black" onClick={() => void (document.fullscreenElement ? document.exitFullscreen() : root.current?.requestFullscreen())?.catch(() => undefined)}>
+          <button type="button" title={t('common.fullScreen')} aria-label={t('common.fullScreen')} className="rounded-md bg-black/70 p-2 text-white hover:bg-black" onClick={() => void (document.fullscreenElement ? document.exitFullscreen() : root.current?.requestFullscreen())?.catch(() => undefined)}>
             <Maximize className="size-4" />
           </button>
-          <button type="button" title={t('Réglages du mur', 'Wall settings')} aria-label={t('Réglages du mur', 'Wall settings')} aria-pressed={panel} className="rounded-md bg-black/70 p-2 text-white hover:bg-black" onClick={() => setPanel(!panel)}>
+          <button type="button" title={t('wall.wallSettings')} aria-label={t('wall.wallSettings')} aria-pressed={panel} className="rounded-md bg-black/70 p-2 text-white hover:bg-black" onClick={() => setPanel(!panel)}>
             <Settings2 className="size-4" />
           </button>
-          <Link to="/" className="rounded-md bg-black/70 p-2 text-white hover:bg-black" aria-label={t("Quitter le mur d'écrans", "Leave the video wall")}>
+          <Link to="/" className="rounded-md bg-black/70 p-2 text-white hover:bg-black" aria-label={t('wall.leaveTheVideoWall')}>
             <LogOut className="size-4" />
           </Link>
         </div>
@@ -242,13 +242,13 @@ export function WallPage() {
       {panel && (
         <div className="absolute top-14 right-2 w-80 space-y-4 rounded-lg border border-line bg-bg/95 p-4 text-sm shadow-xl">
           <div className="flex items-center justify-between">
-            <span className="font-semibold">{t('Mur d’écrans', 'Video wall')}</span>
-            <button type="button" aria-label={t('Fermer', 'Close')} className="rounded p-1 hover:bg-bg-2" onClick={() => setPanel(false)}>
+            <span className="font-semibold">{t('wall.videoWall')}</span>
+            <button type="button" aria-label={t('common.close')} className="rounded p-1 hover:bg-bg-2" onClick={() => setPanel(false)}>
               <X className="size-4" />
             </button>
           </div>
           <div className="space-y-1.5">
-            <span className="text-xs text-muted">{t('Caméras affichées', 'Cameras shown')}</span>
+            <span className="text-xs text-muted">{t('wall.camerasShown')}</span>
             <div className="flex flex-wrap gap-1.5">
               {all
                 .filter((c) => c.enabled)
@@ -273,38 +273,38 @@ export function WallPage() {
             </div>
           </div>
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs text-muted">{t('Par ligne', 'Per row')}</span>
-            <Segmented label={t('Caméras par ligne', 'Cameras per row')} options={COLUMNS} value={columns} onChange={(v) => apply({ cols: v })} />
+            <span className="text-xs text-muted">{t('wall.perRow')}</span>
+            <Segmented label={t('wall.camerasPerRow')} options={COLUMNS} value={columns} onChange={(v) => apply({ cols: v })} />
           </div>
           <label className="flex items-start gap-2">
             <input type="checkbox" className="mt-0.5 size-4 accent-accent" checked={focusOn} onChange={(e) => apply({ focus: e.target.checked })} />
             <span>
-              {t('Agrandir la caméra en mouvement', 'Enlarge the camera with motion')}
-              <span className="block text-xs text-muted">{t('Pendant le mouvement et 10 s après.', 'During motion and 10 s after.')}</span>
+              {t('wall.enlargeTheCameraWithMotion')}
+              <span className="block text-xs text-muted">{t('wall.duringMotionAnd10S')}</span>
             </span>
           </label>
-          <p className="text-xs text-muted">{t('Touchez une caméra pour l’afficher seule (avec son son, s’il en a), touchez-la encore ou faites « retour » pour revenir au mur.', 'Tap a camera to show it alone (with its sound, if any), tap it again or go back to return to the wall.')}</p>
+          <p className="text-xs text-muted">{t('wall.tapACameraToShow')}</p>
           {own ? (
             <div className="space-y-2 rounded-md border border-line p-2.5 text-xs">
-              <p className="text-muted">{t('Réglages propres à cet écran (dans l’adresse de la page, à garder en favori).', 'Settings of this screen only (in the page address, to keep as a bookmark).')}</p>
+              <p className="text-muted">{t('wall.settingsOfThisScreenOnly')}</p>
               <div className="flex flex-wrap gap-1.5">
-                <Button size="sm" disabledReason={canSave ? null : demo ? t('Indisponible en mode démo.', 'Not available in demo mode.') : t('Seul un administrateur peut changer le réglage de tous les écrans.', 'Only an administrator can change the setting of every screen.')} onClick={() => save({ cameras: chosen ?? [], columns: columns === 'auto' ? null : columns, focus: focusOn })}>
-                  {t('Utiliser pour tous les écrans', 'Use on every screen')}
+                <Button size="sm" disabledReason={canSave ? null : demo ? t('common.notAvailableInDemoMode') : t('wall.onlyAnAdministratorCanChange')} onClick={() => save({ cameras: chosen ?? [], columns: columns === 'auto' ? null : columns, focus: focusOn })}>
+                  {t('wall.useOnEveryScreen')}
                 </Button>
                 <Button size="sm" onClick={() => navigate('/mur', { replace: true })}>
-                  {t('Reprendre le réglage général', 'Back to the general setting')}
+                  {t('wall.backToTheGeneralSetting')}
                 </Button>
               </div>
             </div>
           ) : (
             <p className="text-xs text-muted">
               {canSave
-                ? t('Réglage général : il vaut pour tous les écrans, le panneau Home Assistant compris.', 'General setting: it applies to every screen, the Home Assistant panel included.')
-                : t('Réglage général, choisi par un administrateur. Vos changements ne valent que pour cet écran (dans l’adresse de la page).', 'General setting, chosen by an administrator. Your changes apply to this screen only (in the page address).')}
+                ? t('wall.generalSettingItAppliesTo')
+                : t('wall.generalSettingChosenByAn')}
             </p>
           )}
           {saveError && <p className="text-xs text-err">{saveError}</p>}
-          <p className="text-xs text-muted">{t('L’écran reste allumé et la page se reconnecte seule.', 'The screen stays on and the page reconnects by itself.')}</p>
+          <p className="text-xs text-muted">{t('wall.theScreenStaysOnAnd')}</p>
         </div>
       )}
     </div>
