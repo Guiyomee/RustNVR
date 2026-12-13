@@ -597,12 +597,20 @@ pub(crate) async fn set_settings(
             "un jeton d'API ne peut pas modifier les réglages MCP",
         ));
     }
-    let mut disabled = input.disabled_tools;
+    // A name kept from before (a tool renamed or removed since, a typo in
+    // config.toml) is dropped: the page cannot show it, so it could never
+    // be unticked. A new unknown name is refused.
+    let stored = state.mcp().disabled_tools;
+    let mut disabled = Vec::with_capacity(input.disabled_tools.len());
+    for name in input.disabled_tools {
+        if tools::find(&name).is_some() {
+            disabled.push(name);
+        } else if !stored.contains(&name) {
+            return Err(ApiError::bad_request(format!("outil inconnu : {name}")));
+        }
+    }
     disabled.sort();
     disabled.dedup();
-    if let Some(unknown) = disabled.iter().find(|d| tools::find(d).is_none()) {
-        return Err(ApiError::bad_request(format!("outil inconnu : {unknown}")));
-    }
     let settings = McpConfig {
         enabled: input.enabled,
         level: input.level,

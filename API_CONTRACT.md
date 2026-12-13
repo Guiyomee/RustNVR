@@ -2078,7 +2078,7 @@ stockages, lecture de secrets (URL RTSP, identifiants, webhooks, MQTT).
 |---|---|
 | `read` | `get_system_status`, `list_cameras`, `get_camera`, `get_snapshot` (image JPEG), `list_events` (200 au plus), `get_event`, `get_event_thumbnail` (image JPEG), `get_event_stats`, `list_recordings`, `get_storage`, `list_bookmarks`, `list_protected`, `list_timelapses`, `list_ptz_presets`, `get_camera_motion` |
 | `act` | `set_detection_paused`, `set_camera_paused`, `ptz_goto_preset`, `add_bookmark`, `protect_range`, `export_clip` (renvoie le lien `/api/v1/exports/{file}`, jamais la vidéo), `make_timelapse`, `create_manual_event` |
-| `admin` | `get_logs`, `update_camera_motion`, `get_ai_settings`, `set_ai_settings`, `reboot_camera` (destructif, `confirm: true`), `delete_events` (destructif : sans `confirm` ne fait que l'aperçu `{ "matched", "deleted": 0 }` ; supprime avec `confirm: true` et `expected` = le `matched` de l'aperçu, 409 s'il a changé) |
+| `admin` | `get_logs`, `update_camera_motion`, `get_ai_settings`, `set_ai_settings` (sauf le service `provider`, qui ne change que dans l'interface : son adresse et la variable de sa clé pourraient envoyer un secret ailleurs), `reboot_camera` (destructif, `confirm: true`), `delete_events` (destructif : sans `confirm` ne fait que l'aperçu `{ "matched", "deleted": 0 }` ; supprime avec `confirm: true` et `expected` = le `matched` de l'aperçu, 409 s'il a changé) |
 
 Résultat d'un outil : `structuredContent` (données, horodatages en ms Unix
 avec leur forme ISO 8601 `*_iso`), un `content` texte court qui les reprend,
@@ -2098,7 +2098,8 @@ Réglages (administrateurs ; `PUT` refusé aux jetons d'API, 403) :
 
 `PUT` prend `{ "enabled", "level" ("read" | "act" | "admin"), "disabled_tools",
 "max_image_px" (256 à 1920) }` (400 pour un outil inconnu ou une valeur hors
-bornes), répond comme `GET`, et écrit `mcp.ui.toml` (0600, inclus dans la
+bornes ; un nom déjà enregistré mais inconnu, outil renommé ou faute de
+frappe dans `config.toml`, est simplement retiré), répond comme `GET`, et écrit `mcp.ui.toml` (0600, inclus dans la
 sauvegarde). Aussi dans `config.toml`, section `[mcp]`.
 
 Pont stdio pour les clients qui ne parlent que stdio : `rustnvr mcp --url

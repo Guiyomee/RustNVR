@@ -719,7 +719,7 @@ pub(crate) static TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
         tool(
             "set_ai_settings",
             "Change object recognition",
-            "Changes object recognition settings: the keys given in `changes` replace those of get_ai_settings.settings; applied without restart.",
+            "Changes object recognition settings: the keys given in `changes` replace those of get_ai_settings.settings; applied without restart. The recognition service (`provider`) cannot be changed here, only in the web interface.",
             Admin,
             false,
             true,
@@ -1338,6 +1338,19 @@ pub(crate) async fn run(
         "set_ai_settings" => {
             let a: AiArgs = args(arguments)?;
             let current = crate::routes::control(state)?.ai().await;
+            // The service (its address, the variable of its key, the model
+            // files) is never changed here: it could send a secret of the
+            // server to another host.
+            if let Some(provider) = a.changes.get("provider")
+                && *provider != to_value(&current.settings.provider)?
+            {
+                return Err(ToolError {
+                    status: StatusCode::FORBIDDEN,
+                    message:
+                        "le service de reconnaissance (provider) ne se change que dans l'interface"
+                            .to_owned(),
+                });
+            }
             let settings = merged(&current.settings, a.changes)?;
             let view = crate::detection::apply_ai(state, settings).await?;
             Ok(ToolOutput::new(

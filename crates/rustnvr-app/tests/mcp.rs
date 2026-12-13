@@ -140,6 +140,8 @@ async fn mcp_tools_follow_the_rights_of_the_account() {
             [web]
             listen = "127.0.0.1:0"
             static_dir = "/nonexistent-rustnvr-web"
+            [mcp]
+            disabled_tools = ["ancien_outil"]
             [[cameras]]
             id = "jardin"
             main = {{ url = "{url}" }}
@@ -188,6 +190,7 @@ async fn mcp_tools_follow_the_rights_of_the_account() {
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.body["enabled"], false);
     assert_eq!(r.body["available"], true);
+    assert_eq!(r.body["disabled_tools"], json!(["ancien_outil"]));
     assert!(r.body["tools"].as_array().unwrap().len() > 20);
 
     // Settings: checked, refused to tokens, stored in mcp.ui.toml.
@@ -200,6 +203,16 @@ async fn mcp_tools_follow_the_rights_of_the_account() {
     )
     .await;
     assert_eq!(r.status, 400, "{}", r.body);
+    // A name stored before but unknown now (renamed tool, typo in
+    // config.toml) is dropped instead of blocking every save.
+    let r = set_mcp(
+        addr,
+        &admin,
+        json!({ "enabled": false, "level": "read", "disabled_tools": ["ancien_outil", "get_storage"] }),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.body["disabled_tools"], json!(["get_storage"]));
     let r = set_mcp(addr, &admin_token, on("admin")).await;
     assert_eq!(r.status, 403, "{}", r.body);
     let r = set_mcp(addr, &admin, on("act")).await;
@@ -488,6 +501,19 @@ async fn mcp_tools_follow_the_rights_of_the_account() {
 
     // Admin level: a manual event, then a deletion in two steps.
     assert_eq!(set_mcp(addr, &admin, on("admin")).await.status, 200);
+    // The recognition service is never changed by an assistant (its key
+    // variable could be sent to another host); the other settings are.
+    let r = call(
+        addr,
+        &admin_token,
+        "set_ai_settings",
+        json!({ "changes": { "provider": { "type": "deepstack_http", "url": "http://ailleurs.example", "api_key_env": "HOME" } } }),
+    )
+    .await;
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    assert!(r.to_string().contains("provider"), "{r}");
+    let r = call(addr, &admin_token, "get_ai_settings", json!({})).await;
+    assert!(!r.to_string().contains("ailleurs.example"), "{r}");
     let started = Instant::now();
     let event = loop {
         let r = call(
