@@ -109,7 +109,64 @@ pub fn mask_filters(masks: &[[f32; 4]]) -> String {
 }
 
 fn snapshot_args(max_width: u32, masks: &[[f32; 4]]) -> Vec<String> {
-    picture_args(base_args(), max_width, masks)
+    picture_args(base_args(), max_width, masks, None)
+}
+
+/// Smallest side of a zoomed picture, in pixels of the stream: about what
+/// the AI models take in (416 or 640), so that a zoom never makes a picture
+/// smaller than the model.
+const ZOOM_MIN_SIDE: f32 = 416.0;
+/// The zoom is worth it only if it enlarges the moving thing at least this
+/// much over the whole picture.
+const ZOOM_MIN_GAIN: f32 = 1.5;
+
+/// A square of the `width` × `height` picture around the motion `area`
+/// (fractions), for the AI to look closer: twice the size of the area,
+/// at least [`ZOOM_MIN_SIDE`] pixels, kept inside the picture. `None`
+/// when twice the area does not fit in the picture (large motion) or the
+/// square would not enlarge the moving thing [`ZOOM_MIN_GAIN`] times (small
+/// picture): the whole picture is as good then.
+pub fn zoom_region(area: [f32; 4], width: u32, height: u32) -> Option<[f32; 4]> {
+    let (w, h) = (width as f32, height as f32);
+    if w < 1.0 || h < 1.0 {
+        return None;
+    }
+    let [x1, y1, x2, y2] = area.map(|v| v.clamp(0.0, 1.0));
+    if x2 <= x1 || y2 <= y1 {
+        return None;
+    }
+    let wanted = ((x2 - x1) * w).max((y2 - y1) * h) * 2.0;
+    if wanted > w.min(h) {
+        // Large motion: the whole picture shows it well enough.
+        return None;
+    }
+    let side = wanted.max(ZOOM_MIN_SIDE).min(w.min(h));
+    if w.max(h) / side < ZOOM_MIN_GAIN {
+        return None;
+    }
+    let (cx, cy) = ((x1 + x2) / 2.0 * w, (y1 + y2) / 2.0 * h);
+    let left = (cx - side / 2.0).clamp(0.0, w - side);
+    let top = (cy - side / 2.0).clamp(0.0, h - side);
+    Some([left / w, top / h, (left + side) / w, (top + side) / h])
+}
+
+/// The current picture of a live stream cropped to the square of
+/// [`zoom_region`] around the motion `area`, as a JPEG at most `max_width`
+/// wide, `masks` blacked out first. `Ok(None)` when a zoom would not help.
+/// Returns the region taken (fractions of the whole picture).
+pub async fn zoomed_jpeg(
+    ffmpeg: &str,
+    source: &LiveTap,
+    area: [f32; 4],
+    max_width: u32,
+    masks: &[[f32; 4]],
+) -> Result<Option<(Bytes, [f32; 4])>, String> {
+    let (input, width, height) = tap_input(source)?;
+    let Some(region) = zoom_region(area, width, height) else {
+        return Ok(None);
+    };
+    let args = picture_args(base_args(), max_width, masks, Some(region));
+    Ok(Some((jpeg_from(ffmpeg, &args, input).await?, region)))
 }
 
 /// Arguments reading one JPEG (a photo given by the camera) on stdin and
@@ -133,20 +190,34 @@ fn photo_args(max_width: u32, masks: &[[f32; 4]]) -> Vec<String> {
         input.iter().map(|s| (*s).to_owned()).collect(),
         max_width,
         masks,
+        None,
     )
 }
 
-/// `input` arguments followed by the masks, the size and the JPEG output.
-fn picture_args(mut a: Vec<String>, max_width: u32, masks: &[[f32; 4]]) -> Vec<String> {
+/// `input` arguments followed by the masks, the `crop` (fractions), the
+/// size and the JPEG output.
+fn picture_args(
+    mut a: Vec<String>,
+    max_width: u32,
+    masks: &[[f32; 4]],
+    crop: Option<[f32; 4]>,
+) -> Vec<String> {
     let hide = mask_filters(masks);
     let hide = if hide.is_empty() {
         hide
     } else {
         format!("{hide},")
     };
+    let crop = crop.map_or_else(String::new, |[x1, y1, x2, y2]| {
+        format!(
+            "crop=floor(iw*{:.4}):floor(ih*{:.4}):floor(iw*{x1:.4}):floor(ih*{y1:.4}),",
+            x2 - x1,
+            y2 - y1
+        )
+    });
     a.extend([
         "-vf".to_owned(),
-        format!("{hide}scale='min({max_width},iw)':-2:out_range=full,format=yuvj420p"),
+        format!("{hide}{crop}scale='min({max_width},iw)':-2:out_range=full,format=yuvj420p"),
         "-f".to_owned(),
         "image2pipe".to_owned(),
         "-c:v".to_owned(),
@@ -299,11 +370,19 @@ pub async fn snapshot_jpeg(
     max_width: u32,
     masks: &[[f32; 4]],
 ) -> Result<Bytes, String> {
+    let (input, _, _) = tap_input(source)?;
+    jpeg_from(ffmpeg, &snapshot_args(max_width, masks), input).await
+}
+
+/// The frames kept by `source` since its last key frame as an fMP4 input
+/// for FFmpeg, with the picture width and height.
+fn tap_input(source: &LiveTap) -> Result<(Vec<u8>, u32, u32), String> {
     let (frames, rx) = source.subscribe();
     drop(rx);
     let Some(first) = frames.first() else {
         return Err("aucune image récente (caméra hors ligne ?)".to_owned());
     };
+    let (width, height) = (first.params.width, first.params.height);
     let mut input = fmp4::init_segment(&first.params);
     let mut muxer = LiveMuxer::tolerant(first);
     for f in frames {
@@ -316,7 +395,7 @@ pub async fn snapshot_jpeg(
     if let Some(b) = muxer.finish() {
         input.extend_from_slice(&b);
     }
-    jpeg_from(ffmpeg, &snapshot_args(max_width, masks), input).await
+    Ok((input, width, height))
 }
 
 /// The first key frame kept by `source`, as an fMP4 input for FFmpeg (one
@@ -576,6 +655,55 @@ mod tests {
         assert_eq!(
             vf,
             "drawbox=x=iw*0.2500:y=ih*0.5000:w=iw*0.5000:h=ih*0.5000:color=0x3B82F6:t=max(2\\,iw/240),format=yuvj420p"
+        );
+    }
+
+    #[test]
+    fn zoom_region_around_small_motion_only() {
+        // A cat of 70×50 pixels in a 2304×1296 picture: a square of 416
+        // pixels around it (twice its size is smaller than that).
+        let area = [
+            1000.0 / 2304.0,
+            600.0 / 1296.0,
+            1070.0 / 2304.0,
+            650.0 / 1296.0,
+        ];
+        let [x1, y1, x2, y2] = zoom_region(area, 2304, 1296).expect("zoom");
+        let px = |v: f32, n: f32| (v * n).round();
+        assert_eq!(px(x2, 2304.0) - px(x1, 2304.0), 416.0);
+        assert_eq!(px(y2, 1296.0) - px(y1, 1296.0), 416.0);
+        // Centred on the motion.
+        assert_eq!(px(x1, 2304.0), 827.0);
+        assert_eq!(px(y1, 1296.0), 417.0);
+        // Near a corner: shifted inside the picture.
+        let corner = zoom_region([0.0, 0.0, 0.01, 0.01], 2304, 1296).expect("zoom");
+        assert_eq!(corner[0], 0.0);
+        assert_eq!(corner[1], 0.0);
+        let far = zoom_region([0.99, 0.99, 1.0, 1.0], 2304, 1296).expect("zoom");
+        assert!(
+            (far[2] - 1.0).abs() < 1e-6 && (far[3] - 1.0).abs() < 1e-6,
+            "{far:?}"
+        );
+        // Large motion, or a small picture (a sub-stream): no zoom.
+        assert_eq!(zoom_region([0.2, 0.2, 0.7, 0.9], 2304, 1296), None);
+        assert_eq!(zoom_region([0.4, 0.4, 0.45, 0.45], 400, 300), None);
+        // An empty area.
+        assert_eq!(zoom_region([0.5, 0.5, 0.5, 0.6], 2304, 1296), None);
+    }
+
+    #[test]
+    fn zoom_crops_after_masks_and_before_scaling() {
+        let args = picture_args(
+            base_args(),
+            640,
+            &[[0.0, 0.0, 0.1, 0.1]],
+            Some([0.25, 0.5, 0.5, 1.0]),
+        );
+        let vf = &args[args.iter().position(|a| a == "-vf").expect("-vf") + 1];
+        assert!(vf.starts_with("drawbox="), "{vf}");
+        assert!(
+            vf.contains(",crop=floor(iw*0.2500):floor(ih*0.5000):floor(iw*0.2500):floor(ih*0.5000),scale='min(640,iw)'"),
+            "{vf}"
         );
     }
 

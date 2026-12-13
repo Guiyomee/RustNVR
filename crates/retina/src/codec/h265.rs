@@ -66,6 +66,9 @@ pub(crate) struct Depacketizer {
     /// FU, forbidden by RFC 7798 section 4.4.3).
     seen_single_fragment_fu: bool,
 
+    /// RustNVR patch: whether an invalid NAL header was dropped and logged.
+    seen_invalid_nal_hdr: bool,
+
     /// Output format controlling NAL framing and parameter set insertion.
     frame_format: super::FrameFormat,
 }
@@ -151,6 +154,7 @@ impl Depacketizer {
             parameters,
             seen_inconsistent_fu_nal_hdr: false,
             seen_single_fragment_fu: false,
+            seen_invalid_nal_hdr: false,
             frame_format: Default::default(),
         })
     }
@@ -195,6 +199,26 @@ impl Depacketizer {
         self.parameters
             .as_ref()
             .map(|p| super::ParametersRef::Video(&p.generic_parameters))
+    }
+
+    /// RustNVR patch: drops a packet whose NAL header is invalid (zero
+    /// `nuh_temporal_id_plus1`, forbidden bit set) as if it had been lost,
+    /// instead of ending the session. Some sources send one now and then
+    /// (header `0x0600` seen through a bridge on port 8554, issue #39); FFmpeg
+    /// skips such a NAL too. The access unit in progress is discarded and the
+    /// next one carries the loss, so the recorder waits for a keyframe.
+    fn drop_invalid_nal(&mut self, error: String, timestamp: crate::Timestamp, au_loss: u16) {
+        if !self.seen_invalid_nal_hdr {
+            log::warn!(
+                "{error}; dropping the packet as lost. Will not log about this again for this stream."
+            );
+            self.seen_invalid_nal_hdr = true;
+        }
+        self.discard_au();
+        self.input_state = DepacketizerInputState::Loss {
+            timestamp,
+            pkts: au_loss.saturating_add(1),
+        };
     }
 
     pub(super) fn push(&mut self, pkt: &PacketRef<'_>) -> Result<(), String> {
@@ -322,7 +346,13 @@ impl Depacketizer {
         let payload = pkt.payload();
 
         let hdr_bytes = payload.peek_array::<2>();
-        let hdr = nal::Header::try_from(hdr_bytes).map_err(|e| e.0)?;
+        let hdr = match nal::Header::try_from(hdr_bytes) {
+            Ok(hdr) => hdr,
+            Err(e) => {
+                self.drop_invalid_nal(e.0, timestamp, access_unit.loss);
+                return r;
+            }
+        };
 
         match u8::from(hdr.unit_type()) {
             0..=47 => {
@@ -368,7 +398,13 @@ impl Depacketizer {
                         return Err("Short NAL".into());
                     }
                     let nal_hdr_bytes = payload.peek_array::<2>();
-                    let nal_hdr = nal::Header::try_from(nal_hdr_bytes).map_err(|e| e.0)?;
+                    let nal_hdr = match nal::Header::try_from(nal_hdr_bytes) {
+                        Ok(hdr) => hdr,
+                        Err(e) => {
+                            self.drop_invalid_nal(e.0, timestamp, access_unit.loss);
+                            return r;
+                        }
+                    };
                     let next_piece_idx = self.add_piece(BufRange {
                         pos: pos + 2,
                         len: nal_len - 2,
@@ -1471,6 +1507,56 @@ mod tests {
         // Reconstructed NAL: type=1 layer=0 TID=1 -> header \x02\x01, then payload.
         // Length = 2 (header) + 9 (payload) = 11 = 0x0b.
         assert_eq_hex!(frame.data(), b"\x00\x00\x00\x0b\x02\x01small nal");
+    }
+
+    /// RustNVR patch: a packet with an invalid NAL header (`0x0600`: zero
+    /// `nuh_temporal_id_plus1`) is dropped as lost; the stream goes on and the
+    /// next access unit reports the loss.
+    #[test]
+    fn invalid_nal_header_dropped_as_loss() {
+        init_logging();
+        let mut buf = MarkBuf::new(65536);
+        let mut d = super::Depacketizer::new(90_000, None).unwrap();
+        let ts = |t| crate::Timestamp {
+            timestamp: t,
+            clock_rate: NonZeroU32::new(90_000).unwrap(),
+            start: 0,
+        };
+        let meta = |t, seq| crate::rtp::PacketMeta {
+            ctx: PacketContext::dummy(),
+            stream_id: 0,
+            timestamp: ts(t),
+            ssrc: 0,
+            sequence_number: seq,
+            loss: 0,
+            mark: true,
+        };
+        push_via_buf(&mut d, meta(0, 0), b"\x02\x01first", &mut buf).unwrap();
+        let first = match d.pull() {
+            Some(Ok(CodecItem::VideoFrame(f))) => f,
+            o => panic!("unexpected pull result: {o:?}"),
+        };
+        assert_eq!(first.loss(), 0);
+        assert!(!d.seen_invalid_nal_hdr);
+        push_via_buf(&mut d, meta(3000, 1), b"\x06\x00garbage", &mut buf).unwrap();
+        assert!(d.seen_invalid_nal_hdr);
+        assert!(d.pull().is_none());
+        // An aggregation packet holding an invalid NAL is dropped the same way.
+        push_via_buf(
+            &mut d,
+            meta(6000, 2),
+            b"\x60\x01\x00\x04\x06\x00ab",
+            &mut buf,
+        )
+        .unwrap();
+        assert!(d.pull().is_none());
+        push_via_buf(&mut d, meta(9000, 3), b"\x02\x01next", &mut buf).unwrap();
+        let next = match d.pull() {
+            Some(Ok(CodecItem::VideoFrame(f))) => f,
+            o => panic!("unexpected pull result: {o:?}"),
+        };
+        assert_eq!(next.loss(), 2);
+        assert_eq_hex!(next.data(), b"\x00\x00\x00\x06\x02\x01next");
     }
 
     /// Tests that empty FU fragments (no payload bytes after the FU header) are

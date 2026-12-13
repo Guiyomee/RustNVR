@@ -892,6 +892,20 @@ async fn recognize(
                 kept: objects.iter().map(|o| o.label.clone()).collect(),
             },
         );
+        // Something small moving that nothing recognized covers: a closer
+        // look around it.
+        let closer = zoom_in(
+            shared,
+            ai,
+            &event.camera,
+            event.id,
+            picture,
+            &wanted,
+            night,
+            &objects,
+        )
+        .await;
+        objects.extend(closer);
         if !objects.is_empty() {
             let labels: Vec<&str> = objects.iter().map(|o| o.label.as_str()).collect();
             info!(camera = %event.camera, id = event.id, picture, objects = ?labels, ms, "objects recognized");
@@ -955,6 +969,135 @@ async fn recognize(
             }
         };
     }
+}
+
+/// Width of the zoomed picture given to the AI: the square around the
+/// motion is at least 416 pixels of the main stream, kept at that size or
+/// shrunk to this.
+const ZOOM_WIDTH: u32 = 640;
+
+/// Objects recognized on a closer look at what moves (`ai.zoom`): a square
+/// of the main stream around the latest motion of `camera`
+/// ([`rustnvr_motion::zoom_region`]), analysed when none of the objects
+/// `found` on the whole picture covers that motion (a car parked elsewhere,
+/// or a bush taken for one, must not hide the cat crossing the terrace).
+/// Their boxes are given back in fractions of the whole picture, as if
+/// found there. Empty when the setting is off, the motion is large, unknown
+/// or already explained, or nothing is found.
+#[allow(clippy::too_many_arguments)]
+async fn zoom_in(
+    shared: &Shared,
+    ai: &rustnvr_ai::Analyzer,
+    camera: &CameraId,
+    event: i64,
+    picture: u32,
+    wanted: &MotionSettings,
+    night: Option<bool>,
+    found: &[DetectedObject],
+) -> Vec<DetectedObject> {
+    let on = shared
+        .ai_settings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .0
+        .zoom;
+    if !on {
+        return Vec::new();
+    }
+    let (area, main) = {
+        let state = shared.state.lock().await;
+        let Some(rt) = state.running.get(camera) else {
+            return Vec::new();
+        };
+        (
+            rt.motion.as_ref().and_then(|m| *m.area.borrow()),
+            rt.live.clone(),
+        )
+    };
+    let Some(area) = area else {
+        debug!(%camera, id = event, picture, "no motion area to look closer at");
+        return Vec::new();
+    };
+    if found
+        .iter()
+        .any(|o| o.bbox.is_none_or(|b| overlaps(b, area)))
+    {
+        return Vec::new();
+    }
+    let masks = wanted.mask_rects();
+    let (jpeg, region) =
+        match rustnvr_motion::zoomed_jpeg(&shared.ffmpeg, &main, area, ZOOM_WIDTH, &masks).await {
+            Ok(Some(zoomed)) => zoomed,
+            Ok(None) => {
+                debug!(%camera, id = event, picture, ?area, "motion too large to look closer at");
+                return Vec::new();
+            }
+            Err(e) => {
+                debug!(%camera, error = %e, "no zoomed picture");
+                return Vec::new();
+            }
+        };
+    let started = std::time::Instant::now();
+    let analysed = ai.analyze(&jpeg, night).await;
+    rustnvr_core::usage::ai_analysis(camera, started.elapsed());
+    let found = match analysed {
+        Ok(found) => found,
+        Err(e) => {
+            debug!(%camera, error = %e, "object recognition failed on the zoomed picture");
+            return Vec::new();
+        }
+    };
+    let whole = found
+        .iter()
+        .cloned()
+        .map(|mut o| {
+            o.bbox = o.bbox.map(|b| unzoom(b, region));
+            o
+        })
+        .collect();
+    let objects = place(whole, wanted);
+    let ms = started.elapsed().as_millis() as u64;
+    keep_picture(
+        shared,
+        camera,
+        &jpeg,
+        Capture {
+            at_ms: jiff::Timestamp::now().as_millisecond(),
+            event: Some(event),
+            picture: Some(picture),
+            line: None,
+            provider: ai.provider().to_owned(),
+            ms,
+            night_vision: night,
+            found,
+            kept: objects.iter().map(|o| o.label.clone()).collect(),
+        },
+    );
+    if objects.is_empty() {
+        debug!(%camera, id = event, picture, ms, ?region, "nothing recognized on the zoomed picture either");
+    } else {
+        let labels: Vec<&str> = objects.iter().map(|o| o.label.as_str()).collect();
+        info!(%camera, id = event, picture, objects = ?labels, ms, "objects recognized on a zoomed picture");
+    }
+    objects
+}
+
+/// Whether two boxes (`[x1, y1, x2, y2]`) share some surface.
+fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+
+/// A box found on the zoomed `region` (fractions of it) in fractions of the
+/// whole picture.
+fn unzoom(b: [f32; 4], region: [f32; 4]) -> [f32; 4] {
+    let [rx1, ry1, rx2, ry2] = region;
+    let (w, h) = (rx2 - rx1, ry2 - ry1);
+    [
+        rx1 + b[0] * w,
+        ry1 + b[1] * h,
+        rx1 + b[2] * w,
+        ry1 + b[3] * h,
+    ]
 }
 
 /// The delay before the picture after `picture` (1 for the first) when
@@ -2575,6 +2718,29 @@ pub(super) async fn ai_test(
 mod tests {
     use super::*;
     use rustnvr_core::{CrossingDirection, CrossingLine};
+
+    #[test]
+    fn an_object_covering_the_motion_explains_it() {
+        let cat = [0.70, 0.47, 0.77, 0.56];
+        // A car recognized far from the cat does not explain its motion.
+        assert!(!overlaps([0.76, 0.10, 0.87, 0.30], cat));
+        assert!(overlaps([0.72, 0.50, 0.75, 0.53], cat));
+        assert!(overlaps([0.6, 0.4, 0.9, 0.9], cat));
+        // Touching edges only: no surface in common.
+        assert!(!overlaps([0.5, 0.47, 0.70, 0.56], cat));
+    }
+
+    #[test]
+    fn zoomed_boxes_are_given_back_on_the_whole_picture() {
+        let region = [0.25, 0.5, 0.75, 1.0];
+        // The whole zoomed picture is the region itself.
+        assert_eq!(unzoom([0.0, 0.0, 1.0, 1.0], region), region);
+        // Its centre quarter.
+        assert_eq!(
+            unzoom([0.25, 0.25, 0.75, 0.75], region),
+            [0.375, 0.625, 0.625, 0.875]
+        );
+    }
 
     #[test]
     fn keeps_looking_while_a_long_event_lasts() {

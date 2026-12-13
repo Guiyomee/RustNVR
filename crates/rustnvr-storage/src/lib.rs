@@ -92,6 +92,8 @@ pub struct EventSelection {
     pub zones: Option<Vec<String>>,
     /// Leave the events where any object was recognized.
     pub keep_recognized: bool,
+    /// Only these events (ids), ticked one by one in the interface.
+    pub ids: Option<Vec<i64>>,
 }
 
 /// How many events of an [`EventSelection`] there are.
@@ -116,7 +118,8 @@ macro_rules! selection_where {
           WHERE z.value IN (SELECT value FROM json_each(?6))) \
           OR EXISTS (SELECT 1 FROM json_each(events.objects) o \
           WHERE json_extract(o.value, '$.zone') IN (SELECT value FROM json_each(?6)))) \
-     AND (?7 = 0 OR json_array_length(events.objects) = 0)"
+     AND (?7 = 0 OR json_array_length(events.objects) = 0) \
+     AND (?8 IS NULL OR id IN (SELECT value FROM json_each(?8)))"
     };
 }
 
@@ -129,6 +132,7 @@ struct SelectionParams {
     objects: Option<String>,
     zones: Option<String>,
     keep_recognized: bool,
+    ids: Option<String>,
 }
 
 impl SelectionParams {
@@ -141,6 +145,7 @@ impl SelectionParams {
             objects: s.objects.as_ref().map(serde_json::to_string).transpose()?,
             zones: s.zones.as_ref().map(serde_json::to_string).transpose()?,
             keep_recognized: s.keep_recognized,
+            ids: s.ids.as_ref().map(serde_json::to_string).transpose()?,
         })
     }
 }
@@ -155,6 +160,7 @@ macro_rules! bind_selection {
             .bind($p.objects.as_deref())
             .bind($p.zones.as_deref())
             .bind($p.keep_recognized)
+            .bind($p.ids.as_deref())
     };
 }
 
@@ -2633,6 +2639,24 @@ mod tests {
             })
             .await,
             3
+        );
+        // Events ticked one by one: the ongoing one is never taken, an
+        // unknown id takes nothing, an empty list nothing at all.
+        assert_eq!(
+            count(EventSelection {
+                ids: Some(vec![ids[1], ids[4], ongoing.id, 999_999]),
+                ..all.clone()
+            })
+            .await,
+            2
+        );
+        assert_eq!(
+            count(EventSelection {
+                ids: Some(Vec::new()),
+                ..all.clone()
+            })
+            .await,
+            0
         );
 
         // Garage, nothing recognized, before 10 s: the zone event and the

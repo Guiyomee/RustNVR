@@ -237,7 +237,14 @@ pub(crate) struct EventSelectionBody {
     /// Leave the events where something was recognized.
     #[serde(default)]
     keep_recognized: bool,
+    /// Only these events, ticked one by one (at most [`MAX_IDS`]): their
+    /// ids as `GET /events` gives them (strings).
+    #[serde(default)]
+    ids: Option<Vec<String>>,
 }
+
+/// Most events ticked in one deletion.
+const MAX_IDS: usize = 1000;
 
 impl EventSelectionBody {
     fn selection(self) -> Result<rustnvr_storage::EventSelection, ApiError> {
@@ -245,6 +252,20 @@ impl EventSelectionBody {
             .to_ms
             .unwrap_or_else(|| crate::state::unix_ms(std::time::SystemTime::now()));
         let from_ms = self.from_ms.unwrap_or(0);
+        let ids = match self.ids {
+            Some(ids) if ids.len() > MAX_IDS => {
+                return Err(ApiError::bad_request(format!(
+                    "{MAX_IDS} events at most in `ids`"
+                )));
+            }
+            Some(ids) => Some(
+                ids.iter()
+                    .map(|id| id.parse::<i64>())
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| ApiError::bad_request("`ids` holds an unknown event id"))?,
+            ),
+            None => None,
+        };
         if to_ms <= from_ms {
             return Err(ApiError::bad_request("`to_ms` must be after `from_ms`"));
         }
@@ -271,6 +292,7 @@ impl EventSelectionBody {
             objects: self.objects,
             zones: self.zones,
             keep_recognized: self.keep_recognized,
+            ids,
         })
     }
 }
@@ -337,4 +359,27 @@ pub(crate) async fn delete_events(
         ongoing: n.ongoing,
         deleted,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn body(json: &str) -> EventSelectionBody {
+        serde_json::from_str(json).expect("body")
+    }
+
+    #[test]
+    fn events_ticked_one_by_one() {
+        let Ok(s) = body(r#"{ "ids": ["12", "15"] }"#).selection() else {
+            panic!("selection refused");
+        };
+        assert_eq!(s.ids, Some(vec![12, 15]));
+        assert_eq!(s.from_ms, 0);
+        assert!(s.camera.is_none() && s.kind.is_none());
+        assert!(body(r#"{ "ids": ["12", "x"] }"#).selection().is_err());
+        let many: Vec<String> = (0..=MAX_IDS).map(|i| i.to_string()).collect();
+        let json = serde_json::json!({ "ids": many }).to_string();
+        assert!(body(&json).selection().is_err());
+    }
 }

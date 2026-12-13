@@ -1,4 +1,4 @@
-import { BarChart3, LayoutGrid, List, Trash2 } from 'lucide-react'
+import { BarChart3, LayoutGrid, List, SquareCheck, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { describeError, UnavailableError } from '../api/client'
 import { ActivityStats } from '../components/events/ActivityStats'
@@ -8,14 +8,14 @@ import { Card, PageHeader } from '../components/ui/Card'
 import { EmptyState, ErrorState, LoadingState, Unavailable } from '../components/ui/States'
 import { Segmented } from '../components/ui/Tabs'
 import { useCapability, useIsDemo, useLive } from '../data/DataContext'
-import { deleteEvent, getMotion } from '../api/endpoints'
+import { deleteEvent, deleteEvents, getMotion } from '../api/endpoints'
 import { useAuth, useReadOnly } from '../auth/AuthGate'
 import { ConfirmDialog } from '../components/ui/Modal'
 import { DeleteEventsDialog, type DeletePeriod } from '../components/events/DeleteEventsDialog'
 import { formatTime } from '../lib/format'
 import { useAsync } from '../hooks/useAsync'
 import { useEvents } from '../hooks/useEvents'
-import { useNow, useStoredFlag } from '../hooks/useUi'
+import { useNow, useStoredFlag, useStoredValue } from '../hooks/useUi'
 import { navigate } from '../lib/router'
 import type { EventKind, NvrEvent } from '../types/api'
 import { t } from '../lib/i18n'
@@ -29,6 +29,8 @@ const PERIODS = [
 ] as const
 type PeriodHours = (typeof PERIODS)[number]['value']
 const PAGE = 60
+/** Most events deleted at once from a selection (`ids` of `POST /events/delete`). */
+const MAX_SELECTED = 1000
 
 const KINDS: { kind: EventKind; needsAi: boolean }[] = [
   { kind: 'motion', needsAi: false },
@@ -41,9 +43,20 @@ export function EventsPage() {
   const cameras = useLive((s) => s.cameras)
   const ai = useCapability('ai')
   const now = useNow(60_000)
-  const [camera, setCamera] = useState<string>('')
-  const [hours, setHours] = useState<PeriodHours>(24)
-  const [kinds, setKinds] = useState<EventKind[]>(['motion'])
+  // Camera, period and types are kept for the next visit.
+  const [storedCamera, setCamera] = useStoredValue('rustnvr.events.camera', '', (v) => (typeof v === 'string' ? v : null))
+  const [hours, setHours] = useStoredValue<PeriodHours>('rustnvr.events.hours', 24, (v) => PERIODS.find((p) => p.value === v)?.value ?? null)
+  const [storedKinds, setStoredKinds] = useStoredValue<EventKind[]>('rustnvr.events.kinds', ['motion'], (v) =>
+    Array.isArray(v) && v.length > 0 && v.every((k) => KINDS.some((x) => x.kind === k)) ? (v as EventKind[]) : null,
+  )
+  // A camera removed since the last visit: all cameras.
+  const camera = storedCamera && cameras.length > 0 && !cameras.some((c) => c.id === storedCamera) ? '' : storedCamera
+  // Without AI (turned off since), only the types that need none.
+  const kinds = useMemo(() => {
+    if (ai !== false) return storedKinds
+    const plain = storedKinds.filter((k) => !KINDS.find((x) => x.kind === k)?.needsAi)
+    return plain.length > 0 ? plain : (['motion'] as EventKind[])
+  }, [ai, storedKinds])
   const [listView, setListView] = useStoredFlag('rustnvr.events.list', false)
   const [showStats, setShowStats] = useStoredFlag('rustnvr.events.stats', true)
   const demo = useIsDemo()
@@ -74,6 +87,37 @@ export function EventsPage() {
     const objects = kinds.includes('motion') ? [] : kinds.filter((k): k is 'person' | 'vehicle' | 'animal' => k === 'person' || k === 'vehicle' || k === 'animal')
     return { camera, period, objects, zone }
   }, [camera, hours, kinds, zone])
+  // Events ticked one by one, then deleted together.
+  const [selecting, setSelecting] = useState(false)
+  const [selected, setSelected] = useState<Set<string>>(() => new Set())
+  const [confirmSelected, setConfirmSelected] = useState(false)
+  const [selectedBusy, setSelectedBusy] = useState(false)
+  // Other filters: another list, another selection (not on the minute tick).
+  useEffect(() => setSelected(new Set()), [camera, hours, kinds, zone, plate])
+  /** Ticks `ids`, or unticks them when they all are. */
+  const toggle = (ids: string[]) =>
+    setSelected((s) => {
+      const next = new Set(s)
+      if (ids.every((id) => s.has(id))) for (const id of ids) next.delete(id)
+      else for (const id of ids) next.add(id)
+      return next
+    })
+  const stopSelecting = () => (setSelecting(false), setSelected(new Set()))
+  const removeSelected = async () => {
+    setConfirmSelected(false)
+    setDeleteError(null)
+    setSelectedBusy(true)
+    try {
+      const r = await deleteEvents({ camera: null, from_ms: null, to_ms: null, kind: null, objects: null, zones: null, keep_recognized: false, ids: [...selected] })
+      setBulkDone(r.deleted)
+      stopSelecting()
+      events.reload()
+    } catch (err) {
+      setDeleteError(describeError(err))
+    } finally {
+      setSelectedBusy(false)
+    }
+  }
   const removeEvent = async (e: NvrEvent) => {
     setToDelete(null)
     setDeleteError(null)
@@ -86,7 +130,7 @@ export function EventsPage() {
   }
   /** The trash of an event (administrators; not while it is going on). */
   const trash = (e: NvrEvent, className: string) =>
-    admin && (
+    admin && !selecting && (
       <button
         type="button"
         disabled={e.end_ms === null}
@@ -118,6 +162,34 @@ export function EventsPage() {
   // The events of a journey together, when every camera is shown.
   const items: EventItem[] = camera ? list.map((event) => ({ kind: 'event', event })) : groupJourneys(list)
   const name = (id: string) => names.get(id) ?? id
+  const shown = items.slice(0, limit)
+  /** The finished events of an item: those that can be ticked. */
+  const finished = (i: EventItem) => (i.kind === 'journey' ? i.events : [i.event]).filter((e) => e.end_ms !== null).map((e) => e.id)
+  const isTicked = (ids: string[]) => ids.length > 0 && ids.every((id) => selected.has(id))
+  /** Click on an item: opens it, or ticks it while selecting. */
+  const onItem = (i: EventItem, go: () => void) => () => {
+    if (!selecting) return go()
+    const ids = finished(i)
+    if (ids.length > 0) toggle(ids)
+  }
+  /** The tick box of an item while selecting. */
+  const tick = (i: EventItem, className: string) => {
+    if (!selecting) return null
+    const ids = finished(i)
+    const start = i.kind === 'journey' ? (i.events[0]?.start_ms ?? 0) : i.event.start_ms
+    return (
+      <input
+        type="checkbox"
+        className={`absolute z-10 size-5 accent-accent ${className}`}
+        checked={isTicked(ids)}
+        disabled={ids.length === 0}
+        title={ids.length === 0 ? t('events.eventStillGoingOnWait') : undefined}
+        aria-label={t('events.selectTheEventOf', { start: formatTime(start) })}
+        onChange={() => toggle(ids)}
+      />
+    )
+  }
+  const ring = (i: EventItem) => (selecting && isTicked(finished(i)) ? 'rounded-[var(--radius-card)] ring-2 ring-accent' : '')
   return (
     <>
       <PageHeader
@@ -196,7 +268,7 @@ export function EventsPage() {
                   className="size-4 accent-accent"
                   disabled={disabled}
                   checked={kinds.includes(kind)}
-                  onChange={(e) => setKinds((k) => (e.target.checked ? [...k, kind] : k.filter((x) => x !== kind)))}
+                  onChange={(e) => setStoredKinds(e.target.checked ? [...kinds, kind] : kinds.filter((x) => x !== kind))}
                 />
                 {EVENT_KIND_LABEL[kind]}
               </label>
@@ -205,11 +277,49 @@ export function EventsPage() {
         </fieldset>
         <span className="ml-auto text-xs text-muted tabular">{events.data ? t('events.listEventS', { list: list.length }) : ''}</span>
         {admin && (
+          <Button size="sm" variant={selecting ? 'primary' : 'secondary'} icon={<SquareCheck className="size-3.5" />} aria-pressed={selecting} onClick={() => (selecting ? stopSelecting() : (setBulkDone(null), setSelecting(true)))}>
+            {t('events.select')}
+          </Button>
+        )}
+        {admin && (
           <Button size="sm" variant="danger" icon={<Trash2 className="size-3.5" />} onClick={() => (setBulkDone(null), setBulkOpen(true))}>
             {t('events.deleteEvents')}
           </Button>
         )}
       </Card>
+      {selecting && (
+        <Card className="mb-4 flex flex-wrap items-center gap-3 p-3 text-sm">
+          <span className="tabular font-medium">{t('events.selectedCount', { count: selected.size })}</span>
+          <span className="text-xs text-muted">{t('events.clickTheEventsToTick')}</span>
+          <Button size="sm" onClick={() => setSelected(new Set([...selected, ...shown.flatMap(finished)]))}>
+            {t('events.selectAllShown')}
+          </Button>
+          <Button size="sm" variant="ghost" disabledReason={selected.size === 0 ? t('events.nothingSelected') : null} onClick={() => setSelected(new Set())}>
+            {t('events.clearSelection')}
+          </Button>
+          <span className="ml-auto" />
+          <Button
+            size="sm"
+            variant="danger"
+            icon={<Trash2 className="size-3.5" />}
+            disabledReason={
+              selectedBusy
+                ? t('deleteEventsDialog.deleting')
+                : selected.size === 0
+                  ? t('events.tickTheEventsFirst')
+                  : selected.size > MAX_SELECTED
+                    ? t('events.atMostMaxAtOnce', { max: MAX_SELECTED })
+                    : null
+            }
+            onClick={() => setConfirmSelected(true)}
+          >
+            {t('events.deleteTheSelection', { count: selected.size })}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={stopSelecting}>
+            {t('common.cancel')}
+          </Button>
+        </Card>
+      )}
 
       {events.error ? (
         <Card>
@@ -224,12 +334,16 @@ export function EventsPage() {
       ) : listView ? (
         <Card>
           <ul className="divide-y divide-line">
-            {items.slice(0, limit).map((i) =>
+            {shown.map((i) =>
               i.kind === 'journey' ? (
-                <JourneyRow key={`j${i.id}`} id={i.id} events={i.events} name={name} onClick={() => navigate(journeyPlaybackUrl(i.events))} />
+                <li key={`j${i.id}`} className={`relative list-none ${selecting ? 'pl-6' : ''}`}>
+                  {tick(i, 'top-1/2 left-2 -translate-y-1/2')}
+                  <JourneyRow id={i.id} events={i.events} name={name} onClick={onItem(i, () => navigate(journeyPlaybackUrl(i.events)))} />
+                </li>
               ) : (
-                <li key={i.event.id} className="group relative list-none">
-                  <EventRow event={i.event} cameraName={name(i.event.camera)} onClick={() => open(i.event.camera, i.event.start_ms)} />
+                <li key={i.event.id} className={`group relative list-none ${selecting ? 'pl-6' : ''}`}>
+                  {tick(i, 'top-1/2 left-2 -translate-y-1/2')}
+                  <EventRow event={i.event} cameraName={name(i.event.camera)} onClick={onItem(i, () => open(i.event.camera, i.event.start_ms))} />
                   {trash(i.event, 'absolute top-1/2 right-3 -translate-y-1/2')}
                 </li>
               ),
@@ -238,12 +352,16 @@ export function EventsPage() {
         </Card>
       ) : (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-6">
-          {items.slice(0, limit).map((i) =>
+          {shown.map((i) =>
             i.kind === 'journey' ? (
-              <JourneyCard key={`j${i.id}`} id={i.id} events={i.events} name={name} onClick={() => navigate(journeyPlaybackUrl(i.events))} />
+              <div key={`j${i.id}`} className={`relative min-w-0 sm:col-span-2 ${ring(i)}`}>
+                {tick(i, 'top-2 left-2')}
+                <JourneyCard id={i.id} events={i.events} name={name} onClick={onItem(i, () => navigate(journeyPlaybackUrl(i.events)))} />
+              </div>
             ) : (
-              <div key={i.event.id} className="group relative">
-                <EventCard event={i.event} cameraName={name(i.event.camera)} onClick={() => open(i.event.camera, i.event.start_ms)} />
+              <div key={i.event.id} className={`group relative ${ring(i)}`}>
+                {tick(i, 'top-2 left-2')}
+                <EventCard event={i.event} cameraName={name(i.event.camera)} onClick={onItem(i, () => open(i.event.camera, i.event.start_ms))} />
                 {trash(i.event, 'absolute top-2 right-2')}
               </div>
             ),
@@ -252,6 +370,15 @@ export function EventsPage() {
       )}
       {deleteError && <p className="mt-3 rounded-md border border-err/40 bg-err/10 px-3 py-2 text-sm text-err">{deleteError}</p>}
       {bulkDone !== null && <p className="mt-3 rounded-md border border-line bg-bg-2 px-3 py-2 text-sm">{t('events.bulkDoneEventSDeleted', { bulkDone })}</p>}
+      <ConfirmDialog
+        open={confirmSelected}
+        danger
+        title={t('events.deleteTheSelectedEvents')}
+        message={t('events.theCountSelectedEventsAndTheir', { count: selected.size })}
+        confirmLabel={t('common.delete')}
+        onConfirm={() => void removeSelected()}
+        onCancel={() => setConfirmSelected(false)}
+      />
       <ConfirmDialog
         open={toDelete !== null}
         danger

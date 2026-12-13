@@ -196,6 +196,13 @@ Les cases « Personne », « Véhicule », « Animal » de la page Événements 
 actives quand `capabilities.ai` est vrai ; elles filtrent côté navigateur les
 événements chargés selon les étiquettes COCO (`liveSource.ts`,
 `OBJECT_KINDS`). « Mouvement » coché affiche tous les événements.
+Paramètres → IA relit les capacités après l'enregistrement
+(`reloadCapabilities`), pour que ces cases suivent sans rafraîchir. Le
+titre d'une carte est l'objet le plus sûr (`eventHeading` : « Voiture »),
+sinon le type ; « Manuel » reste « Manuel ». Caméra, période et types sont
+gardés dans `localStorage` (`useStoredValue`, clés `rustnvr.events.*`) ; une
+caméra disparue revient à « Toutes », et sans IA seuls les types sans IA
+restent cochés.
 
 ## Palette et visualisations
 

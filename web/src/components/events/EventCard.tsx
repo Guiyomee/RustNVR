@@ -21,6 +21,16 @@ export const EVENT_KIND_LABEL: Record<EventKind, string> = {
   animal: t('eventCard.animal'),
 }
 
+/**
+ * Title of an event: the object the AI is surest of (« Voiture »), else its
+ * kind (« Mouvement »). A manual event keeps « Manuel ».
+ */
+export function eventHeading(event: NvrEvent): string {
+  if (event.kind === 'manual') return EVENT_KIND_LABEL.manual
+  const best = event.objects.reduce<DetectedObject | null>((b, o) => (b && b.score >= o.score ? b : o), null)
+  return best ? objectLabel(best.label) : EVENT_KIND_LABEL[event.kind]
+}
+
 /** French names of common labels (COCO classes used by DeepStack / CodeProject.AI). */
 /** Distinct recognized labels, most confident first (e.g. « Personne 87 % »). */
 /** A plate as written on it: `AB123CD` → `AB-123-CD` (French plates since
@@ -92,7 +102,7 @@ export const EventRow = memo(function EventRow({ event, cameraName, onClick }: {
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className="size-2 shrink-0 rounded-full bg-motion" aria-hidden />
-            <span className="truncate text-sm font-medium">{EVENT_KIND_LABEL[event.kind]}</span>
+            <span className="truncate text-sm font-medium">{eventHeading(event)}</span>
           </div>
           <p className="truncate text-xs text-muted">
             {cameraName}
@@ -120,7 +130,7 @@ export const EventCard = memo(function EventCard({ event, cameraName, onClick }:
         <div className="flex items-center justify-between gap-2">
           <span className="flex items-center gap-1.5 text-sm font-medium">
             <span className="size-2 rounded-full bg-motion" aria-hidden />
-            {EVENT_KIND_LABEL[event.kind]}
+            {eventHeading(event)}
           </span>
           {demo ? <Badge tone="demo">{t('common.demo')}</Badge> : event.end_ms === null && <Badge tone="warn">{t('eventCard.ongoing2')}</Badge>}
         </div>

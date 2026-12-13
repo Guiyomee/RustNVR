@@ -12,6 +12,13 @@ OR Apache-2.0), from crates.io, used by the root `Cargo.toml` through
   patch the session ended every few seconds.
 - `src/codec/h264.rs`: the test `parse_unescaped_zeros` and the doc comment
   of `Depacketizer`.
+- `src/codec/h265.rs`: a packet whose NAL header is invalid (zero
+  `nuh_temporal_id_plus1`, forbidden bit set), alone or inside an
+  aggregation packet, is dropped as if it had been lost (`drop_invalid_nal`,
+  logged once per stream) instead of ending the session; the next access
+  unit reports the loss. A source behind a bridge on port 8554 sent header
+  `0x0600` every few seconds and the camera stayed offline (issue #39, 13/12);
+  FFmpeg skips such a NAL too. Test `invalid_nal_header_dropped_as_loss`.
 - `src/testutil.rs`: `init_logging` does nothing (the `mylog` git
   dev-dependency is not in the crates.io package, so the tests did not
   build).

@@ -107,12 +107,14 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   indisponibles sur le serveur sont affichées comme « non disponibles ». Une
   [démo en ligne](https://guiyomee.github.io/RustNVR/) montre l'interface avec
   des données fictives.
-- Interface en français et en anglais ; autres langues par fichiers de
+- Interface en français, en anglais et en danois (`da.json`, Bent /
+  SirBlondieDK, issue #38) ; autres langues par fichiers de
   traduction par clés, livrés (`web/src/locales/`) ou posés à côté de la
   configuration (`lang/<code>.json`, qui peut aussi changer des mots du
   français ou de l'anglais), un texte non traduit restant en anglais
   (non publié, issue #38) — testé : compilation avec un fichier d'essai,
-  routes `GET /languages` ; ⚠ pas encore vu dans un navigateur.
+  routes `GET /languages`, danois vu dans un navigateur sur le LXC 211
+  (13/12).
 - Faux mouvements de nuit (depuis la 2026.12.01) : « Ignorer les petites
   taches » (pluie, neige, insectes, feuilles ; mesuré sur de vrais
   enregistrements) et « Seulement si l'IA reconnaît un objet » (⚠ pas encore
@@ -154,6 +156,13 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   ([AI.md](AI.md#google-coral-edgetpu--lia-sur-edge-tpu-sans-autre-programme)).
   Vérifié sur un Coral USB dans un LXC Proxmox : 11 ms par image ; ⚠ Coral
   PCIe et Docker pas encore essayés.
+- *(Après la 2026.12.02-rc.2)* L'IA regarde de plus près ce qui bouge peu
+  (activé par défaut) : quand le mouvement est petit (un chat au fond du
+  jardin) et qu'aucun objet reconnu sur l'image entière ne le recouvre, un
+  carré du flux principal autour de lui est analysé à son tour
+  ([AI.md](AI.md#fonctionnement)). Essayé sur une vidéo rejouée comme une
+  caméra : le zoom se lance et suit le mouvement ; ⚠ pas encore vu
+  reconnaître un vrai animal.
 - Lecture des plaques d'immatriculation (facultative, deux petits modèles
   MIT à télécharger) : sur une image du flux principal, la plaque de chaque
   véhicule reconnu va dans l'événement, l'API, MQTT et les webhooks

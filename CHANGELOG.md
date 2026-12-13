@@ -8,6 +8,8 @@ précautions) sont sur la page de chaque
 ## Non publiée
 
 ### Nouveautés
+- **Interface en danois**, traduite par Bent (SirBlondieDK, issue #38) :
+  Paramètres → Général → Langue → « Dansk ».
 - **Capteurs « Véhicule » et « Animal » dans Home Assistant** (avec l'IA),
   comme le capteur « Personne » : `ON` quand une voiture, un camion, un bus,
   une moto, un vélo… (ou un chien, un chat, un oiseau…) est reconnu pendant
@@ -97,6 +99,34 @@ précautions) sont sur la page de chaque
   de SirBlondieDK, qui offre une traduction en danois (issue #38).
 
 ### Améliorations
+- **Page Caméras : le nom de chaque caméra se voit comme un lien** (en
+  couleur, avec « › ») vers sa page (réglages, détection, time-lapses,
+  enregistrements) ; sur téléphone, toute la carte de la caméra l'ouvre
+  (gogui63 sur Discord). Le mot « aucun » (pas de sous-flux) y est aussi
+  traduit maintenant.
+- **Cocher des événements pour les supprimer ensemble** : page Événements,
+  « Sélectionner » (administrateur) met une case sur chaque événement ; un
+  clic coche au lieu d'ouvrir, un trajet se coche en entier, « Tout
+  sélectionner » prend ceux affichés. « Supprimer la sélection » les
+  supprime en une fois après confirmation (1000 au plus) ; ceux en cours ne
+  se cochent pas, les vidéos restent. Demandé par le mainteneur.
+- **L'IA voit les petits animaux de loin** : quand ce qui bouge est petit
+  (un chat au fond du jardin, une dizaine de pixels une fois l'image
+  réduite pour le modèle) et qu'aucun objet reconnu sur l'image entière ne
+  le recouvre, elle regarde à nouveau un carré autour de ce mouvement, pris
+  dans le flux principal en pleine définition. Les cadres trouvés sont
+  replacés sur l'image entière ; une voiture garée ailleurs dans l'image
+  n'empêche plus ce second regard. La zone du mouvement ne tient compte que
+  des groupes de pixels changés : les points isolés (bruit de l'image,
+  feuilles) et l'horloge de la caméra sont laissés de côté. Activé par défaut (Paramètres → Intelligence
+  artificielle, « Regarder de plus près ce qui bouge peu », `ai.zoom`) ;
+  une analyse de plus seulement dans ce cas. Signalé par gogui63 pendant la
+  bêta.
+- **Page Événements : le nom de l'objet reconnu en titre** : un événement
+  où l'IA a reconnu quelque chose s'appelle « Voiture », « Personne »…
+  au lieu de « Mouvement » (le score reste dessous). Et la page garde la
+  caméra, la période et les types cochés d'une visite à l'autre, dans ce
+  navigateur. Suggéré par gogui63 pendant la bêta.
 - **Direct sur iPhone** (iOS 17.1 et plus) : le direct utilise « Managed
   Media Source », la variante d'Apple de Media Source Extensions, quand le
   navigateur n'a pas la version classique, au lieu d'afficher « Direct
@@ -131,6 +161,17 @@ précautions) sont sur la page de chaque
   (périphérique absent, format refusé) quand celui-ci s'arrêtait aussitôt.
 
 ### Corrections
+- **Caméra H.265 coupée par un paquet mal formé** : une source qui envoyait
+  de temps en temps un paquet à l'en-tête invalide (erreur
+  `zero temporal_id_plus1 in NAL header`) voyait sa connexion fermée, puis
+  attendait de plus en plus longtemps avant de revenir. Ce paquet est
+  maintenant ignoré comme un paquet perdu : l'image en cours est écartée,
+  l'enregistrement reprend à l'image clé suivante, la connexion reste
+  ouverte. Signalé par Zeroth25 (issue #39).
+- **Cases « Personne », « Véhicule », « Animal » grisées après avoir activé
+  l'IA** : la page Événements ne les rendait cochables qu'après un
+  rafraîchissement ; elles le deviennent dès l'enregistrement des réglages
+  de l'IA. Signalé par gogui63 pendant la bêta.
 - **Faux mouvements toutes les heures, au démarrage et à l'arrêt** (depuis
   la 2026.12.01, caméras H.265) : chaque fois que RustNVR lançait le
   programme de détection d'une caméra (toutes les heures, au démarrage, à
@@ -173,6 +214,26 @@ précautions) sont sur la page de chaque
   qui enregistrent dessus bloquent toujours la suppression.
 
 ### Sécurité et maintenance
+- **Installation Debian / Proxmox : plus de passage vers root depuis le
+  compte `rustnvr`** (trouvé et corrigé par cddu33, PR GitHub #40).
+  `install.sh`, lancé en root aussi pour les mises à jour demandées depuis
+  l'interface, faisait confiance à des fichiers de `/etc/rustnvr`, un dossier
+  que le compte `rustnvr` peut modifier. Quelqu'un capable d'exécuter du code
+  sous ce compte (une faille de RustNVR ou de FFmpeg) pouvait devenir root.
+  Maintenant :
+  - `rustnvr.env` est lu comme systemd le lit (`NOM=valeur`), sans rien
+    exécuter ;
+  - le serveur des mises à jour est gardé dans
+    `/var/lib/rustnvr-update/update.conf`, un dossier de root (l'ancien
+    `/etc/rustnvr/update.conf` n'est repris que s'il appartient encore à
+    root) ;
+  - aucune opération de root ne suit plus un lien symbolique posé à la place
+    de `config.toml` ou d'un dossier, et la configuration est vérifiée sous
+    le compte `rustnvr`. Un dossier d'enregistrements qui est un lien (vers
+    un autre disque) reste accepté.
+
+  La mise à jour qui apporte cette correction passe encore une dernière fois
+  par l'ancien `rustnvr-update`.
 - Bibliothèques mises à jour (Rust et interface).
 - **Conteneur Docker durci** : `compose.yaml` retire au conteneur tous les
   droits spéciaux de Linux (`cap_drop: ALL`) et lui interdit d'en gagner

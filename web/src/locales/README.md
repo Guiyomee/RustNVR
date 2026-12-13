@@ -15,7 +15,7 @@ folder giving the text of each key:
 - `en.json` is the reference and the only language built into the code: it
   has every key, and its English text shows whenever a language has no text
   for a key. A translation can therefore be partial and grow over time.
-- `fr.json` is complete.
+- `fr.json` is complete; `da.json` (Danish, by SirBlondieDK) too.
 - Other languages: `da.json`, `de.json`, `sv.json`, `nb.json`, `pt-br.json`…
   (the code of the language, in lowercase).
 - `language.name` is the name of the language written in itself (`Dansk`,

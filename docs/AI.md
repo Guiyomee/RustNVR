@@ -357,6 +357,32 @@ mot de passe est refusée.
   Avec YOLOX-m sur processeur (≈ 1,3 s par image), c'est ≈ 4 % d'un cœur par
   caméra concernée, seulement pendant ces mouvements. L'image où l'objet est
   reconnu devient la vignette de l'événement. Pas d'analyse en continu du flux.
+- **Regarder de plus près** (`zoom`, activé par défaut, *après la
+  2026.12.02-rc.2*) : le modèle réduit l'image à sa taille d'entrée (416 ou
+  640 px selon le modèle) ; un chat de 70 px sur une image de 2304 px n'y
+  fait plus qu'une douzaine de pixels et n'est souvent pas vu. La détection
+  de mouvement donne la zone qui bouge : sur l'image analysée (320×180),
+  les cellules de 8×8 px qui ont au moins 3 pixels changés, regroupées
+  entre voisines, le plus gros groupe étant gardé ; les pixels isolés
+  (bruit, compression, feuilles) et les groupes tenus dans les 8 % du haut
+  ou du bas (l'horloge de la caméra) sont laissés de côté. Quand aucun
+  objet reconnu sur l'image entière ne recouvre cette zone et qu'elle est
+  petite, un carré de 416 px au moins, deux fois plus grand que
+  cette zone, est découpé dans le flux principal (masques de
+  confidentialité appliqués avant) et analysé à son tour (640 px au plus).
+  Rien de plus quand le mouvement est grand (le carré dépasserait l'image)
+  ou quand le gain serait inférieur à 1,5. Les cadres trouvés sont
+  replacés en fractions de l'image entière, puis filtrés par zones et
+  objets comme les autres, et ajoutés à ceux de l'image entière. Coût : une
+  analyse de plus par image où ce qui bouge est petit et n'est pas
+  expliqué. Image gardée avec
+  `keep_pictures` : le carré lui-même.
+  Limites, vues sur la vidéo de gogui63 (13/12) : le zoom ne regarde que
+  là où la détection voit du mouvement. Un chat assis qui tourne la tête
+  ne déclenche pas la détection (quelques pixels sur 320×180, même à la
+  sensibilité 95) ; une caméra qui tourne fait bouger toute l'image (pas de
+  zoom) ; et dès qu'un objet est reconnu (une voiture garée), l'IA cesse
+  d'analyser les images suivantes de l'événement.
 - Les objets retenus (confiance ≥ `min_score`, étiquette dans `labels`)
   sont enregistrés avec l'événement : API (`objects`), WebSocket, message
   MQTT `event`, capteur Home Assistant « Personne » (`binary_sensor`, allumé

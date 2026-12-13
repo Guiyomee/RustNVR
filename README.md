@@ -103,7 +103,7 @@ curl -fsSLO https://raw.githubusercontent.com/Guiyomee/RustNVR/main/packaging/in
 sudo bash install.sh
 ```
 
-Then open `https://<server>:8080/`, account `admin`. The interface is in English and French; other languages can be added with a translation file ([how to translate](web/src/locales/README.md)).
+Then open `https://<server>:8080/`, account `admin`. The interface is in English, French and Danish; other languages can be added with a translation file ([how to translate](web/src/locales/README.md)).
 
 > **Full guide** in the **[wiki](https://github.com/Guiyomee/RustNVR/wiki)**, in English and French:
 > [Docker](https://github.com/Guiyomee/RustNVR/wiki/EN-Docker) ·

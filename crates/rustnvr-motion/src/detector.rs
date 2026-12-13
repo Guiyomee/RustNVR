@@ -61,6 +61,78 @@ pub struct Analysis {
     pub zones: Vec<usize>,
     /// Centre of the changed pixels (picture fractions), with motion.
     pub centre: Option<[f32; 2]>,
+    /// Box around the largest patch of changed pixels, `[x1, y1, x2, y2]`
+    /// in picture fractions, with motion: scattered single pixels and the
+    /// camera's clock are left out ([`motion_area`]). The AI looks there
+    /// more closely when nothing it recognized covers it.
+    pub area: Option<[f32; 4]>,
+}
+
+/// Side, in pixels of the analysed picture, of the square cells in which
+/// [`Analysis::area`] counts the changed pixels.
+const AREA_CELL: usize = 8;
+
+/// Changed pixels for a cell to count in [`Analysis::area`]: single pixels
+/// of image noise, compression or leaves, scattered all over the picture,
+/// do not (gogui63's terrace, 13/12: a few dozen of them around a cat of
+/// about fifty).
+const AREA_CELL_MIN: u32 = 3;
+
+/// Share of the picture height, at the top and at the bottom, where cameras
+/// print their clock: a group of cells held in it is left out of
+/// [`Analysis::area`] (its digits change every second).
+const CLOCK_BAND: f32 = 0.08;
+
+/// Box (`[x1, y1, x2, y2]`, picture fractions) around the largest group of
+/// neighbouring cells holding at least [`AREA_CELL_MIN`] changed pixels
+/// each, `cells` being the changed pixels per [`AREA_CELL`] cell, row by
+/// row, `columns` cells wide, of a `width`×`height` picture. Groups held in
+/// the clock bands are left out. `None` without any group.
+fn motion_area(cells: &[u32], columns: usize, width: usize, height: usize) -> Option<[f32; 4]> {
+    if columns == 0 {
+        return None;
+    }
+    let rows = cells.len() / columns;
+    let band = (height as f32 * CLOCK_BAND) as usize;
+    let mut seen = vec![false; cells.len()];
+    let mut best: Option<(u32, [usize; 4])> = None;
+    let mut stack = Vec::new();
+    for start in 0..cells.len() {
+        if seen[start] || cells[start] < AREA_CELL_MIN {
+            continue;
+        }
+        seen[start] = true;
+        stack.push(start);
+        let (mut total, mut b) = (0u32, [columns, rows, 0, 0]);
+        while let Some(i) = stack.pop() {
+            let (cx, cy) = (i % columns, i / columns);
+            total += cells[i];
+            b = [b[0].min(cx), b[1].min(cy), b[2].max(cx), b[3].max(cy)];
+            for ny in cy.saturating_sub(1)..=(cy + 1).min(rows - 1) {
+                for nx in cx.saturating_sub(1)..=(cx + 1).min(columns - 1) {
+                    let n = ny * columns + nx;
+                    if !seen[n] && cells[n] >= AREA_CELL_MIN {
+                        seen[n] = true;
+                        stack.push(n);
+                    }
+                }
+            }
+        }
+        let (top, bottom) = (b[1] * AREA_CELL, ((b[3] + 1) * AREA_CELL).min(height));
+        if bottom <= band || top >= height.saturating_sub(band) {
+            continue;
+        }
+        if best.is_none_or(|(t, _)| total > t) {
+            best = Some((total, b));
+        }
+    }
+    let (_, [x1, y1, x2, y2]) = best?;
+    Some([
+        (x1 * AREA_CELL) as f32 / width as f32,
+        (y1 * AREA_CELL) as f32 / height as f32,
+        ((x2 + 1) * AREA_CELL).min(width) as f32 / width as f32,
+        ((y2 + 1) * AREA_CELL).min(height) as f32 / height as f32,
+    ])
 }
 
 /// Motion detector for one camera and one picture size.
@@ -316,11 +388,16 @@ impl Detector {
             // Centre of what changed, for the crossing lines.
             let t = f32::from(self.centre_threshold);
             let (mut sx, mut sy, mut n) = (0.0f64, 0.0f64, 0u32);
+            // Changed pixels per cell, for the area.
+            let columns = self.width.div_ceil(AREA_CELL);
+            let mut cells = vec![0u32; columns * self.height.div_ceil(AREA_CELL)];
             for &p in &self.visible {
                 if diff(p as usize, &self.background, &self.blurred) > t {
                     let p = p as usize;
-                    sx += (p % self.width) as f64 + 0.5;
-                    sy += (p / self.width) as f64 + 0.5;
+                    let (x, y) = (p % self.width, p / self.width);
+                    sx += x as f64 + 0.5;
+                    sy += y as f64 + 0.5;
+                    cells[(y / AREA_CELL) * columns + x / AREA_CELL] += 1;
                     n += 1;
                 }
             }
@@ -329,6 +406,7 @@ impl Detector {
                     (sx / f64::from(n) / self.width as f64) as f32,
                     (sy / f64::from(n) / self.height as f64) as f32,
                 ]);
+                out.area = motion_area(&cells, columns, self.width, self.height);
             }
         }
         let (a, still) = (self.alpha, self.alpha_still);
@@ -405,6 +483,62 @@ mod tests {
         assert!(a.zones.is_empty());
         // Noise-level changes are not motion.
         assert!(!d.process(&picture(None, 2)).motion);
+    }
+
+    #[test]
+    fn area_surrounds_what_moves() {
+        let mut d = Detector::new(W, H, 5, &settings(Vec::new()));
+        for _ in 0..5 {
+            assert!(d.process(&picture(None, 0)).area.is_none());
+        }
+        // A 20×20 square at (100, 40): the area holds it, one cell of blur
+        // around at most.
+        let a = d.process(&picture(Some((100, 40)), 0));
+        let [x1, y1, x2, y2] = a.area.expect("area with motion");
+        let px = |v: f32, n: usize| v * n as f32;
+        let cell = AREA_CELL as f32;
+        assert!(
+            px(x1, W) <= 100.0 && px(x1, W) >= 100.0 - 2.0 * cell,
+            "{a:?}"
+        );
+        assert!(
+            px(x2, W) >= 120.0 && px(x2, W) <= 120.0 + 2.0 * cell,
+            "{a:?}"
+        );
+        assert!(px(y1, H) <= 40.0 && px(y1, H) >= 40.0 - 2.0 * cell, "{a:?}");
+        assert!(px(y2, H) >= 60.0 && px(y2, H) <= 60.0 + 2.0 * cell, "{a:?}");
+    }
+
+    #[test]
+    fn area_leaves_out_scattered_pixels_and_the_clock() {
+        // 320×180 in 8-pixel cells: 40 columns, 23 rows.
+        let (cols, rows) = (40, 23);
+        let mut cells = vec![0u32; cols * rows];
+        // Single changed pixels all over the picture.
+        for i in (0..cells.len()).step_by(7) {
+            cells[i] = 1;
+        }
+        // The clock, top left, and a cat across two cells in the middle.
+        cells[2] = 12;
+        cells[3] = 12;
+        cells[10 * cols + 20] = 6;
+        cells[10 * cols + 21] = 5;
+        let a = motion_area(&cells, cols, 320, 180).expect("area");
+        assert_eq!(
+            a,
+            [160.0 / 320.0, 80.0 / 180.0, 176.0 / 320.0, 88.0 / 180.0]
+        );
+        // Nothing but noise and the clock: no area.
+        cells[10 * cols + 20] = 0;
+        cells[10 * cols + 21] = 0;
+        assert_eq!(motion_area(&cells, cols, 320, 180), None);
+        // Something larger reaching into the top band (a person's head)
+        // counts.
+        for r in 0..6 {
+            cells[r * cols + 30] = 20;
+        }
+        let a = motion_area(&cells, cols, 320, 180).expect("person");
+        assert_eq!(a, [240.0 / 320.0, 0.0, 248.0 / 320.0, 48.0 / 180.0]);
     }
 
     #[test]

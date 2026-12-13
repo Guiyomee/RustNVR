@@ -31,7 +31,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-pub use ffmpeg::{boxed_jpeg, mask_filters, photo_jpeg, snapshot_jpeg};
+pub use ffmpeg::{boxed_jpeg, mask_filters, photo_jpeg, snapshot_jpeg, zoom_region, zoomed_jpeg};
 
 /// Delay before restarting a failed decoder, doubled up to [`MAX_RETRY`].
 const FIRST_RETRY: Duration = Duration::from_secs(2);
@@ -145,6 +145,9 @@ pub struct MotionHandle {
     cancel: CancellationToken,
     /// Current state.
     pub status: watch::Receiver<MotionStatus>,
+    /// Box around the latest motion of the ongoing event (`[x1, y1, x2,
+    /// y2]`, picture fractions); `None` between events.
+    pub area: watch::Receiver<Option<[f32; 4]>>,
 }
 
 impl MotionHandle {
@@ -176,6 +179,7 @@ pub fn spawn_motion(
     cancel: CancellationToken,
 ) -> MotionHandle {
     let (status_tx, status) = watch::channel(MotionStatus::default());
+    let (area_tx, area) = watch::channel(None);
     let runner = Runner {
         names: settings
             .zones
@@ -194,6 +198,7 @@ pub fn spawn_motion(
         options,
         sink,
         status: status_tx,
+        area: area_tx,
         cancel: cancel.clone(),
         picture: None,
         detector: None,
@@ -202,6 +207,7 @@ pub fn spawn_motion(
         task: tokio::spawn(runner.run()),
         cancel,
         status,
+        area,
     }
 }
 
@@ -212,6 +218,8 @@ struct Runner {
     options: MotionOptions,
     sink: mpsc::Sender<MotionUpdate>,
     status: watch::Sender<MotionStatus>,
+    /// See [`MotionHandle::area`].
+    area: watch::Sender<Option<[f32; 4]>>,
     cancel: CancellationToken,
     names: Vec<String>,
     tracker: Tracker,
@@ -268,6 +276,9 @@ impl Runner {
         };
         let active = self.tracker.is_active();
         self.status.send_modify(|s| s.active = active);
+        if !active {
+            self.area.send_replace(None);
+        }
         let _ = self.sink.send(update).await;
     }
 
@@ -422,6 +433,9 @@ impl Runner {
                         }
                         self.status.send_modify(|s| s.picture = problem);
                         let _ = self.sink.send(MotionUpdate::Picture { camera: self.camera.clone(), problem }).await;
+                    }
+                    if analysis.area.is_some() {
+                        self.area.send_replace(analysis.area);
                     }
                     for change in self.tracker.update(now, &analysis) {
                         self.emit(Some(change)).await;

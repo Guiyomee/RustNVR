@@ -1,7 +1,7 @@
 {
   "name": "rustnvr-web",
   "private": true,
-  "version": "2026.12.2-rc.2",
+  "version": "2026.12.2-rc.3",
   "type": "module",
   "description": "RustNVR web interface (static files served by the Rust/Axum server)",
   "scripts": {

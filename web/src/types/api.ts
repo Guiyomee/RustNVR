@@ -373,6 +373,8 @@ export interface AiSettings {
   keep_pictures?: boolean
   /** Read the plate of the vehicles recognized (built-in plate models, on a picture of the main stream). Absent (older server): off. */
   plates?: boolean
+  /** When what moves is small and nothing recognized on the whole picture covers it, analyse a square of the main stream around it too. Absent (older server): off. */
+  zoom?: boolean
   /**
    * A higher confidence at night: from `from` to `to` (local time of the
    * server, `HH:MM`, across midnight when `from` is later), or with
@@ -827,6 +829,8 @@ export interface EventSelection {
   zones: string[] | null
   /** Leave the events where something was recognized. */
   keep_recognized: boolean
+  /** Only these events (their `id`), ticked one by one (1000 at most); absent or null: no such filter. */
+  ids?: string[] | null
 }
 
 /** What `POST /api/v1/events/delete` (or its preview) found and did. */

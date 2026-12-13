@@ -1,4 +1,4 @@
-import { CircleStop, Mic, MicOff, Pencil, PlugZap, Plus, Radar, Radio, Trash, Video } from 'lucide-react'
+import { ChevronRight, CircleStop, Mic, MicOff, Pencil, PlugZap, Plus, Radar, Radio, Trash, Video } from 'lucide-react'
 import { useState } from 'react'
 import { CameraForm, type CameraPreset } from '../components/cameras/CameraForm'
 import { DiscoveryDialog } from '../components/cameras/DiscoveryDialog'
@@ -15,11 +15,24 @@ import { deleteCamera, probeCamera, setAudio } from '../api/endpoints'
 import { PauseButton } from '../components/cameras/PauseButton'
 import { useCapability, useData, useIsDemo, useLive } from '../data/DataContext'
 import { destinationsLabel, formatBitrate, formatDuration, formatNumber, formatResolution } from '../lib/format'
-import { Link } from '../lib/router'
+import { Link, navigate } from '../lib/router'
 import { recordingToggleBlocker, setRecording } from '../lib/recording'
 import type { Camera, ProbeResult } from '../types/api'
 import { t } from '../lib/i18n'
 
+
+/** Page of a camera (its settings, detection, time-lapses, recordings). */
+const cameraHref = (c: Camera) => `/cameras/${encodeURIComponent(c.id)}`
+
+/** Name of a camera, shown as a link to its page. */
+function CameraLink({ camera }: { camera: Camera }) {
+  return (
+    <Link to={cameraHref(camera)} className="inline-flex items-center gap-0.5 font-medium text-accent hover:underline">
+      {camera.name}
+      <ChevronRight className="size-3.5 shrink-0" aria-hidden />
+    </Link>
+  )
+}
 function rtspState(c: Camera): string {
   switch (c.status) {
     case 'online':
@@ -280,9 +293,7 @@ export function CamerasPage() {
                 {cameras.map((c) => (
                   <tr key={c.id} className="align-top hover:bg-line/20">
                     <td className="px-4 py-3">
-                      <Link to={`/cameras/${encodeURIComponent(c.id)}`} className="font-medium hover:text-accent">
-                        {c.name}
-                      </Link>
+                      <CameraLink camera={c} />
                       <div className="mt-0.5 flex items-center gap-2 text-xs text-muted">
                         {c.id} <Origin camera={c} />
                       </div>
@@ -299,7 +310,7 @@ export function CamerasPage() {
                       <div className="text-muted">
                         {c.fps === null ? '—' : t('cameras.fpsFps', { fps: formatNumber(c.fps, 1) })} · {formatBitrate(c.bitrate_kbps)}
                       </div>
-                      <div className="text-muted">{t('cameras.subStream')}{c.has_sub_stream ? (c.sub_status === 'online' ? t('cameras.onlineLiveView') : t('cameras.liveViewSubStatus', { sub_status: c.sub_status ?? '—' })) : 'aucun'}</div>
+                      <div className="text-muted">{t('cameras.subStream')}{c.has_sub_stream ? (c.sub_status === 'online' ? t('cameras.onlineLiveView') : t('cameras.liveViewSubStatus', { sub_status: c.sub_status ?? '—' })) : t('cameras.none')}</div>
                     </td>
                     <td className="px-4 py-3 text-xs">
                       <div className="mb-1 flex items-center gap-2">
@@ -328,27 +339,34 @@ export function CamerasPage() {
           {/* Cards on small screens */}
           <div className="grid gap-3 lg:hidden">
             {cameras.map((c) => (
-              <Card key={c.id} className="space-y-2 p-4">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <Link to={`/cameras/${encodeURIComponent(c.id)}`} className="font-medium hover:text-accent">
-                      {c.name}
-                    </Link>
-                    <div className="text-xs text-muted">{c.endpoint}</div>
+              // The whole card opens the camera, except its links, switches and buttons.
+              <div
+                key={c.id}
+                className="cursor-pointer"
+                onClick={(e) => {
+                  if (!(e.target as HTMLElement).closest('a, button, input, label, select, [role="switch"], [role="button"], [role="dialog"]')) navigate(cameraHref(c))
+                }}
+              >
+                <Card className="space-y-2 p-4 hover:bg-line/20">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <CameraLink camera={c} />
+                      <div className="text-xs text-muted">{c.endpoint}</div>
+                    </div>
+                    <CameraStatusBadge status={c.status} demo={demo} />
                   </div>
-                  <CameraStatusBadge status={c.status} demo={demo} />
-                </div>
-                <p className="text-xs text-muted">{rtspState(c)}</p>
-                <div className="flex items-center gap-2 text-xs">
-                  <RecordingToggle camera={c} />
-                  <RecordingBadge camera={c} />
-                  <AudioToggle camera={c} />
-                </div>
-                <p className="tabular text-xs">
-                  {c.codec?.toUpperCase() ?? '—'} · {formatResolution(c.width, c.height)} · {c.fps === null ? '—' : t('cameras.fpsFps', { fps: formatNumber(c.fps, 1) })}
-                </p>
-                <Actions camera={c} onDialog={setDialog} />
-              </Card>
+                  <p className="text-xs text-muted">{rtspState(c)}</p>
+                  <div className="flex items-center gap-2 text-xs">
+                    <RecordingToggle camera={c} />
+                    <RecordingBadge camera={c} />
+                    <AudioToggle camera={c} />
+                  </div>
+                  <p className="tabular text-xs">
+                    {c.codec?.toUpperCase() ?? '—'} · {formatResolution(c.width, c.height)} · {c.fps === null ? '—' : t('cameras.fpsFps', { fps: formatNumber(c.fps, 1) })}
+                  </p>
+                  <Actions camera={c} onDialog={setDialog} />
+                </Card>
+              </div>
             ))}
           </div>
         </>

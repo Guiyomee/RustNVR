@@ -1766,6 +1766,12 @@ pub struct AiConfig {
     /// plate models (downloaded in Paramètres → Intelligence artificielle,
     /// run in process whatever the recognition service).
     pub plates: bool,
+    /// When what moves is small and none of the objects recognized on the
+    /// whole picture covers it, look again at a square around it taken from
+    /// the main stream (a cat across a garden is a dozen pixels once the
+    /// whole picture is shrunk for the model). One more analysis per
+    /// picture in that case.
+    pub zoom: bool,
     /// A higher confidence at night (insects, headlights, rain in the
     /// infrared light fool the models more often).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1877,6 +1883,7 @@ impl Default for AiConfig {
             watch_seconds: 30,
             keep_pictures: false,
             plates: false,
+            zoom: true,
             night: None,
             known_plates: Vec::new(),
         }

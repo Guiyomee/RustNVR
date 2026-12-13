@@ -1419,7 +1419,8 @@ autre (`[updates] repository`, Gitea, Forgejo ou GitHub) ; `repository` vaut
   qui tourne sans droits root, écrit seulement cette version dans
   `/var/lib/rustnvr/update-request` ; l'unité root `rustnvr-update.path` lance
   alors `rustnvr-update --from-request`, qui ne lit que l'étiquette, télécharge
-  sur le serveur de `/etc/rustnvr/update.conf`, vérifie le SHA-256, installe et
+  sur le serveur de `/var/lib/rustnvr-update/update.conf` (dossier de root ;
+  `/etc/rustnvr/update.conf` avant la 2026.12.02-rc.3), vérifie le SHA-256, installe et
   redémarre RustNVR. 400 si `can_install` est faux, 409 si une mise à jour est
   déjà demandée ou en cours (depuis moins de 15 min).
 - `install_state` : la dernière mise à jour demandée d'ici, lue dans
@@ -1578,6 +1579,11 @@ l'interface et appliqués sans redémarrage :
   deux modèles de `plate_models` (détecteur puis lecteur, à télécharger tous
   les deux par `POST /ai/models/{id}` : `plate_detector`, `plate_reader`) ;
   la plaque va dans `objects[].plate` de l'événement.
+- `zoom` (défaut `true`) : quand ce qui bouge est petit et qu'aucun objet
+  reconnu sur l'image entière ne le recouvre, un carré du flux principal autour du
+  mouvement est analysé à son tour ; les cadres trouvés sont rendus en
+  fractions de l'image entière et ajoutés aux autres. Une analyse de plus dans ce cas. Absent
+  dans un `PUT` : `true`. Voir docs/AI.md.
 - `known_plates` (facultatif, 500 au plus) : `[{ "plate": "AB-123-CD",
   "name": "Voiture de Paul" }]` ; une plaque lue égale (lettres et chiffres
   seulement, en majuscules) porte `objects[].plate_owner` = ce nom. 400 si
@@ -1897,7 +1903,7 @@ Corps (champs facultatifs, inconnus refusés) :
 ```json
 { "camera": "garage", "from_ms": null, "to_ms": 1796900000000,
   "kind": "motion", "objects": ["person"], "zones": ["Allée"],
-  "keep_recognized": false }
+  "keep_recognized": false, "ids": null }
 ```
 
 - `camera` : `null` pour toutes ; `from_ms` : `null` depuis le plus ancien ;
@@ -1906,6 +1912,12 @@ Corps (champs facultatifs, inconnus refusés) :
   de ces objets reconnus ; `zones` : au moins une de ces zones (zone du
   mouvement ou d'un objet), comme `GET /events`. Une liste vide ne prend rien.
 - `keep_recognized` : laisse les événements où un objet a été reconnu.
+- `ids` *(après la 2026.12.02-rc.2)* : seulement ces événements (cochés un
+  par un dans la page Événements), leurs `id` tels que `GET /events` les
+  donne (des chaînes), 1000 au plus (400 au-delà, ou pour un id qui n'est
+  pas un id d'événement) ; un id inconnu ou d'un événement en cours ne prend
+  rien, une liste vide rien du tout. Se combine avec les autres filtres
+  (`{ "ids": ["12", "15"] }` seul suffit).
 
 Réponse : `{ "matched": 312, "ongoing": 1, "deleted": 312 }` (`matched` :
 événements terminés pris par les filtres ; `ongoing` : en cours, jamais

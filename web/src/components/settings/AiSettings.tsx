@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { describeError } from '../../api/client'
 import { downloadAiModel, getAi, probeAi, setAi, testAi } from '../../api/endpoints'
 import { useReadOnly } from '../../auth/AuthGate'
-import { useCapability, useIsDemo, useLive } from '../../data/DataContext'
+import { useCapability, useData, useIsDemo, useLive } from '../../data/DataContext'
 import { useAsync } from '../../hooks/useAsync'
 import { formatBytes, formatPercent } from '../../lib/format'
 import { gpuStatusHelp, gpuStatusLabel } from '../../lib/gpu'
@@ -39,6 +39,8 @@ interface Form {
   keepPictures: boolean
   /** Read the plates of the vehicles recognized. */
   plates: boolean
+  /** A closer look at small motion when the whole picture shows nothing. */
+  zoom: boolean
   /** Plates known by their owner. */
   knownPlates: KnownPlate[]
   /** A higher confidence at night. */
@@ -68,6 +70,7 @@ function toForm(s: Settings): Form {
     timeout: String(s.timeout_seconds),
     keepPictures: s.keep_pictures ?? false,
     plates: s.plates ?? false,
+    zoom: s.zoom ?? false,
     knownPlates: s.known_plates ?? [],
     night: Boolean(s.night),
     nightScore: s.night?.min_score ?? Math.min(0.95, s.min_score + 0.2),
@@ -87,6 +90,7 @@ function toSettings(f: Form): Settings {
     timeout_seconds: Number(f.timeout),
     keep_pictures: f.keepPictures,
     plates: f.plates,
+    zoom: f.zoom,
     known_plates: f.knownPlates.map((k) => ({ plate: k.plate.trim(), name: k.name.trim() })),
     night: f.night ? { min_score: f.nightScore, when: f.nightVision ? ('night_vision' as const) : ('hours' as const), from: f.nightFrom, to: f.nightTo } : null,
   }
@@ -681,6 +685,7 @@ export function AiSettings() {
   const demo = useIsDemo()
   const writable = useCapability('settings_write') === true
   const viewerReason = useReadOnly()
+  const { reloadCapabilities } = useData()
   const view = useAsync(() => (demo || !writable ? Promise.resolve(null) : getAi()), [demo, writable])
   const [saved, setSaved] = useState<AiView | null>(null)
   const [form, setForm] = useState<Form | null>(null)
@@ -707,6 +712,9 @@ export function AiSettings() {
       const next = await setAi(toSettings(form))
       setSaved(next)
       setForm(toForm(next.settings))
+      // AI turned on or off: the Events page's « Personne », « Véhicule »
+      // and « Animal » filters follow without reloading the page.
+      reloadCapabilities()
     } catch (e) {
       setError(describeError(e))
     } finally {
@@ -885,6 +893,14 @@ export function AiSettings() {
             <span>
               {t('aiSettings.keepTheAnalysedPictures')}
               <span className="block text-xs text-muted">{t('aiSettings.everyPictureSentToThe')}</span>
+            </span>
+          </label>
+
+          <label className="flex max-w-xl items-start gap-2 text-sm">
+            <input type="checkbox" className="mt-0.5 size-4 accent-accent" checked={form.zoom} disabled={disabled} onChange={(e) => set('zoom', e.target.checked)} />
+            <span>
+              {t('aiSettings.lookCloserAtSmallMotion')}
+              <span className="block text-xs text-muted">{t('aiSettings.lookCloserAtSmallMotionHelp')}</span>
             </span>
           </label>
 
