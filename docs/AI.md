@@ -632,6 +632,62 @@ Vérifié : détection et mesures contre une arborescence `/sys` simulée (Intel
 i915, AMD, NVIDIA, carte virtuelle QEMU), affichage dans Edge. ⚠ Pas encore
 vérifié sur une vraie carte graphique.
 
+## Serveur MCP : RustNVR dans un assistant IA
+
+Rien à voir avec la reconnaissance d'objets : le **serveur MCP** (Model
+Context Protocol) permet à un assistant IA — Claude Desktop, Claude Code,
+Home Assistant, n8n, l'inspecteur MCP — de consulter et piloter RustNVR.
+Désactivé par défaut ; il faut des comptes (donc la base de données).
+
+**Activer** : Paramètres → Intelligence artificielle → onglet **MCP**,
+interrupteur, puis le **niveau maximal** :
+
+| Niveau | L'assistant peut |
+|---|---|
+| Lecture | lister les caméras, événements, enregistrements, signets, protections, time-lapses ; voir une capture ou la vignette d'un événement ; l'état du système et du stockage |
+| Action | en plus : mettre en pause la détection ou une caméra, aller à une position PTZ, ajouter un signet, protéger une période, exporter un extrait (lien de téléchargement), lancer un time-lapse, créer un événement manuel |
+| Administration | en plus : lire les journaux, régler la détection d'une caméra et l'IA, redémarrer une caméra, supprimer des événements (aperçu d'abord, puis confirmation) |
+
+Un assistant n'a jamais plus que le compte de son jeton : un lecteur ou un
+jeton en lecture seule reste en lecture, et ne voit que ses caméras. Chaque
+outil peut aussi être désactivé un par un. Comptes, mots de passe, jetons,
+sauvegardes, mises à jour, arrêt, ajout ou suppression de caméras et de
+stockages, et secrets ne sont **jamais** proposés. Les plaques
+d'immatriculation ne sont données qu'au niveau Administration. Les actions
+sont notées au journal d'activité (`mcp:<outil>`) et listées dans l'onglet.
+
+**Se connecter** : créez un jeton d'API (Paramètres → Utilisateurs → Jetons ;
+lecture seule conseillée), puis :
+
+```sh
+# Claude Code
+claude mcp add --transport http rustnvr https://nvr.local:8080/api/v1/mcp \
+  --header "Authorization: Bearer rnvr_…"
+```
+
+Claude Desktop (et tout client qui ne parle que stdio) passe par la commande
+`rustnvr mcp`, qui relaie vers le serveur ; le jeton est lu dans une variable
+d'environnement, jamais en argument :
+
+```json
+{ "mcpServers": { "rustnvr": {
+    "command": "rustnvr",
+    "args": ["mcp", "--url", "https://nvr.local:8080"],
+    "env": { "RUSTNVR_TOKEN": "rnvr_…" } } } }
+```
+
+Certificat auto-signé : `--ca-file <certificat.pem>` (ou `--insecure`, en
+dernier recours). Tester avec l'inspecteur : `npx @modelcontextprotocol/inspector`,
+transport « Streamable HTTP », adresse `…/api/v1/mcp`, en-tête
+`Authorization: Bearer rnvr_…`.
+
+**Limites** : pas d'OAuth, donc pas de connecteur distant claude.ai ; prévu
+pour le réseau local ou un VPN, jamais ouvert sur Internet. Les captures sont
+réduites à « Taille des images » (1280 px par défaut), deux à la fois. Les
+vidéos ne passent jamais par MCP : `export_clip` renvoie un lien qui demande
+le jeton. Détails du protocole : API_CONTRACT.md et
+[ADR 0002](adr/0002-mcp.md).
+
 ## Limites
 
 - Les filtres « Personne / Véhicule / Animal » s'appliquent dans le

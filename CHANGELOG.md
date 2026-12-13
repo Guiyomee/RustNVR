@@ -8,6 +8,21 @@ précautions) sont sur la page de chaque
 ## Non publiée
 
 ### Nouveautés
+- **Serveur MCP pour les assistants IA** (Paramètres → Intelligence
+  artificielle → onglet « MCP », désactivé par défaut) : Claude Desktop,
+  Claude Code, Home Assistant, n8n… consultent et pilotent RustNVR avec les
+  droits du jeton d'API utilisé — caméras, événements, captures et vignettes,
+  enregistrements, stockage, signets ; selon le niveau choisi (lecture,
+  action, administration), pause de la détection, positions PTZ, export
+  d'extrait (un lien, jamais la vidéo), événement manuel, suppression
+  d'événements en deux temps. Comptes, jetons, sauvegardes, mises à jour et
+  caméras ne sont jamais accessibles. Les actions sont notées au journal
+  d'activité (`mcp:<outil>`). Adresse `POST /api/v1/mcp` (Streamable HTTP,
+  versions 2026-07-28 et antérieures), et `rustnvr mcp --url …` pour les
+  clients en stdio. Prévu pour le réseau local ou un VPN (pas d'OAuth).
+  Voir docs/AI.md.
+- **Événement manuel par l'API** : `POST /api/v1/cameras/{id}/events`,
+  comme la commande MQTT `event/create`.
 - **Capteurs « Véhicule » et « Animal » dans Home Assistant** (avec l'IA),
   comme le capteur « Personne » : `ON` quand une voiture, un camion, un bus,
   une moto, un vélo… (ou un chien, un chat, un oiseau…) est reconnu pendant

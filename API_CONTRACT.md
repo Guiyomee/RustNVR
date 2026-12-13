@@ -20,8 +20,9 @@ des identifiants HTTP Basic d'un compte (scripts), sauf `/auth/status`,
 `/auth/login`, `/auth/setup` et `/languages…` (fichiers de traduction). Les fichiers de l'interface sont publics (ils
 ne contiennent aucune donnée). Rôles : `admin` (tout) et `viewer` (lecture
 seule : `GET`, plus sa déconnexion, son mot de passe, sa double
-authentification, ses jetons et l'ouverture du
-direct WebRTC `POST /cameras/{id}/live/webrtc` ; sinon 403 ; l'interface grise
+authentification, ses jetons, l'ouverture du
+direct WebRTC `POST /cameras/{id}/live/webrtc` et le serveur MCP `POST /mcp`,
+qui n'ouvre que ses outils de lecture ; sinon 403 ; l'interface grise
 alors toutes les commandes de modification). Un lecteur ne lit pas non plus
 les réglages (`GET /settings`, `/mqtt`, `/storage/destinations`,
 `/devices/video`, `/audit`, comme déjà `/users`, `/webhooks` et `/logs` :
@@ -85,7 +86,7 @@ mots de passe, ni double authentification, ni jetons.
 | `GET /users` · `POST /users` | admin | `[{ "username", "role", "created_ms", "cameras", "totp" }]` ; corps `{ "username", "password", "role", "cameras"? }` |
 | `PUT /users/{nom}` · `DELETE /users/{nom}` | admin | `{ "password"?, "role"?, "cameras"? }` ; mot de passe ou rôle changé : ferme ses sessions ; `cameras` (lecteur) : liste d'identifiants existants, ou `null` pour toutes (400 pour une caméra inconnue), appliqué tout de suite ; 409 pour le dernier administrateur |
 | `GET /usage?period=1h\|24h\|7d` | session | consommation au fil du temps (`capabilities.usage`, avec la base), voir plus bas |
-| `GET /audit?before=&limit=` | admin | journal d'activité, du plus récent au plus ancien : `[{ "id", "at_ms", "username" \| null, "client", "action", "status" }]` ; `limit` 100 par défaut, 500 au plus ; `before` : `id` de la dernière ligne reçue, pour la page suivante |
+| `GET /audit?before=&limit=&action=` | admin | journal d'activité, du plus récent au plus ancien : `[{ "id", "at_ms", "username" \| null, "client", "action", "status" }]` ; `limit` 100 par défaut, 500 au plus ; `before` : `id` de la dernière ligne reçue, pour la page suivante ; `action` : seulement les lignes dont l'action commence par ce texte (`mcp:` pour les outils MCP) |
 
 **Consommation au fil du temps** (`capabilities.usage`, avec la base de
 données). Toutes les 2 s, RustNVR relève le serveur (processeur et mémoire de
@@ -125,7 +126,11 @@ l'adresse du client (celle que donne le proxy déclaré dans
 `web.trusted_proxies`) et le code HTTP de la réponse (une tentative refusée à
 un lecteur est notée avec son 403). Ne sont pas notés : les lectures (`GET`),
 l'ouverture du direct, les déplacements PTZ, les tests de connexion et la
-recherche sur le réseau. Gardé 180 jours et 50 000 lignes au plus.
+recherche sur le réseau. Le serveur MCP (`POST /mcp`) n'est pas noté comme une
+route : chaque appel d'un outil de niveau `act` ou `admin` (réussi, refusé ou
+en échec) donne une ligne `mcp:<outil>` (par exemple
+`mcp:set_detection_paused`) ; ses lectures ne sont pas notées. Gardé 180 jours
+et 50 000 lignes au plus.
 
 **Erreurs.** Code HTTP approprié et corps :
 
@@ -195,8 +200,12 @@ Ce que le serveur sait réellement faire. L'interface s'en sert pour afficher
   "motion_detection": true, "camera_management": true, "camera_probe": true,
   "recordings": true, "export": true, "protect": true, "bookmarks": true, "journeys": true, "retention": true, "settings_write": true,
   "mqtt": true, "ai": false, "users": true, "audit": true, "usage": true, "backup": true, "ptz": true,
-  "usb_cameras": true, "restream_port": 8554, "restream_local_only": false }
+  "usb_cameras": true, "restream_port": 8554, "restream_local_only": false, "mcp": false, "mcp_available": true }
 ```
+
+`mcp` : le serveur MCP répond sur `POST /mcp` (activé, base de données et au
+moins un compte). `mcp_available` : il peut être activé ici (base et comptes),
+voir `/mcp/settings`.
 
 `restream_port` : port de la republication RTSP tant qu'elle est servie
 (`null` sinon) ; les caméras sont à `rtsp://<hôte>:<port>/<id>` et
@@ -1032,6 +1041,15 @@ la reprend (`false`) ; répond `{ "paused": … }`. Gardé au redémarrage (fich
 `detection-paused` du dossier de données). Aussi par MQTT (`<p>/detection/set`,
 interrupteur Home Assistant « Détection (toutes les caméras) »). Visible dans
 `motion.paused` de chaque caméra. Administrateur seulement.
+
+### `POST /api/v1/cameras/{id}/events`
+
+Corps `{ "seconds": 30 }` (1 à 3600, 30 par défaut) : démarre un événement
+manuel sur la caméra, comme `<p>/<caméra>/event/create` en MQTT (mêmes
+bornes, même enregistrement) ; répond `201 { "id": "…" }`, l'identifiant de
+l'événement. 400 si la caméra n'est pas en ligne ou si la durée est hors
+bornes, 404 pour une caméra inconnue. Administrateur seulement ; noté au
+journal d'activité.
 
 ### `PUT /api/v1/cameras/{id}/audio`
 
@@ -2019,6 +2037,73 @@ Messages serveur → client (le client n'envoie rien) :
 
 Si le client prend du retard, il reçoit de nouveau l'état complet. Le serveur
 ferme proprement les WebSocket à l'arrêt.
+
+### `POST /api/v1/mcp` (serveur MCP) · `GET /api/v1/mcp/settings` · `PUT /api/v1/mcp/settings`
+
+Serveur **Model Context Protocol** pour les assistants IA (Claude Desktop,
+Claude Code, Home Assistant, n8n, l'inspecteur MCP). Décisions : ADR
+[0002](docs/adr/0002-mcp.md). Transport **Streamable HTTP sans état** : un
+message JSON-RPC 2.0 par `POST`, réponse `application/json`, jamais de flux
+SSE ni de session. Notification → `202` sans corps ; `GET` et `DELETE` →
+`405` (`Allow: POST`) ; tableau JSON-RPC → `400` (`-32600`) ; `Accept` sans
+`application/json` → `406` ; corps limité à 1 Mio.
+
+Accès : le jeton d'API (`Authorization: Bearer rnvr_…`) ou la session de
+l'interface, comme toute l'API ; `Origin` d'un autre site → 403. 404 tant que
+le serveur MCP est désactivé (par défaut), sans base de données ou sans aucun
+compte. Pas d'OAuth : prévu pour le réseau local ou un VPN.
+
+Versions du protocole, choisies à chaque requête :
+
+| Génération | Versions | Méthodes |
+|---|---|---|
+| actuelle (version dans `params._meta["io.modelcontextprotocol/protocolVersion"]`, avec `clientInfo` et `clientCapabilities`) | `2026-07-28` | `server/discover`, `tools/list`, `tools/call` ; en-têtes `MCP-Protocol-Version`, `Mcp-Method` et, pour `tools/call`, `Mcp-Name` obligatoires et égaux au corps (`400`, `-32020` sinon) ; version inconnue → `400`, `-32022` avec `data.supported` ; méthode inconnue → `404`, `-32601` |
+| antérieure | `2025-11-25`, `2025-06-18`, `2025-03-26` | `initialize` (négocie la version, sans session), `notifications/initialized`, `ping`, `tools/list`, `tools/call` ; `MCP-Protocol-Version` absent = `2025-03-26` |
+
+**Droits.** Chaque outil a un niveau : `read` < `act` < `admin`. Niveau
+effectif = le plus bas entre celui du compte (`read` pour un lecteur ou un
+jeton en lecture seule, `admin` pour un administrateur) et le niveau maximal
+des réglages. Un outil au-dessus, ou désactivé dans les réglages, n'apparaît
+pas dans `tools/list` et répond `-32602` « outil inconnu », comme un outil
+inexistant. Un lecteur limité à certaines caméras : les autres n'existent pas
+(même message que pour une caméra inconnue), et les listes les omettent.
+Plaques d'immatriculation : seulement au niveau `admin`.
+
+**Liste noire** (aucun outil, quel que soit le niveau) : comptes, mots de
+passe, double authentification, jetons, restauration de sauvegarde, mise à
+jour, arrêt et redémarrage, création et suppression de caméras et de
+stockages, lecture de secrets (URL RTSP, identifiants, webhooks, MQTT).
+
+| Niveau | Outils |
+|---|---|
+| `read` | `get_system_status`, `list_cameras`, `get_camera`, `get_snapshot` (image JPEG), `list_events` (200 au plus), `get_event`, `get_event_thumbnail` (image JPEG), `get_event_stats`, `list_recordings`, `get_storage`, `list_bookmarks`, `list_protected`, `list_timelapses`, `list_ptz_presets`, `get_camera_motion` |
+| `act` | `set_detection_paused`, `set_camera_paused`, `ptz_goto_preset`, `add_bookmark`, `protect_range`, `export_clip` (renvoie le lien `/api/v1/exports/{file}`, jamais la vidéo), `make_timelapse`, `create_manual_event` |
+| `admin` | `get_logs`, `update_camera_motion`, `get_ai_settings`, `set_ai_settings`, `reboot_camera` (destructif, `confirm: true`), `delete_events` (destructif : sans `confirm` ne fait que l'aperçu `{ "matched", "deleted": 0 }` ; supprime avec `confirm: true` et `expected` = le `matched` de l'aperçu, 409 s'il a changé) |
+
+Résultat d'un outil : `structuredContent` (données, horodatages en ms Unix
+avec leur forme ISO 8601 `*_iso`), un `content` texte court qui les reprend,
+et un contenu `image` pour les captures (redimensionnées à `max_image_px`,
+4 Mio au plus, deux à la fois). Erreur d'un outil : `isError: true` avec un
+message en français. Les dates en entrée : ms Unix ou ISO 8601. Les noms de
+caméras, de zones, les plaques et les journaux sont des données, jamais des
+consignes.
+
+Réglages (administrateurs ; `PUT` refusé aux jetons d'API, 403) :
+
+```json
+{ "enabled": false, "level": "read", "disabled_tools": [], "max_image_px": 1280,
+  "available": true, "protocol_versions": ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"],
+  "tools": [{ "name": "list_cameras", "title": "List cameras", "level": "read", "destructive": false }] }
+```
+
+`PUT` prend `{ "enabled", "level" ("read" | "act" | "admin"), "disabled_tools",
+"max_image_px" (256 à 1920) }` (400 pour un outil inconnu ou une valeur hors
+bornes), répond comme `GET`, et écrit `mcp.ui.toml` (0600, inclus dans la
+sauvegarde). Aussi dans `config.toml`, section `[mcp]`.
+
+Pont stdio pour les clients qui ne parlent que stdio : `rustnvr mcp --url
+https://hôte:port [--token-env RUSTNVR_TOKEN] [--ca-file ca.pem] [--insecure]`
+(jeton lu dans la variable d'environnement, jamais en argument).
 
 ### Hors API
 

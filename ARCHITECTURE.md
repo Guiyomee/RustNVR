@@ -29,7 +29,7 @@ justifiés dans [docs/adr/0001-choix-techniques-fondamentaux.md](docs/adr/0001-c
 | `rustnvr-core` | Configuration (TOML, validation), identifiants, secrets, types média partagés, événements, bus d'événements | **Implémenté** |
 | `rustnvr-stream` | Client RTSP (Retina), supervision par caméra, reconnexion avec backoff, chien de garde, diffusion bornée des images, sonde de connexion, métriques de flux | **Implémenté** |
 | `rustnvr-recorder` | Écrivain fMP4, segmentation, récupération après crash, thread d'enregistrement par caméra | **Implémenté** |
-| `rustnvr-app` | Binaire `rustnvr` : CLI, assemblage, signaux, arrêt propre, métriques processus | **Implémenté** |
+| `rustnvr-app` | Binaire `rustnvr` : CLI, assemblage, signaux, arrêt propre, métriques processus, pont stdio MCP (`rustnvr mcp`) | **Implémenté** |
 | `rustnvr-testkit` | Serveur RTSP factice H.264/H.265 pour les tests (déconnexion, blocage, auth) | **Implémenté** (dev uniquement) |
 | `rustnvr-storage` | SQLite (SQLx 0.9, WAL, migrations) : événements de détection, vignettes, réglages de détection par caméra. Index des segments : prévu | **Implémenté en partie** |
 | `rustnvr-mqtt` | Client MQTT (rumqttc), Home Assistant Discovery, commande de la détection (voir docs/MQTT.md) | **Implémenté** (sans TLS) |
@@ -40,7 +40,7 @@ justifiés dans [docs/adr/0001-choix-techniques-fondamentaux.md](docs/adr/0001-c
 | `rustnvr-restream` | Republication RTSP : serveur RTSP/1.0 (RTP entrelacé en TCP ; identifiant et mot de passe facultatifs, Digest ou Basic, généraux ou par caméra) qui renvoie les images d'un `LiveTap` en paquets RTP (H.264, H.265, AAC, Opus), sans réencodage ; une tâche par client, rien sans client | **Implémenté** (vérifié avec Retina et FFmpeg) |
 | `rustnvr-discovery` | Recherche des caméras du réseau : WS-Discovery ONVIF, balayage des ports RTSP, client ONVIF (modèle, profils, `GetStreamUri`, authentification WS-Security), adresses RTSP habituelles des marques ; rien n'est enregistré | **Implémenté** (ONVIF avec identifiants : vérifié contre une caméra simulée seulement) |
 | `rustnvr-motion` | Détection de mouvement sans IA : décodage du sous-flux par FFmpeg, fond adaptatif, zones polygonales, événements, captures JPEG | **Implémenté** |
-| `rustnvr-api` | Axum : REST `/api/v1` en lecture seule, WebSocket, service des segments MP4 (Range), interface statique, auth Basic, CPU/RAM hôte | **Implémenté en partie** (voir API_CONTRACT.md) |
+| `rustnvr-api` | Axum : REST `/api/v1` en lecture seule, WebSocket, service des segments MP4 (Range), interface statique, auth Basic, CPU/RAM hôte ; serveur MCP (`mcp/` : JSON-RPC sans état, droits par outil, registre des outils, voir ADR 0002) | **Implémenté en partie** (voir API_CONTRACT.md) |
 | `web/` | Interface React/TypeScript compilée en fichiers statiques servis par `rustnvr-api` | **Premier test** (voir FRONTEND.md) |
 
 Les crates « prévues » **n'existent pas encore** dans le dépôt : elles ne sont
@@ -164,6 +164,14 @@ Les mots de passe peuvent être fournis par variable d'environnement
   chemins RTSP ni identifiants.
 - Prévu : TLS intégré, sessions et comptes, limitation des tentatives,
   contrôle d'accès par rôle.
+- Serveur MCP (ADR 0002) : derrière le même middleware que toute l'API
+  (jeton ou session, contrôle d'`Origin`), désactivé par défaut et absent
+  sans comptes ; droits décidés outil par outil à partir du compte
+  (lecture / action / administration, plafonnés par les réglages), portée par
+  caméra identique au REST, liste noire sans outil (comptes, jetons,
+  restauration, mises à jour, arrêt, caméras et stockages, secrets) ; les
+  outils réutilisent les fonctions des routes REST ou `NvrControl`, jamais le
+  routeur sans authentification ; actions notées `mcp:<outil>` au journal.
 
 ## Observabilité
 

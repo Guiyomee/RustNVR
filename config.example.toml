@@ -225,6 +225,15 @@ watch_seconds = 30
 # events = ["motion", "objects"]     # and "end"
 # image = true
 
+# MCP server for AI assistants (POST /api/v1/mcp, with an API token). Off by
+# default; needs accounts. Also editable in the interface (Settings > AI > MCP,
+# saved in mcp.ui.toml, which then wins). See docs/AI.md.
+# [mcp]
+# enabled = true
+# level = "read"                     # "read", "act" or "admin"
+# disabled_tools = ["get_snapshot"]
+# max_image_px = 1280                # 256 to 1920
+
 [web]
 # Web interface and API (http://<listen>/). Loopback by default.
 enabled = true
