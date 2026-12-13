@@ -102,6 +102,24 @@ enum Command {
         #[arg(long)]
         password_env: Option<String>,
     },
+    /// Stdio bridge to the MCP server of a running RustNVR, for AI
+    /// assistants that start local MCP servers (Claude Desktop): one
+    /// JSON-RPC message per line on stdin, answers on stdout, logs on stderr.
+    Mcp {
+        /// Address of RustNVR, e.g. `https://192.168.1.10:8443`.
+        #[arg(long)]
+        url: String,
+        /// Environment variable holding the API token (`rnvr_…`), kept out
+        /// of the command line.
+        #[arg(long, default_value = "RUSTNVR_TOKEN")]
+        token_env: String,
+        /// Certificate (PEM) to trust, e.g. RustNVR's self-signed one.
+        #[arg(long)]
+        ca_file: Option<PathBuf>,
+        /// Accept any certificate (self-signed, other name): local network only.
+        #[arg(long)]
+        insecure: bool,
+    },
 }
 
 #[tokio::main]
@@ -121,6 +139,27 @@ async fn run(command: Command) -> anyhow::Result<ExitCode> {
     // The key of the encrypted passwords, before any configuration is read.
     rustnvr_core::sealed::init_from_env().map_err(anyhow::Error::msg)?;
     match command {
+        Command::Mcp {
+            url,
+            token_env,
+            ca_file,
+            insecure,
+        } => {
+            let token = std::env::var(&token_env)
+                .ok()
+                .map(|t| t.trim().to_owned())
+                .filter(|t| !t.is_empty())
+                .with_context(|| format!("set the API token in ${token_env}"))?;
+            let mut bridge =
+                rustnvr_app::mcp_bridge::Bridge::new(&url, token, ca_file.as_deref(), insecure)?;
+            bridge
+                .relay(
+                    tokio::io::BufReader::new(tokio::io::stdin()),
+                    tokio::io::stdout(),
+                )
+                .await?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Run { config } => {
             let config = Config::load(&config)?;
             if let Some(file) = &config.config_file {
