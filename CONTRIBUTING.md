@@ -65,10 +65,21 @@ cd web && npm ci && npm run build
   no `unwrap()` outside tests; no `unsafe`.
 - Code, comments and log messages in English; the project documents
   (ARCHITECTURE, API_CONTRACT, `docs/`) in French.
-- Every text of the interface in both languages:
-  `t('Texte français', 'English text')`.
+- Every text of the interface is a key, `t('area.name')`, with its text in
+  both `web/src/locales/en.json` and `fr.json`; `npm run i18n` sorts them
+  (see [web/src/locales/README.md](web/src/locales/README.md)).
 - `web/src/types/api.ts` mirrors `crates/rustnvr-api/src/dto.rs`: change both
   together, and API_CONTRACT.md.
+- **The MCP server follows the API.** A route added or changed in
+  `crates/rustnvr-api` needs a look at `crates/rustnvr-api/src/mcp/tools.rs`:
+  the tool to add or adapt, with its level (`read`, `act` or `admin`) and
+  the same camera checks as the route. What must never reach an assistant
+  (accounts, tokens, restore, updates, shutdown, cameras and storage,
+  secrets) gets no tool, and its name goes to the blacklist in
+  `mcp/authz.rs`. Tools call the shared `pub(crate)` functions or
+  `NvrControl`, never the router. Update the tool table of API_CONTRACT.md
+  and `crates/rustnvr-app/tests/mcp.rs` with it (see
+  [ADR 0002](docs/adr/0002-mcp.md)).
 - Never a password, a camera address or a token in a log line, a test or a
   commit.
 - A change users will notice gets a line in [CHANGELOG.md](CHANGELOG.md).
