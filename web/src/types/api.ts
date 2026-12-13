@@ -41,7 +41,40 @@ export interface Capabilities {
   restream_port?: number | null
   /** The republication only listens on the server itself (127.0.0.1). */
   restream_local_only?: boolean
+  /** The MCP server for AI assistants answers on `POST /mcp`. */
+  mcp?: boolean
+  /** The MCP server can be turned on here (accounts, hence a database): `/mcp/settings`. */
+  mcp_available?: boolean
 }
+
+/** Highest level of the MCP tools: read, act, administer. */
+export type McpLevel = 'read' | 'act' | 'admin'
+
+/** An MCP tool, as `GET /mcp/settings` lists it. */
+export interface McpTool {
+  name: string
+  title: string
+  level: McpLevel
+  /** Removes or restarts something. */
+  destructive: boolean
+}
+
+/** Settings of the MCP server (`GET` / `PUT /mcp/settings`, administrators). */
+export interface McpSettings {
+  enabled: boolean
+  level: McpLevel
+  disabled_tools: string[]
+  /** Largest side of the pictures returned, 256 to 1920 pixels. */
+  max_image_px: number
+  /** The server can run here (database and accounts). */
+  available: boolean
+  /** Protocol versions served, newest first. */
+  protocol_versions: string[]
+  tools: McpTool[]
+}
+
+/** Body of `PUT /mcp/settings`. */
+export type McpSettingsInput = Pick<McpSettings, 'enabled' | 'level' | 'disabled_tools' | 'max_image_px'>
 
 export type CapabilityKey = Exclude<keyof Capabilities, 'api_version' | 'restream_port' | 'restream_local_only'>
 

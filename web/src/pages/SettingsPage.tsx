@@ -8,6 +8,7 @@ import { GeneralSettingsForm } from '../components/settings/GeneralSettingsForm'
 import { JourneySettingsForm } from '../components/settings/JourneySettings'
 import { RestreamSettings } from '../components/settings/RestreamSettings'
 import { LogsViewer } from '../components/settings/LogsViewer'
+import { McpSettings } from '../components/settings/McpSettings'
 import { MqttSettings } from '../components/settings/MqttSettings'
 import { PowerControls } from '../components/settings/PowerControls'
 import { StorageSettings } from '../components/settings/StorageSettings'
@@ -17,19 +18,18 @@ import { WebhooksSettings } from '../components/settings/WebhooksSettings'
 import { PageHeader } from '../components/ui/Card'
 import { useData, useLive } from '../data/DataContext'
 import { formatBytes, formatDuration, formatNumber, formatPercent } from '../lib/format'
-import type { SystemInfo } from '../types/api'
-import { useLocation } from '../lib/router'
+import type { Capabilities, SystemInfo } from '../types/api'
+import { navigate, useLocation } from '../lib/router'
 import { useTheme } from '../lib/theme'
 import { ACCENT_PRESETS, accentColors, useAccent } from '../lib/accent'
 import { HOME_PAGES, useHomePage } from '../lib/home'
-import { Segmented } from '../components/ui/Tabs'
+import { Segmented, Tabs } from '../components/ui/Tabs'
 import { lang, languageChoices, setLang, t, type LanguageChoice } from '../lib/i18n'
 
 type Category =
-    | 'backup'
-| 'mqtt'
+  | 'backup'
   | 'webhooks'
-| 'general'
+  | 'general'
   | 'cameras'
   | 'recording'
   | 'motion'
@@ -250,15 +250,7 @@ function Section({ category }: { category: Category }) {
         </SettingsSection>
       )
     case 'ai':
-      return (
-        <SettingsSection
-          title={t('settings.artificialIntelligence')}
-          description={t('settings.optionalRecognizesObjectsPeopleVehicles')}
-          available={cap('settings_write')}
-        >
-          <AiSettings />
-        </SettingsSection>
-      )
+      return <AiSection cap={cap} />
     case 'storage':
       return (
         <SettingsSection
@@ -377,10 +369,55 @@ function scopeHelp(scope: SystemInfo['service_scope']): string {
   }
 }
 
+type AiTab = 'recognition' | 'mcp'
+
+/** Paramètres → Intelligence artificielle: object recognition, and the MCP server (`?tab=mcp`). */
+function AiSection({ cap }: { cap: (key: keyof Capabilities) => boolean | null }) {
+  const query = useLocation().query
+  const tab: AiTab = query.get('tab') === 'mcp' ? 'mcp' : 'recognition'
+  const choose = (next: AiTab) => {
+    const q = new URLSearchParams(query)
+    q.set('section', 'ai')
+    if (next === 'mcp') q.set('tab', 'mcp')
+    else q.delete('tab')
+    navigate(`/settings?${q.toString()}`, { replace: true })
+  }
+  return (
+    <div className="space-y-3">
+      <Tabs
+        tabs={[
+          { key: 'recognition' as const, label: t('settings.aiTabRecognition') },
+          { key: 'mcp' as const, label: t('settings.aiTabMcp') },
+        ]}
+        active={tab}
+        onChange={choose}
+      />
+      {tab === 'recognition' ? (
+        <SettingsSection
+          title={t('settings.artificialIntelligence')}
+          description={t('settings.optionalRecognizesObjectsPeopleVehicles')}
+          available={cap('settings_write')}
+        >
+          <AiSettings />
+        </SettingsSection>
+      ) : (
+        <SettingsSection title={t('settings.mcpServer')} description={t('settings.mcpServerDescription')} available={cap('mcp_available') === false ? false : cap('mcp')}>
+          <McpSettings />
+        </SettingsSection>
+      )}
+    </div>
+  )
+}
+
 export function SettingsPage() {
   const requested = useLocation().query.get('section')
   const categories = useIsViewer() ? VIEWER_CATEGORIES : CATEGORIES
   const [chosen, setCategory] = useState<Category>(categories.find((c) => c.key === requested)?.key ?? 'general')
+  // A link to another category while this page is open (`?section=`).
+  useEffect(() => {
+    const asked = categories.find((c) => c.key === requested)?.key
+    if (asked) setCategory(asked)
+  }, [requested, categories])
   // A category of the administrators (a link, or the role changed since): the first one.
   const category = categories.some((c) => c.key === chosen) ? chosen : 'general'
   return (

@@ -23,6 +23,7 @@ const FILE_LABELS: Record<string, string> = {
   'ai.ui.toml': t('backupSettings.artificialIntelligence'),
   'webhooks.ui.toml': t('backupSettings.webhooks'),
   'updates.ui.toml': t('backupSettings.updates'),
+  'mcp.ui.toml': t('backupSettings.mcp'),
   'backup.ui.toml': t('backupSettings.automaticBackupWithItsPassphrase'),
 }
 

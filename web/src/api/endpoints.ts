@@ -27,6 +27,8 @@ import type {
   Camera,
   LogEntry,
   LogLevel,
+  McpSettings,
+  McpSettingsInput,
   CameraInput,
   PtzMove,
   PtzPreset,
@@ -240,7 +242,7 @@ export interface AuditEntry {
   username: string | null
   /** Address of the client. */
   client: string
-  /** `login`, `login_failed`, or `METHOD /path` of a request. */
+  /** `login`, `login_failed`, `METHOD /path` of a request, or `mcp:<tool>` for an MCP tool that acted. */
   action: string
   /** HTTP status of the answer. */
   status: number
@@ -257,10 +259,11 @@ export const createUser = (username: string, password: string, role: 'admin' | '
 export const updateUser = (name: string, change: { password?: string; role?: 'admin' | 'viewer'; cameras?: string[] | null }) =>
   apiSend<null>('PUT', `/users/${encodeURIComponent(name)}`, change, 30_000)
 /** Activity log, newest first; `before`: the id of the last line received, for the next page. */
-export const getAudit = (q: { before?: number; limit?: number } = {}) => {
+export const getAudit = (q: { before?: number; limit?: number; action?: string } = {}) => {
   const p = new URLSearchParams()
   if (q.before != null) p.set('before', String(q.before))
   if (q.limit != null) p.set('limit', String(q.limit))
+  if (q.action) p.set('action', q.action)
   const query = p.toString()
   return apiGet<AuditEntry[]>(`/audit${query ? `?${query}` : ''}`)
 }
@@ -347,6 +350,8 @@ export const protectRange = (q: { camera: string; startMs: number; endMs: number
 export const unprotectRange = (id: number) => apiSend<null>('DELETE', `/protected/${id}`)
 
 // Webhooks (administrators only: addresses may carry tokens).
+export const getMcpSettings = () => apiGet<McpSettings>('/mcp/settings')
+export const setMcpSettings = (settings: McpSettingsInput) => apiSend<McpSettings>('PUT', '/mcp/settings', settings)
 export const getWebhooks = () => apiGet<Webhook[]>('/webhooks')
 export const setWebhooks = (hooks: Webhook[]) => apiSend<Webhook[]>('PUT', '/webhooks', hooks)
 export const testWebhook = (hook: Webhook) => apiSend<WebhookTestResult>('POST', '/webhooks/test', hook, 30_000)
