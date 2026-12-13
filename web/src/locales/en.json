@@ -1077,7 +1077,7 @@
   "livePlayer.theServerRefusesTheLive": "The server refuses the live connection (WebSocket). Behind a reverse proxy, turn WebSockets on: « Websockets Support » in Nginx Proxy Manager.",
   "livePlayer.thisBrowserCannotDecodeCodec": "This browser cannot decode {codec}",
   "livePlayer.thisBrowserCannotDecodeThe": "This browser cannot decode the camera codec: the server converts the live view to H.264 (the recording stays original).",
-  "livePlayer.thisBrowserDoesNotSupport": "This browser does not support Media Source Extensions (iPhone in particular).",
+  "livePlayer.thisBrowserDoesNotSupport": "This browser supports neither Media Source Extensions nor Managed Media Source (iPhone before iOS 17.1, among others).",
   "livePlayer.turnLiveSoundOn": "Turn live sound on",
   "livePlayer.turnSoundOn": "Turn sound on",
   "liveSource.journeyLabelPath": "Journey: {label} — {path}",

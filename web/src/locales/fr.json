@@ -1077,7 +1077,7 @@
   "livePlayer.theServerRefusesTheLive": "Le serveur refuse la connexion du direct (WebSocket). Derrière un mandataire inverse, activez les WebSockets : case « Websockets Support » dans Nginx Proxy Manager.",
   "livePlayer.thisBrowserCannotDecodeCodec": "Ce navigateur ne décode pas le {codec}",
   "livePlayer.thisBrowserCannotDecodeThe": "Ce navigateur ne décode pas le codec de la caméra : le serveur convertit le direct en H.264 (l'enregistrement reste d'origine).",
-  "livePlayer.thisBrowserDoesNotSupport": "Ce navigateur ne prend pas en charge Media Source Extensions (iPhone notamment).",
+  "livePlayer.thisBrowserDoesNotSupport": "Ce navigateur ne prend en charge ni Media Source Extensions ni Managed Media Source (iPhone avant iOS 17.1, entre autres).",
   "livePlayer.turnLiveSoundOn": "Activer le son du direct",
   "livePlayer.turnSoundOn": "Activer le son",
   "liveSource.journeyLabelPath": "Trajet : {label} — {path}",

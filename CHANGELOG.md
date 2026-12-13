@@ -97,6 +97,11 @@ précautions) sont sur la page de chaque
   de SirBlondieDK, qui offre une traduction en danois (issue #38).
 
 ### Améliorations
+- **Direct sur iPhone** (iOS 17.1 et plus) : le direct utilise « Managed
+  Media Source », la variante d'Apple de Media Source Extensions, quand le
+  navigateur n'a pas la version classique, au lieu d'afficher « Direct
+  impossible ». Rien ne change côté serveur. Pas encore essayé sur un
+  iPhone, ni dans l'app Home Assistant. Signalé par Zeroth25 (issue #39).
 - **Clips des événements plus vite prêts** : quand la caméra n'enregistre
   plus (caméra « sur mouvement » à la fin de l'événement, caméra en pause),
   le clip est fait aussitôt au lieu d'attendre jusqu'à une minute.

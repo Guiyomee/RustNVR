@@ -149,8 +149,7 @@ choix n'est pas mémorisé : chaque ouverture de la page repart en standard.
 Les vignettes de la vue d'ensemble restent en MSE.
 
 Mesuré dans Edge (Chromium) contre une source H.264 720p 25 i/s : lecture
-continue, environ 0,5 s de vidéo en tampon devant la position de lecture. Non
-disponible sur iPhone (pas de Media Source Extensions classique).
+continue, environ 0,5 s de vidéo en tampon devant la position de lecture.
 
 ## Lecture des enregistrements
 

@@ -100,7 +100,8 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   dans un navigateur.
 - Interface Web (React) servie par RustNVR : vue d'ensemble, caméras et état
   RTSP, lecture des enregistrements avec timeline, stockage, paramètres ;
-  direct vidéo sans réencodage (≈ 0,5 s de latence mesurée en local) ; option
+  direct vidéo sans réencodage (≈ 0,5 s de latence mesurée en local ; sur
+  iPhone, iOS 17.1 et plus, non testé) ; option
   « Faible latence » par WebRTC (prototype, H.264, réseau local uniquement :
   0,3 à 0,7 s d'avance sur le direct standard mesurées). Les fonctions
   indisponibles sur le serveur sont affichées comme « non disponibles ». Une

@@ -22,6 +22,18 @@ const MAX_QUEUE = 300
 /** Streams this browser could not decode, converted to H.264 from then on. */
 const needsConversion = new Set<string>()
 
+/**
+ * The Media Source of this browser: the standard one, else Apple's
+ * `ManagedMediaSource` (iPhone since iOS 17.1, which has no `MediaSource`),
+ * else none. `managed` sources need `disableRemotePlayback` on the video,
+ * or they never open.
+ */
+function mediaSource(): { Source: typeof MediaSource; managed: boolean } | null {
+  if (typeof MediaSource !== 'undefined') return { Source: MediaSource, managed: false }
+  const managed = (window as unknown as { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource
+  return managed ? { Source: managed, managed: true } : null
+}
+
 function codecLabel(codec: string): string {
   if (codec.startsWith('hvc1') || codec.startsWith('hev1')) return 'H.265'
   if (codec.startsWith('avc1')) return 'H.264'
@@ -29,8 +41,9 @@ function codecLabel(codec: string): string {
 }
 
 /**
- * Live view through Media Source Extensions. The server sends an init
- * message, an MP4 initialization segment and one fragment per frame
+ * Live view through Media Source Extensions (Apple's Managed Media Source on
+ * iPhone). The server sends an init message, an MP4 initialization segment
+ * and one fragment per frame
  * (`/api/v1/cameras/{id}/live`). Mount it only while the camera is visible:
  * unmounting closes the connection and frees the decoder.
  *
@@ -65,10 +78,14 @@ export function LivePlayer({
   useEffect(() => {
     const video = videoRef.current
     if (!video) return
-    if (typeof MediaSource === 'undefined') {
+    const media = mediaSource()
+    if (!media) {
       setStatus({ kind: 'error', message: t('livePlayer.thisBrowserDoesNotSupport') })
       return
     }
+    const { Source } = media
+    // A managed source does not open while AirPlay could take the video.
+    if (media.managed) video.disableRemotePlayback = true
     let stopped = false
     const streamKey = `${cameraId}/${stream ?? 'default'}`
     let convert = needsConversion.has(streamKey)
@@ -103,7 +120,7 @@ export function LivePlayer({
     }
 
     function connect() {
-      const ms = new MediaSource()
+      const ms = new Source()
       objectUrl = URL.createObjectURL(ms)
       video!.src = objectUrl
       let sb: SourceBuffer | null = null
@@ -166,7 +183,7 @@ export function LivePlayer({
               if (msg.type === 'init' && msg.codec) {
                 const video = `video/mp4; codecs="${msg.codec}"`
                 const mime = `video/mp4; codecs="${msg.codecs ?? msg.codec}"`
-                if (MediaSource.isTypeSupported(video) && !MediaSource.isTypeSupported(mime)) {
+                if (Source.isTypeSupported(video) && !Source.isTypeSupported(mime)) {
                   // The video plays but not with this sound: go on without it.
                   teardown()
                   withAudio = false
@@ -174,7 +191,7 @@ export function LivePlayer({
                   return
                 }
                 setHasAudio(Boolean(msg.audio))
-                if (!MediaSource.isTypeSupported(mime)) {
+                if (!Source.isTypeSupported(mime)) {
                   teardown()
                   if (canConvert && !convert) {
                     // Ask the server for an H.264 conversion instead.
