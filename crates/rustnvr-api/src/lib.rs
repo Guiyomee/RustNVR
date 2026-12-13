@@ -25,6 +25,7 @@ pub mod journeys;
 mod languages;
 mod live;
 pub mod logs;
+mod mcp;
 mod playback;
 pub mod power;
 mod preview;

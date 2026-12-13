@@ -252,6 +252,10 @@ pub struct ApiState {
     detection_paused: std::sync::atomic::AtomicBool,
     /// A stop or restart asked from the interface (see [`crate::power`]).
     pub(crate) power: tokio::sync::watch::Sender<Option<crate::power::PowerAction>>,
+    /// Settings of the MCP server in effect.
+    mcp: RwLock<rustnvr_core::config::McpConfig>,
+    /// Pictures being made for the MCP server (FFmpeg): a few at a time.
+    pub(crate) mcp_pictures: tokio::sync::Semaphore,
 }
 
 impl ApiState {
@@ -322,6 +326,8 @@ impl ApiState {
             hw_test: tokio::sync::Mutex::new(()),
             previews: crate::preview::Previews::default(),
             detection_paused: std::sync::atomic::AtomicBool::new(false),
+            mcp: RwLock::new(rustnvr_core::config::McpConfig::default()),
+            mcp_pictures: tokio::sync::Semaphore::new(crate::mcp::MAX_PICTURES),
         })
     }
 
@@ -714,6 +720,22 @@ impl ApiState {
 
     pub(crate) fn ffmpeg_ok(&self) -> bool {
         self.ffmpeg_available.get().copied().unwrap_or(false)
+    }
+
+    /// Replaces the settings of the MCP server in effect.
+    pub fn set_mcp(&self, settings: rustnvr_core::config::McpConfig) {
+        *self.mcp.write().unwrap_or_else(|e| e.into_inner()) = settings;
+    }
+
+    /// Settings of the MCP server in effect.
+    pub(crate) fn mcp(&self) -> rustnvr_core::config::McpConfig {
+        self.mcp.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Whether the MCP server may run here: it needs accounts (never on a
+    /// server open to anyone), hence a database.
+    pub(crate) fn mcp_available(&self) -> bool {
+        self.database.get().is_some() && self.has_users.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Enables camera management through the API. Returns false if a

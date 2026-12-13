@@ -507,6 +507,9 @@ fn public(path: &str) -> bool {
 /// and opening a WebRTC live view (a POST, but it changes nothing).
 fn viewer_may(method: &Method, path: &str) -> bool {
     matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
+        // The MCP endpoint: each tool is weighed against the account there
+        // (`mcp::authz`), a viewer or a read-only token only reads.
+        || path == MCP_PATH
         // Their own session, password, second step and tokens.
         || path.starts_with("/api/v1/auth/")
         || (*method == Method::POST
@@ -535,8 +538,12 @@ fn admin_only_read(path: &str) -> bool {
             | "/api/v1/storage/destinations"
             | "/api/v1/devices/video"
             | "/api/v1/audit"
+            | "/api/v1/mcp/settings"
     )
 }
+
+/// Path of the MCP endpoint.
+const MCP_PATH: &str = "/api/v1/mcp";
 
 /// The camera a route is about, from its path: `/cameras/{id}…`,
 /// `/recordings/{destination}/{camera}/…` and `/ai/captures/{camera}/…`.
@@ -565,9 +572,11 @@ fn audited(method: &Method, path: &str) -> bool {
     let Some(route) = path.strip_prefix("/api/v1") else {
         return false;
     };
+    // The MCP server writes `mcp:<tool>` itself, for the tools that act.
     !(matches!(
         route,
-        "/auth/login"
+        "/mcp"
+            | "/auth/login"
             | "/auth/setup"
             | "/cameras/probe"
             | "/cameras/usb/preview"
@@ -1402,6 +1411,8 @@ pub(crate) struct AuditQuery {
     /// Lines older than this one (the `id` of the last line received).
     before: Option<i64>,
     limit: Option<u32>,
+    /// Only the actions starting so (`mcp:`: the MCP tools that acted).
+    action: Option<String>,
 }
 
 /// A line of the activity log.
@@ -1438,7 +1449,11 @@ pub(crate) async fn audit(
         .get()
         .ok_or_else(|| ApiError::unavailable("the activity log needs the database"))?;
     let list = db
-        .audit(q.before, q.limit.unwrap_or(100).clamp(1, 500))
+        .audit(
+            q.before,
+            q.limit.unwrap_or(100).clamp(1, 500),
+            q.action.as_deref().filter(|a| !a.is_empty()),
+        )
         .await
         .map_err(|e| ApiError::unavailable(e.to_string()))?;
     Ok(Json(

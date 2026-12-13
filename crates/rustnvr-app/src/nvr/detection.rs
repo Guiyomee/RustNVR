@@ -1196,6 +1196,42 @@ fn start_mqtt(shared: &Arc<Shared>, config: &MqttConfig) -> Option<MqttHandle> {
 /// NVR alive.
 struct MqttBridge(Weak<Shared>);
 
+/// Longest manual event (seconds), as `ON` on MQTT.
+pub(super) const MAX_MANUAL_EVENT_SECONDS: u32 = 3600;
+
+/// Starts an event of `seconds` on `camera` (MQTT, the API, the MCP
+/// server); its identifier, or why it was not created (French).
+pub(super) async fn manual_event(
+    shared: &Arc<Shared>,
+    camera: CameraId,
+    seconds: u32,
+) -> Result<i64, String> {
+    let manual = shared
+        .manual
+        .clone()
+        .ok_or("base de données indisponible : pas d'événements")?;
+    {
+        let state = shared.state.lock().await;
+        let rt = state
+            .running
+            .get(&camera)
+            .ok_or_else(|| format!("caméra {camera} inconnue ou désactivée"))?;
+        if !rt.stream.state.borrow().is_streaming() {
+            return Err(format!("caméra {camera} hors ligne"));
+        }
+    }
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    manual
+        .send(Manual {
+            camera,
+            seconds,
+            reply,
+        })
+        .await
+        .map_err(|_| "NVR arrêté")?;
+    answer.await.map_err(|_| "NVR arrêté")?
+}
+
 impl NvrView for MqttBridge {
     fn cameras(&self) -> BoxFuture<'_, Vec<CameraView>> {
         Box::pin(async move {
@@ -1424,30 +1460,7 @@ impl NvrView for MqttBridge {
     fn manual_event(&self, camera: CameraId, seconds: u32) -> BoxFuture<'_, Result<i64, String>> {
         Box::pin(async move {
             let shared = self.0.upgrade().ok_or("NVR arrêté")?;
-            let manual = shared
-                .manual
-                .clone()
-                .ok_or("base de données indisponible : pas d'événements")?;
-            {
-                let state = shared.state.lock().await;
-                let rt = state
-                    .running
-                    .get(&camera)
-                    .ok_or_else(|| format!("caméra {camera} inconnue ou désactivée"))?;
-                if !rt.stream.state.borrow().is_streaming() {
-                    return Err(format!("caméra {camera} hors ligne"));
-                }
-            }
-            let (reply, answer) = tokio::sync::oneshot::channel();
-            manual
-                .send(Manual {
-                    camera,
-                    seconds,
-                    reply,
-                })
-                .await
-                .map_err(|_| "NVR arrêté")?;
-            answer.await.map_err(|_| "NVR arrêté")?
+            manual_event(&shared, camera, seconds).await
         })
     }
 

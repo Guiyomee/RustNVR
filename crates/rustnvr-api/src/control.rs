@@ -230,6 +230,20 @@ pub trait NvrControl: Send + Sync {
         &self,
         hook: rustnvr_core::config::WebhookConfig,
     ) -> BoxFuture<'_, WebhookTestResult>;
+    /// Starts an event of `seconds` (1 to 3600) on `camera`, as the MQTT
+    /// command does; its identifier.
+    fn manual_event(
+        &self,
+        camera: String,
+        seconds: u32,
+    ) -> BoxFuture<'_, Result<i64, ControlError>>;
+    /// Settings of the MCP server in effect.
+    fn mcp(&self) -> BoxFuture<'_, rustnvr_core::config::McpConfig>;
+    /// Checks and stores (`mcp.ui.toml`) the settings of the MCP server.
+    fn set_mcp(
+        &self,
+        settings: rustnvr_core::config::McpConfig,
+    ) -> BoxFuture<'_, Result<(), ControlError>>;
     /// Checks the watched repository for a newer version now.
     fn check_updates(&self) -> BoxFuture<'_, crate::dto::UpdateStatus>;
     /// Makes the time-lapse of `camera` for the local `day` (`YYYY-MM-DD`)

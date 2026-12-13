@@ -581,6 +581,9 @@ struct Shared {
     /// Webhooks in effect (`[[webhooks]]` or `webhooks.ui.toml`).
     webhooks: std::sync::RwLock<Vec<rustnvr_core::config::WebhookConfig>>,
     managed_webhooks_file: Option<PathBuf>,
+    /// MCP server settings in effect (`[mcp]` or `mcp.ui.toml`).
+    mcp: std::sync::RwLock<rustnvr_core::config::McpConfig>,
+    managed_mcp_file: Option<PathBuf>,
     /// The configuration file (backups).
     config_file: Option<PathBuf>,
     /// Automatic backups of the configuration.
@@ -894,6 +897,8 @@ impl Nvr {
             update_lock: tokio::sync::Mutex::new(()),
             webhooks: std::sync::RwLock::new(config.webhooks.clone()),
             managed_webhooks_file: config.managed_webhooks_file.clone(),
+            mcp: std::sync::RwLock::new(config.mcp.clone()),
+            managed_mcp_file: config.managed_mcp_file.clone(),
             config_file: config.config_file.clone(),
             auto_backup: autobackup::AutoBackups::load(config.config_file.as_deref()),
             general: std::sync::Mutex::new(detection::GeneralSettings::from_config(config)),
@@ -2341,6 +2346,61 @@ impl NvrControl for Controller {
     ) -> BoxFuture<'_, rustnvr_api::WebhookTestResult> {
         Box::pin(async move { webhooks::test(&hook).await })
     }
+
+    fn manual_event(
+        &self,
+        camera: String,
+        seconds: u32,
+    ) -> BoxFuture<'_, Result<i64, ControlError>> {
+        Box::pin(async move {
+            if !(1..=detection::MAX_MANUAL_EVENT_SECONDS).contains(&seconds) {
+                return Err(ControlError::Invalid(format!(
+                    "durée : de 1 à {} secondes",
+                    detection::MAX_MANUAL_EVENT_SECONDS
+                )));
+            }
+            let id = CameraId::new(camera.clone())
+                .map_err(|_| ControlError::NotFound(format!("aucune caméra {camera:?}")))?;
+            detection::manual_event(&self.0, id, seconds)
+                .await
+                .map_err(ControlError::Invalid)
+        })
+    }
+
+    fn mcp(&self) -> BoxFuture<'_, rustnvr_core::config::McpConfig> {
+        Box::pin(async move { self.0.mcp.read().unwrap_or_else(|e| e.into_inner()).clone() })
+    }
+
+    fn set_mcp(
+        &self,
+        settings: rustnvr_core::config::McpConfig,
+    ) -> BoxFuture<'_, Result<(), ControlError>> {
+        Box::pin(async move {
+            let problems = settings.problems();
+            if !problems.is_empty() {
+                return Err(ControlError::Invalid(problems.join("; ")));
+            }
+            let path = self.0.managed_mcp_file.clone().ok_or_else(|| {
+                ControlError::Internal("no configuration file to store settings next to".into())
+            })?;
+            let stored = settings.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::mcp_store::save(&path, &stored).map_err(|e| (path, e))
+            })
+            .await
+            .map_err(|e| ControlError::Internal(e.to_string()))?
+            .map_err(|(path, e)| {
+                ControlError::Internal(format!("cannot write {}: {e}", path.display()))
+            })?;
+            info!(
+                enabled = settings.enabled,
+                level = ?settings.level,
+                "MCP settings changed"
+            );
+            *self.0.mcp.write().unwrap_or_else(|e| e.into_inner()) = settings;
+            Ok(())
+        })
+    }
 }
 
 async fn start_web(
@@ -2415,6 +2475,7 @@ async fn start_web(
     state.set_playback_cache_dir(shared.data_dir.join("h264-cache"));
     state.set_ai_provider(shared.ai().map(|a| a.provider().to_owned()));
     state.set_low_space_percent(shared.general().low_space_percent);
+    state.set_mcp(shared.mcp.read().unwrap_or_else(|e| e.into_inner()).clone());
     state.set_default_destination(shared.general().default_destination.clone());
     state.set_control(Arc::new(Controller(shared.clone())));
     let _ = shared.api.set(state.clone());

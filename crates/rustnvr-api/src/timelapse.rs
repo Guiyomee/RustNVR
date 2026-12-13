@@ -277,8 +277,17 @@ pub(crate) async fn timelapses(
     State(state): State<Arc<ApiState>>,
     Path(camera): Path<String>,
 ) -> Result<Json<Vec<TimelapseDto>>, ApiError> {
-    known_camera(&state, &camera)?;
-    let roots = roots(&state);
+    Ok(Json(list_for(&state, camera).await?))
+}
+
+/// The time-lapses of `camera`, and those on their way (the caller checks
+/// the account sees the camera).
+pub(crate) async fn list_for(
+    state: &ApiState,
+    camera: String,
+) -> Result<Vec<TimelapseDto>, ApiError> {
+    known_camera(state, &camera)?;
+    let roots = roots(state);
     let jobs: Vec<(String, Job)> = state
         .timelapse_jobs(&camera)
         .into_iter()
@@ -287,7 +296,7 @@ pub(crate) async fn timelapses(
     let found = tokio::task::spawn_blocking(move || list(&roots, &camera))
         .await
         .map_err(|e| ApiError::unavailable(e.to_string()))?;
-    Ok(Json(with_jobs(found, jobs)))
+    Ok(with_jobs(found, jobs))
 }
 
 /// `GET /cameras/{id}/timelapses/{day}`: the video (Range requests served).
@@ -319,14 +328,25 @@ pub(crate) async fn make_timelapse(
     State(state): State<Arc<ApiState>>,
     Path((camera, day)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
-    known_camera(&state, &camera)?;
+    start_timelapse(&state, camera, day).await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Makes the time-lapse of `camera` for `day` now, in the background (the
+/// caller checks the account sees the camera).
+pub(crate) async fn start_timelapse(
+    state: &ApiState,
+    camera: String,
+    day: String,
+) -> Result<(), ApiError> {
+    known_camera(state, &camera)?;
     if !valid_day(&day) {
         return Err(ApiError::bad_request(
             "jour attendu sous la forme AAAA-MM-JJ",
         ));
     }
-    control(&state)?.make_timelapse(camera, day).await?;
-    Ok(StatusCode::ACCEPTED)
+    control(state)?.make_timelapse(camera, day).await?;
+    Ok(())
 }
 
 /// `DELETE /cameras/{id}/timelapses/{day}` (administrators): stops the

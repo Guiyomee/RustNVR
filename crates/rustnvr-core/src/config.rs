@@ -52,6 +52,9 @@ pub struct Config {
     /// Addresses called on detection events (`[[webhooks]]`).
     #[serde(default)]
     pub webhooks: Vec<WebhookConfig>,
+    /// Built-in MCP server for AI assistants (disabled by default).
+    #[serde(default)]
+    pub mcp: McpConfig,
     /// Cameras, declared as `[[cameras]]` tables (plus those added from the
     /// web interface, see [`MANAGED_CAMERAS_FILE`]).
     #[serde(default)]
@@ -75,6 +78,9 @@ pub struct Config {
     /// File holding the webhooks changed from the web interface.
     #[serde(skip)]
     pub managed_webhooks_file: Option<PathBuf>,
+    /// File holding the MCP settings changed from the web interface.
+    #[serde(skip)]
+    pub managed_mcp_file: Option<PathBuf>,
     /// File holding the general settings changed from the web interface.
     #[serde(skip)]
     pub managed_settings_file: Option<PathBuf>,
@@ -996,6 +1002,103 @@ struct ManagedAiFile {
 /// Name of the file, next to the configuration file, holding the update
 /// settings entered in the web interface; it replaces `[updates]`.
 pub const MANAGED_UPDATES_FILE: &str = "updates.ui.toml";
+
+/// Name of the file, next to the configuration file, holding the MCP
+/// settings entered in the web interface; it replaces `[mcp]`.
+pub const MANAGED_MCP_FILE: &str = "mcp.ui.toml";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManagedMcpFile {
+    mcp: McpConfig,
+}
+
+/// Most tools that can be turned off one by one.
+pub const MCP_MAX_DISABLED_TOOLS: usize = 64;
+/// Smallest and largest side of the pictures the MCP server returns.
+pub const MCP_IMAGE_PX: std::ops::RangeInclusive<u32> = 256..=1920;
+
+/// What an MCP client may do at most, whatever its account allows.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, serde::Serialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum McpLevel {
+    /// Look only: cameras, events, pictures, recordings.
+    #[default]
+    Read,
+    /// Also act: pause, move a camera, bookmark, protect, export.
+    Act,
+    /// Also administer: logs, detection and recognition settings, deletions.
+    Admin,
+}
+
+/// The built-in MCP server (Model Context Protocol) for AI assistants
+/// (`[mcp]`, or `mcp.ui.toml`). Off by default.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpConfig {
+    /// Answer on `/api/v1/mcp`.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Highest level of the tools offered.
+    #[serde(default)]
+    pub level: McpLevel,
+    /// Tools turned off by name.
+    #[serde(default)]
+    pub disabled_tools: Vec<String>,
+    /// Largest side of the pictures returned, in pixels.
+    #[serde(default = "default_mcp_image_px")]
+    pub max_image_px: u32,
+}
+
+fn default_mcp_image_px() -> u32 {
+    1280
+}
+
+impl Default for McpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            level: McpLevel::Read,
+            disabled_tools: Vec::new(),
+            max_image_px: default_mcp_image_px(),
+        }
+    }
+}
+
+impl McpConfig {
+    /// What is wrong with these settings (French, for the interface).
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if !MCP_IMAGE_PX.contains(&self.max_image_px) {
+            out.push(format!(
+                "mcp.max_image_px : de {} à {} pixels",
+                MCP_IMAGE_PX.start(),
+                MCP_IMAGE_PX.end()
+            ));
+        }
+        if self.disabled_tools.len() > MCP_MAX_DISABLED_TOOLS {
+            out.push(format!(
+                "mcp.disabled_tools : {MCP_MAX_DISABLED_TOOLS} outils au plus"
+            ));
+        }
+        let mut seen = HashSet::new();
+        for name in &self.disabled_tools {
+            let valid = !name.is_empty()
+                && name.len() <= 64
+                && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+            if !valid {
+                out.push(format!(
+                    "mcp.disabled_tools : nom d'outil invalide {name:?}"
+                ));
+            } else if !seen.insert(name.as_str()) {
+                out.push(format!("mcp.disabled_tools : {name:?} figure deux fois"));
+            }
+        }
+        out
+    }
+}
 
 /// Name of the file, next to the configuration file, holding the automatic
 /// backups chosen in the web interface ([`AutoBackupConfig`]). Read by the
@@ -2873,6 +2976,15 @@ impl Config {
             config.webhooks = managed.webhooks;
         }
         config.managed_webhooks_file = Some(webhooks_path);
+        let mcp_path = path.with_file_name(MANAGED_MCP_FILE);
+        if mcp_path.is_file() {
+            let managed: ManagedMcpFile = parse_toml(
+                &read_managed(&mcp_path, MANAGED_MCP_FILE)?,
+                Some(MANAGED_MCP_FILE),
+            )?;
+            config.mcp = managed.mcp;
+        }
+        config.managed_mcp_file = Some(mcp_path);
         let settings_path = path.with_file_name(MANAGED_SETTINGS_FILE);
         if settings_path.is_file() {
             let managed: ManagedSettings = parse_toml(
@@ -2984,6 +3096,7 @@ impl Config {
         problems.extend(self.mqtt.problems(&env));
         problems.extend(self.ai.problems(&env));
         problems.extend(self.updates.problems());
+        problems.extend(self.mcp.problems());
         for w in &self.webhooks {
             problems.extend(w.problems());
         }
@@ -3067,6 +3180,30 @@ mod tests {
             panic!("expected Invalid, got {err:?}");
         };
         assert!(problems.len() >= 5, "{problems:#?}");
+    }
+
+    #[test]
+    fn mcp_is_off_by_default_and_checked() {
+        let c = Config::from_toml_with_env("", no_env).expect("empty");
+        assert_eq!(c.mcp, McpConfig::default());
+        assert!(!c.mcp.enabled);
+        assert_eq!(c.mcp.level, McpLevel::Read);
+        let c = Config::from_toml_with_env(
+            "[mcp]\nenabled = true\nlevel = \"act\"\ndisabled_tools = [\"get_logs\"]\n",
+            no_env,
+        )
+        .expect("valid");
+        assert_eq!(c.mcp.level, McpLevel::Act);
+        assert!(McpLevel::Read < McpLevel::Act && McpLevel::Act < McpLevel::Admin);
+        let err = Config::from_toml_with_env(
+            "[mcp]\nmax_image_px = 10\ndisabled_tools = [\"Bad-Name\", \"a\", \"a\"]\n",
+            no_env,
+        )
+        .expect_err("invalid");
+        let ConfigError::Invalid(problems) = err else {
+            panic!("expected Invalid, got {err:?}");
+        };
+        assert_eq!(problems.len(), 3, "{problems:#?}");
     }
 
     #[test]

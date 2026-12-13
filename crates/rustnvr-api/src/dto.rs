@@ -65,6 +65,11 @@ pub struct CapabilitiesDto {
     /// Stop and restart from the interface (`/system/power`,
     /// `/system/restart`, `/system/stop`).
     pub power: bool,
+    /// The MCP server for AI assistants answers on `POST /mcp`.
+    pub mcp: bool,
+    /// The MCP server can be turned on here (it needs accounts, hence a
+    /// database): `GET`/`PUT /mcp/settings`.
+    pub mcp_available: bool,
     /// The activity log of the accounts (`GET /audit`) is kept.
     pub audit: bool,
     /// Resource use over time is kept (`GET /usage`, 7 days).

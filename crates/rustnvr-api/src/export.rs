@@ -8,10 +8,10 @@
 //! directory next to the H.264 cache and removed after a while.
 
 use crate::dto::RecordingDto;
-use crate::routes::{ApiError, RangeQuery, camera_recordings};
+use crate::routes::{ApiError, RangeQuery, recordings_in};
 use crate::state::ApiState;
 use axum::Json;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{Path, Request, State};
 use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use rustnvr_recorder::scan::scan;
@@ -37,29 +37,29 @@ const NAME_MARK: &str = "--";
 /// Body of `POST /cameras/{id}/export`.
 #[derive(Deserialize)]
 pub(crate) struct ExportInput {
-    from_ms: i64,
-    to_ms: i64,
+    pub(crate) from_ms: i64,
+    pub(crate) to_ms: i64,
     /// Converts the picture to H.264 (for players without H.265).
     #[serde(default)]
-    h264: bool,
+    pub(crate) h264: bool,
 }
 
 /// A prepared extract.
 #[derive(Serialize)]
 pub(crate) struct ExportDto {
     /// Download URL (`GET`, Range requests supported).
-    url: String,
+    pub(crate) url: String,
     /// Suggested file name.
-    name: String,
+    pub(crate) name: String,
     /// File size.
-    bytes: u64,
+    pub(crate) bytes: u64,
     /// Recorded duration in the file (the gaps are not included).
-    duration_ms: i64,
+    pub(crate) duration_ms: i64,
     /// Start of the extract: the requested time, or the key frame before it
     /// when the picture is copied (or the first recording, if later).
-    start_ms: i64,
+    pub(crate) start_ms: i64,
     /// The picture was converted to H.264.
-    h264: bool,
+    pub(crate) h264: bool,
 }
 
 /// One export at a time (a conversion uses every core).
@@ -69,7 +69,7 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 
 /// Segments to join, back-to-back: a segment overlapping the previous one
 /// (the same period on another destination) is skipped.
-fn chain(list: Vec<RecordingDto>) -> Vec<RecordingDto> {
+pub(crate) fn chain(list: Vec<RecordingDto>) -> Vec<RecordingDto> {
     let mut out: Vec<RecordingDto> = Vec::new();
     for r in list {
         if out
@@ -167,6 +167,16 @@ pub(crate) async fn prepare(
     Path(id): Path<String>,
     Json(input): Json<ExportInput>,
 ) -> Result<Json<ExportDto>, ApiError> {
+    Ok(Json(prepare_export(&state, id, input).await?))
+}
+
+/// Prepares the extract of camera `id` (the caller checks the account sees
+/// the camera); answers when the file is ready.
+pub(crate) async fn prepare_export(
+    state: &Arc<ApiState>,
+    id: String,
+    input: ExportInput,
+) -> Result<ExportDto, ApiError> {
     let (from, to) = (input.from_ms, input.to_ms);
     if to <= from {
         return Err(ApiError::bad_request("la fin doit être après le début"));
@@ -179,12 +189,7 @@ pub(crate) async fn prepare(
             "l'export nécessite FFmpeg, qui n'a pas pu être lancé (voir live.ffmpeg)",
         ));
     }
-    let Json(list) = camera_recordings(
-        State(state.clone()),
-        Path(id.clone()),
-        Query(RangeQuery { from, to }),
-    )
-    .await?;
+    let list = recordings_in(state, id.clone(), RangeQuery { from, to }).await?;
     // Privacy masks are burned into the picture: the extract is converted.
     let masks = state
         .camera(&id)
@@ -353,14 +358,14 @@ pub(crate) async fn prepare(
         tokio::time::sleep(KEEP_EXPORT).await;
         let _ = tokio::fs::remove_file(later).await;
     });
-    Ok(Json(ExportDto {
+    Ok(ExportDto {
         url: format!("/api/v1/exports/{file}"),
         name,
         bytes,
         duration_ms,
         start_ms: start,
         h264,
-    }))
+    })
 }
 
 /// Longest journey export, and longest part of it per camera.
@@ -437,12 +442,7 @@ pub(crate) async fn prepare_journey(
     let mut inputs = Vec::new();
     for (i, from, to) in periods {
         let camera = events[i].camera.as_str().to_owned();
-        let Json(list) = camera_recordings(
-            State(state.clone()),
-            Path(camera.clone()),
-            Query(RangeQuery { from, to }),
-        )
-        .await?;
+        let list = recordings_in(&state, camera.clone(), RangeQuery { from, to }).await?;
         let segments = chain(list);
         let Some(first) = segments.first() else {
             continue;

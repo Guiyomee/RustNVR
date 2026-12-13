@@ -218,25 +218,25 @@ pub(crate) async fn delete_event(
 pub(crate) struct EventSelectionBody {
     /// One camera (`null`: all of them).
     #[serde(default)]
-    camera: Option<String>,
+    pub(crate) camera: Option<String>,
     /// Started at or after (ms; default: the oldest).
     #[serde(default)]
-    from_ms: Option<i64>,
+    pub(crate) from_ms: Option<i64>,
     /// Started before (ms; default: now).
     #[serde(default)]
-    to_ms: Option<i64>,
+    pub(crate) to_ms: Option<i64>,
     /// `motion` or `manual` (`null`: both).
     #[serde(default)]
-    kind: Option<String>,
+    pub(crate) kind: Option<String>,
     /// Recognized objects, one of them at least (labels).
     #[serde(default)]
-    objects: Option<Vec<String>>,
+    pub(crate) objects: Option<Vec<String>>,
     /// Zones, one of them at least.
     #[serde(default)]
-    zones: Option<Vec<String>>,
+    pub(crate) zones: Option<Vec<String>>,
     /// Leave the events where something was recognized.
     #[serde(default)]
-    keep_recognized: bool,
+    pub(crate) keep_recognized: bool,
 }
 
 impl EventSelectionBody {
@@ -279,11 +279,11 @@ impl EventSelectionBody {
 #[derive(Serialize)]
 pub(crate) struct EventsDeleted {
     /// Finished events of the selection (before the deletion).
-    matched: u64,
+    pub(crate) matched: u64,
     /// Events of the selection still going on: never deleted.
-    ongoing: u64,
+    pub(crate) ongoing: u64,
     /// Events deleted (0 for the preview).
-    deleted: u64,
+    pub(crate) deleted: u64,
 }
 
 /// `POST /events/delete/preview`: how many events the selection takes,
@@ -292,28 +292,16 @@ pub(crate) async fn preview_events_deletion(
     State(state): State<Arc<ApiState>>,
     Json(body): Json<EventSelectionBody>,
 ) -> Result<Json<EventsDeleted>, ApiError> {
-    let db = state
-        .database
-        .get()
-        .ok_or_else(|| ApiError::unavailable("events are not available on this server"))?;
-    let selection = body.selection()?;
-    let n = db
-        .count_selected_events(&selection)
-        .await
-        .map_err(db_error)?;
-    Ok(Json(EventsDeleted {
-        matched: n.finished,
-        ongoing: n.ongoing,
-        deleted: 0,
-    }))
+    Ok(Json(events_selected(&state, body, false).await?))
 }
 
-/// `POST /events/delete`: deletes the finished events of the selection with
-/// their thumbnails, in one go (the recordings stay).
-pub(crate) async fn delete_events(
-    State(state): State<Arc<ApiState>>,
-    Json(body): Json<EventSelectionBody>,
-) -> Result<Json<EventsDeleted>, ApiError> {
+/// Counts the events of a selection, and deletes the finished ones (with
+/// their thumbnails; the recordings stay) when `delete`.
+pub(crate) async fn events_selected(
+    state: &ApiState,
+    body: EventSelectionBody,
+    delete: bool,
+) -> Result<EventsDeleted, ApiError> {
     let db = state
         .database
         .get()
@@ -323,6 +311,13 @@ pub(crate) async fn delete_events(
         .count_selected_events(&selection)
         .await
         .map_err(db_error)?;
+    if !delete {
+        return Ok(EventsDeleted {
+            matched: n.finished,
+            ongoing: n.ongoing,
+            deleted: 0,
+        });
+    }
     let deleted = db
         .delete_selected_events(&selection)
         .await
@@ -332,9 +327,18 @@ pub(crate) async fn delete_events(
         camera = selection.camera.as_ref().map(CameraId::as_str),
         "events deleted by hand"
     );
-    Ok(Json(EventsDeleted {
+    Ok(EventsDeleted {
         matched: n.finished,
         ongoing: n.ongoing,
         deleted,
-    }))
+    })
+}
+
+/// `POST /events/delete`: deletes the finished events of the selection with
+/// their thumbnails, in one go (the recordings stay).
+pub(crate) async fn delete_events(
+    State(state): State<Arc<ApiState>>,
+    Json(body): Json<EventSelectionBody>,
+) -> Result<Json<EventsDeleted>, ApiError> {
+    Ok(Json(events_selected(&state, body, true).await?))
 }

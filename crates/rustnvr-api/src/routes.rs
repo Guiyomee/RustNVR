@@ -58,6 +58,14 @@ impl ApiError {
     pub(crate) fn internal(message: impl Into<String>) -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", message)
     }
+    /// HTTP status of the error.
+    pub(crate) fn status(&self) -> StatusCode {
+        self.status
+    }
+    /// Message of the error.
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
 }
 
 impl IntoResponse for ApiError {
@@ -117,6 +125,8 @@ async fn capabilities(State(state): State<Arc<ApiState>>) -> Json<CapabilitiesDt
         ptz: state.control.get().is_some(),
         usb_cameras: cfg!(target_os = "linux") && state.control.get().is_some(),
         power: true,
+        mcp: state.mcp_available() && state.mcp().enabled,
+        mcp_available: state.mcp_available(),
     })
 }
 
@@ -307,6 +317,16 @@ pub(crate) async fn camera_recordings(
     Path(id): Path<String>,
     Query(q): Query<RangeQuery>,
 ) -> Result<Json<Vec<RecordingDto>>, ApiError> {
+    Ok(Json(recordings_in(&state, id, q).await?))
+}
+
+/// The recordings of camera `id` over a period (at most 7 days; the caller
+/// checks the account sees the camera).
+pub(crate) async fn recordings_in(
+    state: &Arc<ApiState>,
+    id: String,
+    q: RangeQuery,
+) -> Result<Vec<RecordingDto>, ApiError> {
     if state.camera(&id).is_none() {
         return Err(ApiError::not_found(format!("no camera {id:?}")));
     }
@@ -315,13 +335,13 @@ pub(crate) async fn camera_recordings(
             "`to` must be after `from`, at most 7 days later",
         ));
     }
-    if let Some(list) = recordings::list_indexed(&state, &id, q.from, q.to).await {
-        return Ok(Json(list));
+    if let Some(list) = recordings::list_indexed(state, &id, q.from, q.to).await {
+        return Ok(list);
     }
-    let list = tokio::task::spawn_blocking(move || recordings::list(&state, &id, q.from, q.to))
+    let state = state.clone();
+    tokio::task::spawn_blocking(move || recordings::list(&state, &id, q.from, q.to))
         .await
-        .map_err(|e| ApiError::internal(e.to_string()))?;
-    Ok(Json(list))
+        .map_err(|e| ApiError::internal(e.to_string()))
 }
 
 /// `GET /cameras/{id}/playlist.m3u8?from=&to=`: HLS playlist of the recordings
@@ -331,7 +351,7 @@ async fn camera_playlist(
     Path(id): Path<String>,
     Query(q): Query<RangeQuery>,
 ) -> Result<Response, ApiError> {
-    let Json(list) = camera_recordings(State(state.clone()), Path(id), Query(q)).await?;
+    let list = recordings_in(&state, id, q).await?;
     let roots: Vec<(String, std::path::PathBuf)> = state
         .destinations()
         .into_iter()
@@ -370,15 +390,24 @@ async fn storage(
     State(state): State<Arc<ApiState>>,
     principal: Option<axum::Extension<auth::Principal>>,
 ) -> Result<Json<StorageDto>, ApiError> {
+    Ok(Json(storage_for(&state, principal.as_deref()).await?))
+}
+
+/// Storage use: the totals of the disks, and the detail of the cameras
+/// `principal` sees.
+pub(crate) async fn storage_for(
+    state: &Arc<ApiState>,
+    principal: Option<&auth::Principal>,
+) -> Result<StorageDto, ApiError> {
     let limit = |mut dto: StorageDto| {
-        if auth::scope(principal.as_ref()).is_some() {
-            let sees = |camera: &String| auth::sees(principal.as_ref(), camera);
+        if principal.is_some_and(|p| p.cameras.is_some()) {
+            let sees = |camera: &String| principal.is_none_or(|p| p.sees(camera));
             dto.cameras.retain(|c| sees(&c.camera));
             for d in &mut dto.destinations {
                 d.used_by.retain(sees);
             }
         }
-        Json(dto)
+        dto
     };
     let mut cache = state.storage_cache.lock().await;
     // Without the index, the figures walk every recording (minutes on a
@@ -661,6 +690,7 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
         )
         .route("/events/{id}/thumbnail", get(detection::thumbnail))
         .route("/cameras/{id}/snapshot", get(detection::snapshot))
+        .route("/cameras/{id}/events", post(detection::create_manual_event))
         .route(
             "/cameras/{id}/motion",
             get(detection::motion).put(detection::set_motion),
@@ -822,6 +852,11 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
             axum::routing::put(auth::update_user).delete(auth::delete_user),
         )
         .route("/audit", get(auth::audit))
+        .route("/mcp", axum::routing::any(crate::mcp::endpoint))
+        .route(
+            "/mcp/settings",
+            get(crate::mcp::settings).put(crate::mcp::set_settings),
+        )
         .route("/ws", get(ws::handler))
         .fallback(api_not_found);
 

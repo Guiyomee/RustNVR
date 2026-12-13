@@ -1194,14 +1194,23 @@ impl Database {
     }
 
     /// The activity log, newest first: at most `limit` lines, older than the
-    /// line `before` when given (to read the next page).
-    pub async fn audit(&self, before: Option<i64>, limit: u32) -> Result<Vec<AuditEntry>, DbError> {
+    /// line `before` when given (to read the next page), whose action starts
+    /// with `prefix` when given (`mcp:`).
+    pub async fn audit(
+        &self,
+        before: Option<i64>,
+        limit: u32,
+        prefix: Option<&str>,
+    ) -> Result<Vec<AuditEntry>, DbError> {
         let rows = sqlx::query(
             "SELECT id, at_ms, username, client, action, status FROM audit \
-             WHERE (?1 IS NULL OR id < ?1) ORDER BY id DESC LIMIT ?2",
+             WHERE (?1 IS NULL OR id < ?1) \
+             AND (?3 IS NULL OR substr(action, 1, length(?3)) = ?3) \
+             ORDER BY id DESC LIMIT ?2",
         )
         .bind(before)
         .bind(i64::from(limit))
+        .bind(prefix)
         .fetch_all(&self.pool)
         .await?;
         rows.iter()
@@ -2174,13 +2183,13 @@ mod tests {
                 .await
                 .expect("add");
         }
-        let page = db.audit(None, 3).await.expect("page");
+        let page = db.audit(None, 3, None).await.expect("page");
         assert_eq!(
             page.iter().map(|e| e.at_ms).collect::<Vec<_>>(),
             [40, 30, 20]
         );
         assert_eq!((page[2].username.as_deref(), page[2].status), (None, 401));
-        let next = db.audit(Some(page[2].id), 3).await.expect("next");
+        let next = db.audit(Some(page[2].id), 3, None).await.expect("next");
         assert_eq!(next.len(), 1);
         assert_eq!(
             (next[0].username.as_deref(), next[0].action.as_str()),
@@ -2189,7 +2198,7 @@ mod tests {
         // Older than 15 ms goes, then everything but the 2 most recent.
         assert_eq!(db.purge_audit(15, 100).await.expect("old"), 1);
         assert_eq!(db.purge_audit(0, 2).await.expect("many"), 1);
-        let left = db.audit(None, 10).await.expect("left");
+        let left = db.audit(None, 10, None).await.expect("left");
         assert_eq!(left.iter().map(|e| e.at_ms).collect::<Vec<_>>(), [40, 30]);
     }
 
