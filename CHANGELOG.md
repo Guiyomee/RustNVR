@@ -19,7 +19,11 @@ précautions) sont sur la page de chaque
   caméras ne sont jamais accessibles. Les actions sont notées au journal
   d'activité (`mcp:<outil>`). Adresse `POST /api/v1/mcp` (Streamable HTTP,
   versions 2026-07-28 et antérieures), et `rustnvr mcp --url …` pour les
-  clients en stdio. Prévu pour le réseau local ou un VPN (pas d'OAuth).
+  clients en stdio (par SSH quand RustNVR tourne sur un serveur ; il
+  avertit si le jeton passerait en clair). Les caméras sont données sans
+  adresse, URL ni utilisateur ; toucher aux masques de confidentialité ou
+  couper les notifications demande une confirmation. Prévu pour le réseau
+  local ou un VPN (pas d'OAuth).
   Voir docs/AI.md.
 - **Événement manuel par l'API** : `POST /api/v1/cameras/{id}/events`,
   comme la commande MQTT `event/create`.

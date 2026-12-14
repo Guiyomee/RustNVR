@@ -296,12 +296,8 @@ async fn mcp_tools_follow_the_rights_of_the_account() {
     assert_eq!(cameras.as_array().unwrap().len(), 2, "{r}");
     assert_eq!(r["result"]["isError"], false);
     assert_eq!(r["result"]["content"][0]["type"], "text");
-    // Only `rtsp://host:port`, as the REST API: never the path or credentials.
-    assert!(!r.to_string().contains(&camera.url()), "no stream URL: {r}");
-    assert!(
-        !r.to_string().contains("rtsp://127.0.0.1:1/b"),
-        "no stream URL: {r}"
-    );
+    // Not even `rtsp://host:port`, which the REST API gives.
+    assert!(!r.to_string().contains("rtsp://"), "no camera address: {r}");
 
     // The current protocol: version in _meta, repeated in headers.
     let meta = json!({
@@ -635,6 +631,73 @@ async fn mcp_tools_follow_the_rights_of_the_account() {
     )
     .await;
     assert!(r.body.as_array().unwrap().len() >= 4, "{}", r.body);
+
+    // Motion settings: an ordinary change is made at once; one that would
+    // mute notifications waits for the user's agreement.
+    let r = call(
+        addr,
+        &admin_token,
+        "update_camera_motion",
+        json!({ "camera": "jardin", "changes": { "sensitivity": 40 } }),
+    )
+    .await;
+    assert_eq!(r["result"]["structuredContent"]["applied"], true, "{r}");
+    let mute = json!({ "camera": "jardin", "changes": { "mute_notifications": true } });
+    let r = call(addr, &admin_token, "update_camera_motion", mute.clone()).await;
+    let s = &r["result"]["structuredContent"];
+    assert_eq!(s["applied"], false, "{r}");
+    assert_eq!(s["needs_confirm"], json!(["mute_notifications"]), "{r}");
+    let r = call(
+        addr,
+        &admin_token,
+        "get_camera_motion",
+        json!({ "camera": "jardin" }),
+    )
+    .await;
+    let settings = &r["result"]["structuredContent"]["settings"];
+    assert_eq!(settings["sensitivity"], 40, "{r}");
+    assert_ne!(settings["mute_notifications"], true, "not applied: {r}");
+    let mut confirmed = mute;
+    confirmed["confirm"] = json!(true);
+    let r = call(addr, &admin_token, "update_camera_motion", confirmed).await;
+    let s = &r["result"]["structuredContent"];
+    assert_eq!(s["applied"], true, "{r}");
+    assert_eq!(s["settings"]["mute_notifications"], true, "{r}");
+
+    // A camera added from the interface: the REST API shows its settings to
+    // the administrator, the MCP server never its address, URLs or user.
+    let r = http(
+        addr,
+        "POST",
+        "/api/v1/cameras",
+        Some(r#"{"id":"portail","name":"Portail","main":{"url":"rtsp://127.0.0.1:1/chemin-secret","username":"camuser","password":"s3cret"}}"#),
+        &admin,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.body);
+    assert_eq!(r.body["edit"]["username"], "camuser");
+    for (tool, arguments) in [
+        ("list_cameras", json!({})),
+        ("get_camera", json!({ "camera": "portail" })),
+        (
+            "set_camera_paused",
+            json!({ "camera": "portail", "paused": true }),
+        ),
+    ] {
+        let r = call(addr, &admin_token, tool, arguments).await;
+        assert_eq!(r["result"]["isError"], false, "{tool}: {r}");
+        let text = r.to_string();
+        for secret in ["rtsp://", "chemin-secret", "camuser", "s3cret"] {
+            assert!(!text.contains(secret), "{tool} gives {secret}: {r}");
+        }
+    }
+    let r = call(addr, &admin_token, "list_cameras", json!({})).await;
+    let first = &r["result"]["structuredContent"]["cameras"][0];
+    assert!(
+        first["status"].is_object() || first["status"].is_string(),
+        "{r}"
+    );
+    assert!(first.get("motion").is_none(), "lists stay short: {r}");
 
     // The settings survive a restart (read back from mcp.ui.toml).
     let _ = nvr.shutdown().await;

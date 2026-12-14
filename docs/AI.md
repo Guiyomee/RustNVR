@@ -676,8 +676,26 @@ d'environnement, jamais en argument :
     "env": { "RUSTNVR_TOKEN": "rnvr_…" } } } }
 ```
 
-Certificat auto-signé : `--ca-file <certificat.pem>` (ou `--insecure`, en
-dernier recours). Tester avec l'inspecteur : `npx @modelcontextprotocol/inspector`,
+Cette forme suppose RustNVR installé sur le poste de Claude Desktop. Le plus
+souvent RustNVR tourne sur un serveur Linux et Claude sous Windows ou Mac :
+le pont se lance alors sur le serveur par SSH (client OpenSSH, intégré à
+Windows 10 et macOS, avec une clé SSH). Le jeton reste dans un fichier du
+serveur (`~/.rustnvr-token`, `chmod 600`), ni dans la configuration ni sur
+une ligne de commande ; sur la boucle locale, `--insecure` ne fait rien
+courir de risque. Avec Docker, lancer la commande dans le conteneur
+(`docker exec -i`).
+
+```json
+{ "mcpServers": { "rustnvr": {
+    "command": "ssh",
+    "args": ["utilisateur@nvr.local",
+      "RUSTNVR_TOKEN=$(cat ~/.rustnvr-token) rustnvr mcp --url https://127.0.0.1:8080 --insecure"] } } }
+```
+
+L'onglet MCP donne ces deux configurations, remplies avec l'adresse de la
+page. Certificat auto-signé : `--ca-file <certificat.pem>` (ou `--insecure`
+sur un réseau de confiance). En `http://` vers une autre machine, le jeton
+circule en clair : `rustnvr mcp` le signale. Tester avec l'inspecteur : `npx @modelcontextprotocol/inspector`,
 transport « Streamable HTTP », adresse `…/api/v1/mcp`, en-tête
 `Authorization: Bearer rnvr_…`.
 
@@ -685,7 +703,15 @@ transport « Streamable HTTP », adresse `…/api/v1/mcp`, en-tête
 pour le réseau local ou un VPN, jamais ouvert sur Internet. Les captures sont
 réduites à « Taille des images » (1280 px par défaut), deux à la fois. Les
 vidéos ne passent jamais par MCP : `export_clip` renvoie un lien qui demande
-le jeton. Détails du protocole : API_CONTRACT.md et
+le jeton. `list_cameras` et `get_camera` ne donnent jamais l'adresse, les
+URL ni l'utilisateur d'une caméra. `update_camera_motion` demande
+`confirm: true` pour toucher aux masques de confidentialité, couper les
+notifications ou activer la suppression des événements et vidéos sans objet
+reconnu. **Prudence au niveau Administration** : les noms de caméras, de
+zones et de lignes et les lignes du journal arrivent à l'assistant ; qui
+peut les écrire pourrait y glisser des consignes. Ne connectez qu'un
+assistant de confiance et relisez ce qu'il propose avant de confirmer.
+Détails du protocole : API_CONTRACT.md et
 [ADR 0002](adr/0002-mcp.md).
 
 ## Limites

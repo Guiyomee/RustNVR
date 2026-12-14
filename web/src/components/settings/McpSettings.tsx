@@ -151,6 +151,14 @@ export function McpSettings() {
     null,
     2,
   )
+  // Through SSH, the bridge runs on the server and reaches RustNVR on the
+  // loopback, where a self-signed certificate never matches the name: it is
+  // accepted there. The token stays in a file of the server.
+  const { protocol, hostname, port } = window.location
+  const tls = protocol === 'https:'
+  const local = `${protocol}//127.0.0.1${port ? `:${port}` : ''}`
+  const remote = `RUSTNVR_TOKEN=$(cat ~/.rustnvr-token) rustnvr mcp --url ${local}${tls ? ' --insecure' : ''}`
+  const claudeDesktopSsh = JSON.stringify({ mcpServers: { rustnvr: { command: 'ssh', args: [`<${t('mcpSettings.sshUserPlaceholder')}>@${hostname}`, remote] } } }, null, 2)
 
   const set = (change: Partial<McpSettingsInput>) => {
     setDraft({ ...draft, ...change })
@@ -186,6 +194,7 @@ export function McpSettings() {
           <Segmented label={t('mcpSettings.highestLevel')} options={LEVELS.map((value) => ({ value, label: levelLabel(value) }))} value={draft.level} onChange={(level) => set({ level })} />
         )}
       </SettingRow>
+      {draft.level === 'admin' && <p className="px-5 pb-3 text-xs text-warn">{t('mcpSettings.adminNamesWarning')}</p>}
       <SettingRow label={t('mcpSettings.imageSize')} help={t('mcpSettings.imageSizeHelp')}>
         <input
           type="number"
@@ -251,6 +260,9 @@ export function McpSettings() {
         <CopyBlock label={t('mcpSettings.endpoint')} text={endpoint} />
         <CopyBlock label={t('mcpSettings.claudeCode')} text={claudeCode} />
         <CopyBlock label={t('mcpSettings.claudeDesktop')} text={claudeDesktop} />
+        <p className="text-xs text-muted">{t('mcpSettings.selfSignedHelp')}</p>
+        <CopyBlock label={t('mcpSettings.claudeDesktopSsh')} text={claudeDesktopSsh} />
+        <p className="text-xs text-muted">{t('mcpSettings.claudeDesktopSshHelp')}</p>
         <p className="text-xs text-muted">{t('mcpSettings.localNetworkOnly', { versions: settings.protocol_versions.join(', ') })}</p>
       </div>
       {!demo && <RecentCalls />}

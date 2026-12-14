@@ -18,6 +18,25 @@ const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 /// JSON-RPC code of an error made by the bridge (server unreachable…).
 const BRIDGE_ERROR: i64 = -32603;
 
+/// Whether `url` is plain `http://` to a host other than this machine: the
+/// token would then cross the network unencrypted.
+fn sends_token_in_clear(url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if url.scheme() != "http" {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => !ip.is_loopback(),
+        Err(_) => !host.eq_ignore_ascii_case("localhost"),
+    }
+}
+
 /// Where and how to reach the server.
 pub struct Bridge {
     client: reqwest::Client,
@@ -38,6 +57,12 @@ impl Bridge {
         insecure: bool,
     ) -> anyhow::Result<Self> {
         let base = url.trim_end_matches('/');
+        if sends_token_in_clear(base) {
+            tracing::warn!(
+                url = base,
+                "http:// to another machine: the API token travels in clear on the network; use https:// (with --ca-file or --insecure for a self-signed certificate) or run the bridge on the server through ssh"
+            );
+        }
         let endpoint = if base.ends_with("/api/v1/mcp") {
             base.to_owned()
         } else {
@@ -188,6 +213,16 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt as _, BufReader};
+
+    #[test]
+    fn warns_only_for_http_to_another_machine() {
+        assert!(sends_token_in_clear("http://192.168.1.10:8080"));
+        assert!(sends_token_in_clear("http://nvr.lan:8080/"));
+        assert!(!sends_token_in_clear("https://192.168.1.10:8443"));
+        assert!(!sends_token_in_clear("http://127.0.0.1:8080"));
+        assert!(!sends_token_in_clear("http://localhost:8080"));
+        assert!(!sends_token_in_clear("http://[::1]:8080"));
+    }
 
     /// A fake RustNVR: answers like the MCP endpoint and keeps the headers.
     async fn fake_server(seen: Arc<Mutex<Vec<String>>>) -> String {

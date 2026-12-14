@@ -56,7 +56,9 @@ These are expected behaviours, not vulnerabilities:
   An assistant gets the rights of the token's account, capped by the level
   chosen in the settings; a read-only token is advised. What a camera, a
   zone name or a log line says is returned as data, but a model can still be
-  misled by it: keep the level as low as your use allows.
+  misled by it: keep the level as low as your use allows. The `rustnvr mcp`
+  bridge warns when it would send the token in clear (`http://` to another
+  machine); prefer `https://`, or run it on the server through SSH.
 
 Problems in the security of RustNVR itself are welcome, for instance:
 access without the right account or role, a viewer reaching a camera that
