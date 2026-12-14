@@ -11,7 +11,7 @@
 // in « About ».
 
 import { ChevronDown, ExternalLink, Sparkles, TriangleAlert, X } from 'lucide-react'
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { getWhatsNew, markWhatsNewSeen } from '../../api/endpoints'
 import { useLive } from '../../data/DataContext'
 import { lang, locale, t } from '../../lib/i18n'
@@ -80,15 +80,20 @@ export function WhatsNewProvider({ children }: { children: ReactNode }) {
   const [data, setData] = useState<WhatsNew | null>(null)
   const [later, setLater] = useState(false)
   const [dialogOpen, setDialogOpen] = useState(false)
+  // The release already marked seen from this page: an answer arriving
+  // after it (asked before the mark was saved) must not bring it back.
+  const seenHere = useRef<string | null>(null)
 
   useEffect(() => {
+    // Asked once the running version is known, not before and after.
+    if (!version) return
     let live = true
     getWhatsNew(lang(), stored(SEEN_KEY))
       .then((d) => {
         if (!live) return
         // Without an account of the database, a first visit from this browser has nothing to tell.
         if (!d.tracked && stored(SEEN_KEY) === null) store(SEEN_KEY, d.current)
-        setData(d)
+        setData(seenHere.current === d.current ? { ...d, unread: [] } : d)
         setLater(stored(LATER_KEY) === d.current)
       })
       .catch(() => {
@@ -102,7 +107,8 @@ export function WhatsNewProvider({ children }: { children: ReactNode }) {
   const unread = useMemo(() => (data ? data.releases.filter((r) => data.unread.includes(r.version)) : []), [data])
 
   const markSeen = useCallback(() => {
-    if (!data) return
+    if (!data || seenHere.current === data.current) return
+    seenHere.current = data.current
     if (data.tracked) {
       markWhatsNewSeen().catch(() => {
         // Told again at the next visit.
