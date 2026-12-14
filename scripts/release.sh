@@ -198,6 +198,16 @@ else
     ! git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null 2>&1 || die "le tag v$VERSION existe déjà sur origin"
 fi
 grep -q "\"version\": \"$CARGO_VERSION\"" web/package.json || die "web/package.json n'a pas la version $CARGO_VERSION"
+# « Quoi de neuf » shown after the update: one file per final release (not a
+# pre-release), checked by the tests of rustnvr-api.
+WHATSNEW=crates/rustnvr-api/whatsnew/$VERSION.toml
+if [[ "$VERSION" != *-* ]] && [ ! -f "$WHATSNEW" ]; then
+    if [ "$REHEARSE" = 1 ]; then
+        say "Attention : $WHATSNEW manque, la version finale sera refusée sans lui"
+    else
+        die "$WHATSNEW manque : le « Quoi de neuf » de la version (voir crates/rustnvr-api/src/whats_new.rs)"
+    fi
+fi
 OUT=${OUT:-$ROOT/dist-release/$VERSION}
 [ -z "$NOTES" ] || [ -f "$NOTES" ] || die "--notes : fichier introuvable : $NOTES"
 [ -z "$PREVIOUS" ] || [ -f "$PREVIOUS" ] || die "--previous : fichier introuvable : $PREVIOUS"

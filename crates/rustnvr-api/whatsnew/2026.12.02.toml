@@ -1,0 +1,102 @@
+# « Quoi de neuf » de RustNVR 2026.12.02, montré une fois à chaque compte
+# après la mise à jour (voir crates/rustnvr-api/src/whats_new.rs).
+# kind : new, improved, fixed, changed, action ; audience : all (défaut), admin.
+# Textes courts : le détail reste dans CHANGELOG.md et les notes de la release.
+
+date = "2026-12-14"
+
+[[entry]]
+kind = "action"
+audience = "admin"
+fr = "Docker : compose.yaml retire au conteneur les droits spéciaux de Linux et met son système en lecture seule. Reprenez ces lignes si vous avez votre propre fichier Compose."
+en = "Docker: compose.yaml drops the container's special Linux rights and makes its system read-only. Copy these lines if you use your own Compose file."
+
+[[entry]]
+kind = "new"
+fr = "Time-lapses au choix : une image toutes les X minutes, une par jour à la même heure ou seulement les événements, en vidéo par jour, semaine, mois ou année."
+en = "Custom time-lapses: a picture every X minutes, one a day at the same time or only the events, as a video per day, week, month or year."
+link = "/cameras"
+
+[[entry]]
+kind = "new"
+fr = "Clips vidéo des événements pour Home Assistant et les webhooks, à recevoir sur son téléphone."
+en = "Event video clips for Home Assistant and webhooks, to receive on your phone."
+link = "/settings"
+
+[[entry]]
+kind = "new"
+fr = "Capteurs « Véhicule » et « Animal » dans Home Assistant (avec l'IA), comme le capteur « Personne »."
+en = "« Vehicle » and « Animal » sensors in Home Assistant (with AI), like the « Person » sensor."
+
+[[entry]]
+kind = "new"
+fr = "Supprimer plusieurs événements ou plusieurs images d'un coup, avec leurs propres filtres."
+en = "Delete many events or pictures at once, with their own filters."
+link = "/events"
+
+[[entry]]
+kind = "new"
+fr = "Ne garder que les vidéos où l'IA a reconnu quelque chose (au choix, par caméra)."
+en = "Keep only the videos where AI recognized something (optional, per camera)."
+
+[[entry]]
+kind = "new"
+fr = "Interface en danois, et traduisible dans d'autres langues."
+en = "Interface in Danish, and translatable into other languages."
+
+[[entry]]
+kind = "new"
+audience = "admin"
+fr = "Mots de passe chiffrés sur le disque avec la clé RUSTNVR_SECRET_KEY (au choix)."
+en = "Passwords encrypted on disk with the RUSTNVR_SECRET_KEY key (optional)."
+
+[[entry]]
+kind = "improved"
+fr = "Masques de confidentialité en polygone."
+en = "Polygon privacy masks."
+
+[[entry]]
+kind = "improved"
+fr = "L'IA voit les petits animaux de loin."
+en = "AI sees small animals far away."
+
+[[entry]]
+kind = "improved"
+fr = "Direct sur iPhone (iOS 17.1 et plus)."
+en = "Live view on iPhone (iOS 17.1 and later)."
+
+[[entry]]
+kind = "improved"
+fr = "Clips des événements plus vite prêts."
+en = "Event clips ready sooner."
+
+[[entry]]
+kind = "fixed"
+fr = "Faux mouvements toutes les heures, au démarrage et à l'arrêt."
+en = "False motion every hour, at start and at stop."
+
+[[entry]]
+kind = "fixed"
+fr = "Caméra H.265 coupée par un paquet mal formé."
+en = "H.265 camera cut off by a malformed packet."
+
+[[entry]]
+kind = "fixed"
+fr = "Google Coral refusé (« accès refusé ») dans une installation Debian ou Proxmox."
+en = "Google Coral refused (« access denied ») in a Debian or Proxmox installation."
+
+[[entry]]
+kind = "fixed"
+fr = "Cases « Personne », « Véhicule », « Animal » grisées après avoir activé l'IA."
+en = "« Person », « Vehicle », « Animal » boxes greyed out after turning AI on."
+
+[[entry]]
+kind = "fixed"
+fr = "Direct des caméras H.265 de nouveau converti sur la puce graphique, sans image abîmée au début."
+en = "Live view of H.265 cameras converted on the GPU again, without a damaged picture at the start."
+
+[[entry]]
+kind = "fixed"
+audience = "admin"
+fr = "Sécurité : installation Debian / Proxmox, plus de passage vers root depuis le compte rustnvr."
+en = "Security: Debian / Proxmox installation, no more way to root from the rustnvr account."

@@ -3,6 +3,7 @@ import { Logo } from '../components/layout/Logo'
 import { Card, CardHeader, PageHeader } from '../components/ui/Card'
 import { LoadingState } from '../components/ui/States'
 import { UpdatesCard } from '../components/layout/UpdatesCard'
+import { WhatsNewHistory } from '../components/whatsnew/WhatsNew'
 import { useData, useLive } from '../data/DataContext'
 import type { CapabilityKey } from '../types/api'
 import { t } from '../lib/i18n'
@@ -70,6 +71,7 @@ export function AboutPage() {
           )}
         </Card>
         <UpdatesCard />
+        <WhatsNewHistory />
       </div>
     </>
   )

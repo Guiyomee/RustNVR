@@ -42,6 +42,7 @@ pub mod tls;
 pub mod totp;
 pub mod transcode;
 mod usage;
+pub mod whats_new;
 mod ws;
 
 pub use control::{

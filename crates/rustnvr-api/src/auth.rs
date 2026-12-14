@@ -509,6 +509,8 @@ fn viewer_may(method: &Method, path: &str) -> bool {
     matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
         // Their own session, password, second step and tokens.
         || path.starts_with("/api/v1/auth/")
+        // What they have seen of the « Quoi de neuf ».
+        || (*method == Method::POST && path == "/api/v1/whats-new/seen")
         || (*method == Method::POST
             && path
                 .strip_prefix("/api/v1/cameras/")
@@ -1105,6 +1107,7 @@ pub(crate) async fn setup(
             "identifiant déjà utilisé",
         ));
     }
+    new_account_seen(db, &input.username).await;
     state.set_has_users(true);
     tracing::info!(user = %input.username, "first administrator created");
     let client = state.client_ip(peer.ip(), &headers).to_string();
@@ -1270,6 +1273,14 @@ async fn admins(state: &ApiState) -> Result<usize, ApiError> {
 }
 
 /// `POST /users` (admin).
+/// A new account starts with the « Quoi de neuf » of the running release
+/// seen: nothing to tell it.
+async fn new_account_seen(db: &rustnvr_storage::Database, username: &str) {
+    if let Err(e) = crate::whats_new::mark_seen(db, username).await {
+        tracing::warn!(error = %e, "cannot record the release seen by a new account");
+    }
+}
+
 pub(crate) async fn create_user(
     State(state): State<Arc<ApiState>>,
     Json(input): Json<UserInput>,
@@ -1298,6 +1309,7 @@ pub(crate) async fn create_user(
             "identifiant déjà utilisé",
         ));
     }
+    new_account_seen(db, &username).await;
     if cameras.is_some() {
         db.set_user_cameras(&username, cameras.as_deref())
             .await
@@ -1716,6 +1728,8 @@ mod tests {
         assert!(!viewer_may(&Method::PUT, "/api/v1/journeys/settings"));
         assert!(!viewer_may(&Method::PUT, "/api/v1/cameras/a"));
         assert!(viewer_may(&Method::POST, "/api/v1/auth/logout"));
+        assert!(viewer_may(&Method::POST, "/api/v1/whats-new/seen"));
+        assert!(!viewer_may(&Method::POST, "/api/v1/whats-new"));
         assert!(viewer_may(
             &Method::POST,
             "/api/v1/cameras/jardin/live/webrtc"

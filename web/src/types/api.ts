@@ -1374,3 +1374,32 @@ export interface LanguageFile {
   /** Texts with a translation (the others show in English). */
   translated: number
 }
+
+/** What an entry of « Quoi de neuf » is about (`GET /whats-new`). */
+export type WhatsNewKind = 'new' | 'improved' | 'fixed' | 'changed' | 'action'
+
+export interface WhatsNewEntry {
+  kind: WhatsNewKind
+  text: string
+  /** A page of the interface (`/settings`). */
+  link: string | null
+}
+
+export interface WhatsNewRelease {
+  version: string
+  /** Publication day, `2026-12-20`. */
+  date: string
+  /** Page with the full notes. */
+  url: string
+  entries: WhatsNewEntry[]
+}
+
+/** `GET /whats-new`: the releases up to the running one, newest first. */
+export interface WhatsNew {
+  current: string
+  /** The server keeps what this account has seen; otherwise the browser does. */
+  tracked: boolean
+  /** Releases not seen yet, newest first. */
+  unread: string[]
+  releases: WhatsNewRelease[]
+}

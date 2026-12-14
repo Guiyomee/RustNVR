@@ -822,6 +822,8 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
             axum::routing::put(auth::update_user).delete(auth::delete_user),
         )
         .route("/audit", get(auth::audit))
+        .route("/whats-new", get(crate::whats_new::get))
+        .route("/whats-new/seen", post(crate::whats_new::seen))
         .route("/ws", get(ws::handler))
         .fallback(api_not_found);
 

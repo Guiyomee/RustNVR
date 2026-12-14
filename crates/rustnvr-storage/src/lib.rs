@@ -933,6 +933,37 @@ impl Database {
         Ok(done.rows_affected() == 1)
     }
 
+    /// The last release whose « Quoi de neuf » the account has seen: `None`
+    /// when there is no such account, `Some(None)` when it has seen none.
+    pub async fn user_seen_version(
+        &self,
+        username: &str,
+    ) -> Result<Option<Option<String>>, DbError> {
+        let row = sqlx::query("SELECT last_seen_version FROM users WHERE username = ?")
+            .bind(username)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(match row {
+            Some(r) => Some(r.try_get("last_seen_version")?),
+            None => None,
+        })
+    }
+
+    /// Records that the account has seen the « Quoi de neuf » of `version`;
+    /// false if it does not exist.
+    pub async fn set_user_seen_version(
+        &self,
+        username: &str,
+        version: &str,
+    ) -> Result<bool, DbError> {
+        let done = sqlx::query("UPDATE users SET last_seen_version = ? WHERE username = ?")
+            .bind(version)
+            .bind(username)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
     /// The TOTP secret of an account (base32), if its two-step login is on.
     pub async fn user_totp(&self, username: &str) -> Result<Option<String>, DbError> {
         Ok(
@@ -2102,6 +2133,29 @@ mod tests {
             "sessions removed"
         );
         assert!(db.users().await.expect("list").is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_seen_version_is_kept_per_account() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let db = Database::open(dir.path()).await.expect("open");
+        assert!(db.create_user("bob", "h", "viewer", 1).await.expect("new"));
+        assert_eq!(db.user_seen_version("bob").await.expect("none"), Some(None));
+        assert_eq!(db.user_seen_version("nobody").await.expect("unknown"), None);
+        assert!(
+            db.set_user_seen_version("bob", "2026.12.02")
+                .await
+                .expect("set")
+        );
+        assert!(
+            !db.set_user_seen_version("nobody", "2026.12.02")
+                .await
+                .expect("unknown")
+        );
+        assert_eq!(
+            db.user_seen_version("bob").await.expect("seen"),
+            Some(Some("2026.12.02".to_owned()))
+        );
     }
 
     #[tokio::test]
