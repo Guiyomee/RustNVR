@@ -2855,6 +2855,10 @@ async fn bootstrap_accounts(
             Ok(Ok(hash)) => match db.create_user(user, &hash, "admin", unix_now_ms()).await {
                 Ok(_) => {
                     info!(user = %user, "administrator account created from web.username");
+                    // A new installation: no « Quoi de neuf » to tell.
+                    if let Err(e) = rustnvr_api::whats_new::mark_seen(db, user).await {
+                        warn!(error = %e, "cannot record the release seen by the administrator");
+                    }
                     has_users = true;
                 }
                 Err(e) => warn!(error = %e, "cannot create the administrator account"),

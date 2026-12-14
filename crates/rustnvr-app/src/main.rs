@@ -348,6 +348,7 @@ async fn reset_password(
     let existed = db.update_user(user, Some(&hash), Some("admin")).await?;
     if !existed {
         db.create_user(user, &hash, "admin", now).await?;
+        rustnvr_api::whats_new::mark_seen(&db, user).await?;
     }
     db.delete_sessions_of(user).await?;
     // The way back in for someone who lost the phone of the two-step login

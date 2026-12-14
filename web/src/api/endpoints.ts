@@ -4,6 +4,7 @@
 
 import { API_BASE, apiGet, apiGetFile, apiSend, apiSendForFile } from './client'
 import type {
+  WhatsNew,
   CaptureSelection,
   CapturesSelected,
   EventSelection,
@@ -328,6 +329,9 @@ export const exportClip = (id: string, q: { fromMs: number; toMs: number; h264: 
 
 // New versions published on the watched repository (Gitea, Forgejo, GitHub).
 export const getUpdates = () => apiGet<UpdateStatus>('/updates')
+export const getWhatsNew = (lang: string, seen: string | null) =>
+  apiGet<WhatsNew>(`/whats-new?${new URLSearchParams({ lang, ...(seen ? { seen } : {}) })}`)
+export const markWhatsNewSeen = () => apiSend<void>('POST', '/whats-new/seen')
 export const checkUpdates = () => apiSend<UpdateStatus>('POST', '/updates/check', {}, 30_000)
 export const setUpdates = (check: boolean) => apiSend<UpdateStatus>('PUT', '/updates', { check }, 30_000)
 /** Asks root to install `version` (a tag, as `latest`); only when `can_install`. */

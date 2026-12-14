@@ -8,6 +8,15 @@ précautions) sont sur la page de chaque
 ## Non publiée
 
 ### Nouveautés
+- **« Quoi de neuf » après une mise à jour** : un petit bandeau en bas à
+  droite résume la nouvelle version (nouveautés, corrections, choses à
+  faire) et ouvre une fenêtre qui la détaille, par rubrique, avec des liens
+  vers les pages concernées. Montré une fois à chaque compte (retenu par le
+  serveur, sur tous les appareils) ; les versions sautées sont regroupées ;
+  une version qui demande une action ouvre directement la fenêtre pour les
+  administrateurs ; une version de corrections seules ne dérange personne.
+  Toutes les versions restent dans « À propos ». Remplace l'ancien bandeau
+  « RustNVR a été mis à jour ».
 - **Interface en danois**, traduite par Bent (SirBlondieDK, issue #38) :
   Paramètres → Général → Langue → « Dansk ».
 - **Capteurs « Véhicule » et « Animal » dans Home Assistant** (avec l'IA),

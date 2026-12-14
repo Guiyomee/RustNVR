@@ -1428,6 +1428,46 @@ autre (`[updates] repository`, Gitea, Forgejo ou GitHub) ; `repository` vaut
   `state` = `requested`, `running`, `done` ou `failed` ; `message` : fin du
   journal d'un échec.
 
+### `GET /api/v1/whats-new?lang=&seen=` · `POST /api/v1/whats-new/seen`
+
+« Quoi de neuf » : ce qu'apporte chaque version, montré une fois à chaque
+compte après une mise à jour (bandeau, puis fenêtre), et gardé dans « À
+propos ». Les textes sont dans le programme (`crates/rustnvr-api/whatsnew/<version>.toml`,
+un fichier par version finale), rien n'est téléchargé.
+
+`GET` répond :
+
+```json
+{
+  "current": "2026.12.02",
+  "tracked": true,
+  "unread": ["2026.12.02"],
+  "releases": [
+    {
+      "version": "2026.12.02",
+      "date": "2026-12-14",
+      "url": "https://github.com/Guiyomee/RustNVR/releases/tag/v2026.12.02",
+      "entries": [{ "kind": "new", "text": "…", "link": "/events" }]
+    }
+  ]
+}
+```
+
+- `releases` : toutes les versions jusqu'à celle qui tourne, de la plus
+  récente à la plus ancienne. `kind` : `new`, `improved`, `fixed`, `changed`
+  ou `action` (à faire à la main). `link` : une page de l'interface, ou `null`.
+- `lang` : textes en français pour `fr…`, en anglais sinon.
+- Un compte `viewer` ne reçoit pas les entrées réservées aux administrateurs.
+- `unread` : les versions pas encore vues. Un compte qui n'a encore rien vu
+  voit la version en cours seulement ; un compte créé ensuite part de la
+  version en cours, déjà vue. Sous une préversion (`-rc.N`), rien n'est non lu.
+- `tracked` : la base garde ce que ce compte a vu. Sinon (accès ouvert,
+  identifiants de la configuration), l'interface le garde dans le navigateur
+  et l'envoie en `seen` ; sans `seen`, rien n'est non lu (première visite).
+
+`POST /whats-new/seen` (204) note la version en cours comme vue par le
+compte (jamais en arrière). Permis aux comptes `viewer`.
+
 ### `GET /api/v1/logs?since=&level=&camera=&limit=`
 
 Derniers messages du journal (les 2 000 derniers depuis le démarrage, gardés
