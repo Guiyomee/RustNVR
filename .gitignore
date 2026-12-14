@@ -26,3 +26,6 @@ compose.override.yaml
 
 # Claude Code MCP servers (may hold tokens)
 .mcp.json
+
+# Written by tsc -b (incremental type check).
+*.tsbuildinfo
