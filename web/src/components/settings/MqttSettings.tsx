@@ -5,7 +5,7 @@ import { useReadOnly } from '../../auth/AuthGate'
 import { getMqtt, setMqtt } from '../../api/endpoints'
 import { useCapability, useIsDemo } from '../../data/DataContext'
 import { useAsync } from '../../hooks/useAsync'
-import type { MqttInput, MqttView } from '../../types/api'
+import type { EventClips, MqttInput, MqttView } from '../../types/api'
 import { Button } from '../ui/Button'
 import { Badge } from '../ui/Card'
 import { ErrorState, LoadingState } from '../ui/States'
@@ -27,7 +27,17 @@ interface Form {
   topic_prefix: string
   discovery: boolean
   discovery_prefix: string
+  clips: boolean
+  clipBefore: string
+  clipAfter: string
+  clipMax: string
+  clipHeight: number
+  clipMb: string
+  clipDays: string
+  clipBase: string
 }
+
+const CLIP_HEIGHTS = [0, 360, 480, 720, 1080]
 
 function toForm(v: MqttView): Form {
   return {
@@ -43,15 +53,45 @@ function toForm(v: MqttView): Form {
     topic_prefix: v.topic_prefix,
     discovery: v.discovery,
     discovery_prefix: v.discovery_prefix,
+    clips: v.clips.enabled,
+    clipBefore: String(v.clips.before_s),
+    clipAfter: String(v.clips.after_s),
+    clipMax: String(v.clips.max_s),
+    clipHeight: v.clips.height,
+    clipMb: String(v.clips.max_mb),
+    clipDays: String(v.clips.retention_days),
+    clipBase: v.clips.base_url ?? '',
   }
 }
+
+/** A whole number from `min` to `max`, else null. */
+function within(s: string, min: number, max: number): number | null {
+  const n = Number(s)
+  return Number.isInteger(n) && n >= min && n <= max ? n : null
+}
+
+/** The clip settings of the form (null fields when invalid). */
+function clipsOf(f: Form) {
+  return {
+    enabled: f.clips,
+    before_s: within(f.clipBefore, 0, 30),
+    after_s: within(f.clipAfter, 0, 60),
+    max_s: within(f.clipMax, 5, 300),
+    height: f.clipHeight,
+    max_mb: within(f.clipMb, 1, 500),
+    retention_days: within(f.clipDays, 1, 90),
+    base_url: f.clipBase.trim() || null,
+  }
+}
+
+const baseOk = (u: string) => !u || (/^https?:\/\/[^/\s?#@"'][^\s?#@"']*$/.test(u) && u.length <= 200)
 
 const topicOk = (t: string) => t.length > 0 && !t.startsWith('/') && !t.endsWith('/') && !/[#+]/.test(t)
 
 function Status({ v }: { v: MqttView }) {
-  if (!v.enabled) return <Badge>{t('Désactivé', 'Off')}</Badge>
-  if (v.connected) return <Badge tone="ok">{t('Connecté', 'Connected')}</Badge>
-  return <Badge tone="err">{t('Non connecté', 'Not connected')}</Badge>
+  if (!v.enabled) return <Badge>{t('mqttSettings.off')}</Badge>
+  if (v.connected) return <Badge tone="ok">{t('mqttSettings.connected')}</Badge>
+  return <Badge tone="err">{t('mqttSettings.notConnected')}</Badge>
 }
 
 /** Paramètres → MQTT / Home Assistant. */
@@ -65,8 +105,8 @@ export function MqttSettings() {
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState<MqttView | null>(null)
 
-  if (demo) return <p className="px-5 py-4 text-sm text-muted">{t('Les réglages MQTT ne sont pas disponibles en mode démo.', 'MQTT settings are not available in demo mode.')}</p>
-  if (!available) return <p className="px-5 py-4 text-sm text-muted">{t("Ce serveur ne permet pas de configurer MQTT depuis l'interface.", "This server does not allow configuring MQTT from the interface.")}</p>
+  if (demo) return <p className="px-5 py-4 text-sm text-muted">{t('mqttSettings.mQTTSettingsAreNotAvailable')}</p>
+  if (!available) return <p className="px-5 py-4 text-sm text-muted">{t('mqttSettings.thisServerDoesNotAllow')}</p>
   if (view.error) return <ErrorState error={view.error} onRetry={view.reload} compact />
   const v = saved ?? view.data
   if (!v) return <LoadingState compact />
@@ -76,14 +116,21 @@ export function MqttSettings() {
     setError(null)
   }
   const port = Number(f.port)
+  const clips = clipsOf(f)
   const problems = [
-    f.enabled && !f.host.trim() && t("L'adresse du broker est obligatoire.", "The broker address is required."),
-    (!Number.isInteger(port) || port < 1 || port > 65535) && t('Le port doit être compris entre 1 et 65535.', 'The port must be between 1 and 65535.'),
-    !f.client_id.trim() && t("L'identifiant client est obligatoire.", "The client identifier is required."),
-    !topicOk(f.topic_prefix.trim()) && t('Préfixe des topics : sans « # », « + » ni « / » au début ou à la fin.', 'Topic prefix: no « # », « + » nor « / » at the start or end.'),
-    f.discovery && !topicOk(f.discovery_prefix.trim()) && t('Préfixe de découverte invalide.', 'Invalid discovery prefix.'),
-    f.password && !f.username.trim() && t("Un mot de passe nécessite un nom d'utilisateur.", "A password needs a user name."),
-    f.tls && f.caFile.trim() && !f.caFile.trim().startsWith('/') && t('Le certificat doit être un chemin absolu.', 'The certificate must be an absolute path.'),
+    f.enabled && !f.host.trim() && t('mqttSettings.theBrokerAddressIsRequired'),
+    (!Number.isInteger(port) || port < 1 || port > 65535) && t('mqttSettings.thePortMustBeBetween'),
+    !f.client_id.trim() && t('mqttSettings.theClientIdentifierIsRequired'),
+    !topicOk(f.topic_prefix.trim()) && t('mqttSettings.topicPrefixNoNorAt'),
+    f.discovery && !topicOk(f.discovery_prefix.trim()) && t('mqttSettings.invalidDiscoveryPrefix'),
+    f.password && !f.username.trim() && t('mqttSettings.aPasswordNeedsAUser'),
+    f.tls && f.caFile.trim() && !f.caFile.trim().startsWith('/') && t('mqttSettings.theCertificateMustBeAn'),
+    clips.before_s === null && t('mqttSettings.clipsSecondsBeforeFrom0'),
+    clips.after_s === null && t('mqttSettings.clipsSecondsAfterFrom0'),
+    clips.max_s === null && t('mqttSettings.clipsLongestClipFrom5'),
+    clips.max_mb === null && t('mqttSettings.clipsLargestClipFrom1'),
+    clips.retention_days === null && t('mqttSettings.clipsKeptFrom1To'),
+    !baseOk(f.clipBase.trim()) && t('mqttSettings.clipsHttpOrHttpsAddress'),
   ].filter(Boolean) as string[]
 
   const save = async () => {
@@ -103,6 +150,8 @@ export function MqttSettings() {
         topic_prefix: f.topic_prefix.trim(),
         discovery: f.discovery,
         discovery_prefix: f.discovery_prefix.trim(),
+        // Checked above: every field is a number.
+        clips: clips as EventClips,
       }
       const result = await setMqtt(input)
       setSaved(result)
@@ -121,24 +170,24 @@ export function MqttSettings() {
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <Status v={v} />
         {v.enabled && !v.connected && v.error && <span className="text-xs text-err">{v.error}</span>}
-        {!v.managed && <span className="text-xs text-muted">{t('Réglages actuels issus de config.toml : les enregistrer ici crée mqtt.ui.toml, qui les remplace.', 'Current settings come from config.toml: saving them here creates mqtt.ui.toml, which replaces them.')}</span>}
+        {!v.managed && <span className="text-xs text-muted">{t('mqttSettings.currentSettingsComeFromConfig')}</span>}
       </div>
 
       <label className="flex items-start gap-2 text-sm">
         <input type="checkbox" className="mt-0.5 size-4 accent-accent" checked={f.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
         <span>
-          {t('Se connecter à un broker MQTT', 'Connect to an MQTT broker')}
-          <span className="block text-xs text-muted">{t('Par exemple le module complémentaire « Mosquitto broker » de Home Assistant.', 'For example the « Mosquitto broker » add-on of Home Assistant.')}</span>
+          {t('mqttSettings.connectToAnMQTTBroker')}
+          <span className="block text-xs text-muted">{t('mqttSettings.forExampleTheMosquittoBroker')}</span>
         </span>
       </label>
 
       <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_120px]">
         <label className="text-xs font-medium text-muted">
-          {t('Adresse du broker', 'Broker address')}
+          {t('mqttSettings.brokerAddress')}
           <input className={inputCls} value={f.host} placeholder="192.168.1.10" spellCheck={false} onChange={(e) => set({ host: e.target.value })} />
         </label>
         <label className="text-xs font-medium text-muted">
-          {t('Port', 'Port')}
+          {t('mqttSettings.port')}
           <input className={inputCls} inputMode="numeric" value={f.port} onChange={(e) => set({ port: e.target.value })} />
         </label>
         <label className="flex items-start gap-2 text-sm sm:col-span-2">
@@ -149,74 +198,124 @@ export function MqttSettings() {
             onChange={(e) => set({ tls: e.target.checked, port: f.port === (f.tls ? '8883' : '1883') ? (e.target.checked ? '8883' : '1883') : f.port })}
           />
           <span>
-            {t('Connexion chiffrée (TLS)', 'Encrypted connection (TLS)')}
-            <span className="block text-xs text-muted">{t('Port 8883 en général. Le certificat du broker est vérifié avec les autorités du système, ou le fichier ci-dessous.', 'Usually port 8883. The broker certificate is checked against the system authorities, or the file below.')}</span>
+            {t('mqttSettings.encryptedConnectionTLS')}
+            <span className="block text-xs text-muted">{t('mqttSettings.usuallyPort8883TheBroker')}</span>
           </span>
         </label>
         {f.tls && (
           <label className="text-xs font-medium text-muted sm:col-span-2">
-            {t("Certificat d'autorité (facultatif, broker auto-signé)", "Authority certificate (optional, self-signed broker)")}
+            {t('mqttSettings.authorityCertificateOptionalSelfSigned')}
             <input className={`${inputCls} font-mono`} value={f.caFile} placeholder="/home/user/mqtt-ca.crt" spellCheck={false} onChange={(e) => set({ caFile: e.target.value })} />
-            <span className="mt-1 block font-normal">{t("Chemin d'un fichier PEM sur la machine de RustNVR.", "Path of a PEM file on the RustNVR machine.")}</span>
+            <span className="mt-1 block font-normal">{t('mqttSettings.pathOfAPEMFile')}</span>
           </label>
         )}
         <label className="text-xs font-medium text-muted">
-          {t('Utilisateur', 'User')}
+          {t('mqttSettings.user')}
           <input className={inputCls} value={f.username} autoComplete="off" onChange={(e) => set({ username: e.target.value })} />
         </label>
         <div />
         <label className="text-xs font-medium text-muted">
-          {t('Mot de passe', 'Password')}
+          {t('common.password')}
           <input
             className={inputCls}
             type="password"
             autoComplete="new-password"
             value={f.password}
             disabled={f.clearPassword}
-            placeholder={v.has_password ? t('Inchangé (laisser vide pour conserver)', 'Unchanged (leave empty to keep)') : t('Aucun', 'None')}
+            placeholder={v.has_password ? t('mqttSettings.unchangedLeaveEmptyToKeep') : t('common.none')}
             onChange={(e) => set({ password: e.target.value })}
           />
           {v.has_password && (
             <span className="mt-1 flex items-center gap-2 font-normal">
               <input type="checkbox" className="size-3.5 accent-accent" checked={f.clearPassword} onChange={(e) => set({ clearPassword: e.target.checked, password: '' })} />
-              {t('Supprimer le mot de passe enregistré', 'Delete the saved password')}
+              {t('mqttSettings.deleteTheSavedPassword')}
             </span>
           )}
         </label>
       </div>
 
       <details className="text-sm">
-        <summary className="cursor-pointer text-xs text-muted hover:text-fg">{t('Réglages avancés', 'Advanced settings')}</summary>
+        <summary className="cursor-pointer text-xs text-muted hover:text-fg">{t('mqttSettings.advancedSettings')}</summary>
         <div className="mt-3 grid gap-4 sm:grid-cols-2">
           <label className="text-xs font-medium text-muted">
-            {t('Identifiant client', 'Client identifier')}
+            {t('mqttSettings.clientIdentifier')}
             <input className={inputCls} value={f.client_id} onChange={(e) => set({ client_id: e.target.value })} />
           </label>
           <label className="text-xs font-medium text-muted">
-            {t('Préfixe des topics', 'Topic prefix')}
+            {t('mqttSettings.topicPrefix')}
             <input className={`${inputCls} font-mono`} value={f.topic_prefix} onChange={(e) => set({ topic_prefix: e.target.value })} />
           </label>
           <label className="flex items-start gap-2 text-sm sm:col-span-2">
             <input type="checkbox" className="mt-0.5 size-4 accent-accent" checked={f.discovery} onChange={(e) => set({ discovery: e.target.checked })} />
             <span>
-              {t('Découverte automatique Home Assistant', 'Home Assistant discovery')}
-              <span className="block text-xs text-muted">{t('Chaque caméra apparaît comme un appareil : mouvement, connexion, enregistrement, interrupteur de détection et image du dernier mouvement.', 'Each camera appears as a device: motion, connection, recording, detection switch and picture of the last motion.')}</span>
+              {t('mqttSettings.homeAssistantDiscovery')}
+              <span className="block text-xs text-muted">{t('mqttSettings.eachCameraAppearsAsA')}</span>
             </span>
           </label>
           <label className="text-xs font-medium text-muted">
-            {t('Préfixe de découverte', 'Discovery prefix')}
+            {t('mqttSettings.discoveryPrefix')}
             <input className={`${inputCls} font-mono`} value={f.discovery_prefix} disabled={!f.discovery} onChange={(e) => set({ discovery_prefix: e.target.value })} />
+          </label>
+        </div>
+      </details>
+
+      <details className="text-sm" open={v.clips.enabled ? true : undefined}>
+        <summary className="cursor-pointer text-xs text-muted hover:text-fg">{t('mqttSettings.eventClipsHomeAssistantWebhooks')}</summary>
+        <div className="mt-3 grid gap-4 sm:grid-cols-3">
+          <label className="flex items-start gap-2 text-sm sm:col-span-3">
+            <input type="checkbox" className="mt-0.5 size-4 accent-accent" checked={f.clips} onChange={(e) => set({ clips: e.target.checked })} />
+            <span>
+              {t('mqttSettings.makeAVideoClipOf')}
+              <span className="block text-xs text-muted">
+                {t(
+                  'mqttSettings.afterTheEndOfThe',
+                )}
+              </span>
+            </span>
+          </label>
+          <label className="text-xs font-medium text-muted">
+            {t('mqttSettings.secondsBeforeTheStart')}
+            <input className={inputCls} inputMode="numeric" value={f.clipBefore} disabled={!f.clips} onChange={(e) => set({ clipBefore: e.target.value })} />
+          </label>
+          <label className="text-xs font-medium text-muted">
+            {t('mqttSettings.secondsAfterTheEnd')}
+            <input className={inputCls} inputMode="numeric" value={f.clipAfter} disabled={!f.clips} onChange={(e) => set({ clipAfter: e.target.value })} />
+          </label>
+          <label className="text-xs font-medium text-muted">
+            {t('mqttSettings.longestClipS')}
+            <input className={inputCls} inputMode="numeric" value={f.clipMax} disabled={!f.clips} onChange={(e) => set({ clipMax: e.target.value })} />
+          </label>
+          <label className="text-xs font-medium text-muted">
+            {t('mqttSettings.resolution')}
+            <select className={inputCls} value={f.clipHeight} disabled={!f.clips} onChange={(e) => set({ clipHeight: Number(e.target.value) })}>
+              {CLIP_HEIGHTS.map((h) => (
+                <option key={h} value={h}>{h === 0 ? t('mqttSettings.theCameras') : `${h} ${t('mqttSettings.lines')}`}</option>
+              ))}
+            </select>
+          </label>
+          <label className="text-xs font-medium text-muted">
+            {t('mqttSettings.largestClipMB')}
+            <input className={inputCls} inputMode="numeric" value={f.clipMb} disabled={!f.clips} onChange={(e) => set({ clipMb: e.target.value })} />
+          </label>
+          <label className="text-xs font-medium text-muted">
+            {t('mqttSettings.keptDays')}
+            <input className={inputCls} inputMode="numeric" value={f.clipDays} disabled={!f.clips} onChange={(e) => set({ clipDays: e.target.value })} />
+          </label>
+          <label className="text-xs font-medium text-muted sm:col-span-3">
+            {t('mqttSettings.addressOfRustNVRAsHome')}
+            <input className={`${inputCls} font-mono`} value={f.clipBase} disabled={!f.clips} placeholder="http://192.168.1.20:8080" spellCheck={false} onChange={(e) => set({ clipBase: e.target.value })} />
+            <span className="mt-1 block font-normal">{t('mqttSettings.withoutItTheClipAddress')}</span>
           </label>
         </div>
       </details>
 
       {error && <p className="rounded-md border border-err/40 bg-err/10 px-3 py-2 text-sm text-err">{error}</p>}
       <div className="flex flex-wrap items-center gap-3">
-        <Button variant="primary" icon={<Save className="size-4" />} disabledReason={viewerReason ?? problems[0] ?? (form === null ? t('Aucun changement.', 'No change.') : busy ? t('Enregistrement…', 'Saving…') : null)} onClick={() => void save()}>
-          {t('Enregistrer et se connecter', 'Save and connect')}
+        <Button variant="primary" icon={<Save className="size-4" />} disabledReason={viewerReason ?? problems[0] ?? (form === null ? t('common.noChange') : busy ? t('common.saving') : null)} onClick={() => void save()}>
+          {t('mqttSettings.saveAndConnect')}
         </Button>
         <span className="text-xs text-muted">
-          {t('Topics : ', 'Topics: ')}<code>{f.topic_prefix || 'rustnvr'}/&lt;caméra&gt;/motion</code>, <code>…/status</code>, <code>…/snapshot</code>, <code>…/motion_detection/set</code>{t(' (ON/OFF).', ' (ON/OFF).')}
+          {t('mqttSettings.topics')}<code>{f.topic_prefix || 'rustnvr'}/&lt;caméra&gt;/motion</code>, <code>…/status</code>, <code>…/snapshot</code>, <code>…/motion_detection/set</code>{t('mqttSettings.oNOFF')}
         </span>
       </div>
     </div>

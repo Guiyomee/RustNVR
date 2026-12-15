@@ -56,7 +56,7 @@ export function ZoneEditor({
           preserveAspectRatio="none"
           className={`absolute inset-0 h-full w-full touch-none ${current && !disabled ? 'cursor-crosshair' : ''}`}
           role="application"
-          aria-label={t('Éditeur de zones : cliquez pour ajouter un point à la zone sélectionnée', 'Zone editor: click to add a point to the selected zone')}
+          aria-label={t('zoneEditor.zoneEditorClickToAdd')}
           onPointerDown={(e) => {
             if (disabled || drag || !current || e.target !== e.currentTarget || current.points.length >= MAX_POINTS) return
             const p = toNorm(e)
@@ -99,7 +99,7 @@ export function ZoneEditor({
           })}
         </svg>
         {zones.length === 0 && (
-          <p className="pointer-events-none absolute bottom-2 left-2 rounded bg-bg/80 px-2 py-1 text-xs text-muted">{t("Aucune zone : toute l'image est analysée.", "No zone: the whole picture is analysed.")}</p>
+          <p className="pointer-events-none absolute bottom-2 left-2 rounded bg-bg/80 px-2 py-1 text-xs text-muted">{t('zoneEditor.noZoneTheWholePicture')}</p>
         )}
       </div>
 
@@ -114,7 +114,7 @@ export function ZoneEditor({
               >
                 <span className="size-3 rounded-sm" style={{ background: COLORS[i % COLORS.length] }} aria-hidden />
                 <span className="flex-1 truncate">{z.name}</span>
-                <span className={`text-xs ${z.points.length < 3 ? 'text-warn' : 'text-muted'}`}>{z.points.length}{t(' pts', ' pts')}</span>
+                <span className={`text-xs ${z.points.length < 3 ? 'text-warn' : 'text-muted'}`}>{z.points.length}{t('zoneEditor.pts')}</span>
               </button>
             </li>
           ))}
@@ -122,7 +122,7 @@ export function ZoneEditor({
         {current && (
           <div className="space-y-3 rounded-md border border-line p-3">
             <label className="block text-xs text-muted">
-              {t('Nom', 'Name')}
+              {t('common.name')}
               <input
                 className="mt-1 h-8 w-full rounded border border-line bg-bg-2 px-2 text-sm text-fg"
                 value={current.name}
@@ -132,7 +132,7 @@ export function ZoneEditor({
               />
             </label>
             <label className="block text-xs text-muted">
-              {t('Sensibilité dans cette zone : ', 'Sensitivity in this zone: ')}<span className="tabular text-fg">{current.sensitivity}</span>
+              {t('zoneEditor.sensitivityInThisZone')}<span className="tabular text-fg">{current.sensitivity}</span>
               <input
                 type="range"
                 min={1}
@@ -145,7 +145,7 @@ export function ZoneEditor({
             </label>
             {objects.length > 0 && (
               <div className="text-xs text-muted">
-                {t('Objets qui ne comptent que dans cette zone', 'Objects that only count in this zone')}
+                {t('zoneEditor.objectsThatOnlyCountIn')}
                 <div className="mt-1 flex flex-wrap gap-1.5">
                   {[...new Set([...objects, ...(current.objects ?? [])])].map((label) => {
                     const on = (current.objects ?? []).includes(label)
@@ -168,29 +168,29 @@ export function ZoneEditor({
                     )
                   })}
                 </div>
-                <span className="mt-1 block">{t("Par exemple « Personne » pour une allée : une personne n'est alors gardée que si ses pieds sont dans une zone où elle est cochée. Les objets cochés nulle part comptent dans toutes les zones, jamais en dehors.", "For example « Person » for a path: a person is then only kept if their feet are in a zone where it is ticked. Objects ticked nowhere count in every zone, never outside.")}</span>
+                <span className="mt-1 block">{t('zoneEditor.forExamplePersonForA')}</span>
               </div>
             )}
             <div className="flex flex-wrap gap-2">
               <Button
                 size="sm"
                 icon={<Undo2 className="size-3.5" />}
-                disabledReason={disabled ? t('Lecture seule.', 'Read only.') : current.points.length ? null : t('Aucun point à retirer.', 'No point to remove.')}
+                disabledReason={disabled ? t('zoneEditor.readOnly') : current.points.length ? null : t('zoneEditor.noPointToRemove')}
                 onClick={() => update(selected, (z) => ({ ...z, points: z.points.slice(0, -1) }))}
               >
-                {t('Dernier point', 'Last point')}
+                {t('zoneEditor.lastPoint')}
               </Button>
               <Button
                 size="sm"
                 variant="danger"
                 icon={<Trash className="size-3.5" />}
-                disabledReason={disabled ? t('Lecture seule.', 'Read only.') : null}
+                disabledReason={disabled ? t('zoneEditor.readOnly') : null}
                 onClick={() => {
                   onChange(zones.filter((_, k) => k !== selected))
                   setSelected(0)
                 }}
               >
-                {t('Supprimer', 'Delete')}
+                {t('common.delete')}
               </Button>
             </div>
           </div>
@@ -198,16 +198,16 @@ export function ZoneEditor({
         <Button
           size="sm"
           icon={<Plus className="size-3.5" />}
-          disabledReason={disabled ? t('Lecture seule.', 'Read only.') : zones.length >= MAX_ZONES ? t(`${MAX_ZONES} zones au maximum.`, `${MAX_ZONES} zones at most.`) : null}
+          disabledReason={disabled ? t('zoneEditor.readOnly') : zones.length >= MAX_ZONES ? t('zoneEditor.mAXZONESZonesAtMost', { MAX_ZONES }) : null}
           onClick={() => {
-            onChange([...zones, { name: t(`Zone ${zones.length + 1}`, `Zone ${zones.length + 1}`), points: [], sensitivity: 50 }])
+            onChange([...zones, { name: t('zoneEditor.zoneZones', { zones: zones.length + 1 }), points: [], sensitivity: 50 }])
             setSelected(zones.length)
           }}
         >
-          {t('Nouvelle zone', 'New zone')}
+          {t('zoneEditor.newZone')}
         </Button>
         <p className="text-xs text-muted">
-          {t("Cliquez sur l'image pour ajouter des points (3 au minimum) ; faites glisser un point pour le déplacer. Le mouvement n'est compté que dans les zones.", "Click on the picture to add points (3 at least); drag a point to move it. Motion only counts inside the zones.")}
+          {t('zoneEditor.clickOnThePictureTo')}
         </p>
       </div>
     </div>

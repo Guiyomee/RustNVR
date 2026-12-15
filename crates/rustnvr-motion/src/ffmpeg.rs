@@ -38,13 +38,16 @@ pub fn analysis_size(params: &VideoParams, max_width: u32) -> (u32, u32) {
     (w, h)
 }
 
-/// Common arguments. `live`: the input never ends, deliver pictures without
-/// buffering (with a finite input, `nobuffer` makes FFmpeg output nothing).
-fn base_args(live: bool) -> Vec<String> {
-    let nobuffer: &[&str] = if live { &["-fflags", "nobuffer"] } else { &[] };
+/// Common arguments: fragmented MP4 on standard input, its first video track.
+///
+/// Never `-fflags nobuffer`: FFmpeg reads the first frame (the key frame) to
+/// find the stream's parameters and, with `nobuffer`, throws it away. The
+/// decoder then starts on frames that refer to it: H.265 pictures came out
+/// damaged until the next key frame (« Could not find ref with POC 0 »),
+/// which the motion detection took for motion and graphics cards refused.
+fn base_args() -> Vec<String> {
     ["-hide_banner", "-nostats", "-loglevel", "error"]
         .iter()
-        .chain(nobuffer)
         .chain(&[
             "-probesize",
             "32",
@@ -66,7 +69,7 @@ fn base_args(live: bool) -> Vec<String> {
 
 /// Arguments decoding to `w`×`h` grey pictures, `fps` per second, on stdout.
 pub fn grey_args(fps: u32, w: u32, h: u32) -> Vec<String> {
-    let mut a = base_args(true);
+    let mut a = base_args();
     a.extend([
         "-vf".to_owned(),
         format!("fps={fps},scale={w}:{h}:flags=area,format=gray"),
@@ -86,16 +89,19 @@ pub fn grey_args(fps: u32, w: u32, h: u32) -> Vec<String> {
 /// that reference the previous group of pictures). JPEG needs full-range
 /// YUV, which recent FFmpeg versions no longer convert implicitly.
 /// FFmpeg filters blacking out the privacy masks (`[x1, y1, x2, y2]`,
-/// picture fractions), joined with commas; empty without masks.
+/// picture fractions), joined with commas; empty without masks. Each box is
+/// rounded outwards to whole pixels: a mask never leaves a line of its edge
+/// visible (the bands of a polygonal mask meet without a gap).
 pub fn mask_filters(masks: &[[f32; 4]]) -> String {
+    let down = |v: f32| (v.clamp(0.0, 1.0) * 10_000.0).floor() / 10_000.0;
+    let up = |v: f32| (v.clamp(0.0, 1.0) * 10_000.0).ceil() / 10_000.0;
     masks
         .iter()
-        .map(|m| {
-            let [x1, y1, x2, y2] = m.map(|v| v.clamp(0.0, 1.0));
+        .filter(|m| m[2] > m[0] && m[3] > m[1])
+        .map(|&[x1, y1, x2, y2]| {
+            let (x1, y1, x2, y2) = (down(x1), down(y1), up(x2), up(y2));
             format!(
-                "drawbox=x=iw*{x1:.4}:y=ih*{y1:.4}:w=iw*{:.4}:h=ih*{:.4}:color=black:t=fill",
-                (x2 - x1).max(0.0),
-                (y2 - y1).max(0.0)
+                "drawbox=x=floor(iw*{x1:.4}):y=floor(ih*{y1:.4}):w=ceil(iw*{x2:.4})-floor(iw*{x1:.4}):h=ceil(ih*{y2:.4})-floor(ih*{y1:.4}):color=black:t=fill"
             )
         })
         .collect::<Vec<_>>()
@@ -103,7 +109,64 @@ pub fn mask_filters(masks: &[[f32; 4]]) -> String {
 }
 
 fn snapshot_args(max_width: u32, masks: &[[f32; 4]]) -> Vec<String> {
-    picture_args(base_args(false), max_width, masks)
+    picture_args(base_args(), max_width, masks, None)
+}
+
+/// Smallest side of a zoomed picture, in pixels of the stream: about what
+/// the AI models take in (416 or 640), so that a zoom never makes a picture
+/// smaller than the model.
+const ZOOM_MIN_SIDE: f32 = 416.0;
+/// The zoom is worth it only if it enlarges the moving thing at least this
+/// much over the whole picture.
+const ZOOM_MIN_GAIN: f32 = 1.5;
+
+/// A square of the `width` × `height` picture around the motion `area`
+/// (fractions), for the AI to look closer: twice the size of the area,
+/// at least [`ZOOM_MIN_SIDE`] pixels, kept inside the picture. `None`
+/// when twice the area does not fit in the picture (large motion) or the
+/// square would not enlarge the moving thing [`ZOOM_MIN_GAIN`] times (small
+/// picture): the whole picture is as good then.
+pub fn zoom_region(area: [f32; 4], width: u32, height: u32) -> Option<[f32; 4]> {
+    let (w, h) = (width as f32, height as f32);
+    if w < 1.0 || h < 1.0 {
+        return None;
+    }
+    let [x1, y1, x2, y2] = area.map(|v| v.clamp(0.0, 1.0));
+    if x2 <= x1 || y2 <= y1 {
+        return None;
+    }
+    let wanted = ((x2 - x1) * w).max((y2 - y1) * h) * 2.0;
+    if wanted > w.min(h) {
+        // Large motion: the whole picture shows it well enough.
+        return None;
+    }
+    let side = wanted.max(ZOOM_MIN_SIDE).min(w.min(h));
+    if w.max(h) / side < ZOOM_MIN_GAIN {
+        return None;
+    }
+    let (cx, cy) = ((x1 + x2) / 2.0 * w, (y1 + y2) / 2.0 * h);
+    let left = (cx - side / 2.0).clamp(0.0, w - side);
+    let top = (cy - side / 2.0).clamp(0.0, h - side);
+    Some([left / w, top / h, (left + side) / w, (top + side) / h])
+}
+
+/// The current picture of a live stream cropped to the square of
+/// [`zoom_region`] around the motion `area`, as a JPEG at most `max_width`
+/// wide, `masks` blacked out first. `Ok(None)` when a zoom would not help.
+/// Returns the region taken (fractions of the whole picture).
+pub async fn zoomed_jpeg(
+    ffmpeg: &str,
+    source: &LiveTap,
+    area: [f32; 4],
+    max_width: u32,
+    masks: &[[f32; 4]],
+) -> Result<Option<(Bytes, [f32; 4])>, String> {
+    let (input, width, height) = tap_input(source)?;
+    let Some(region) = zoom_region(area, width, height) else {
+        return Ok(None);
+    };
+    let args = picture_args(base_args(), max_width, masks, Some(region));
+    Ok(Some((jpeg_from(ffmpeg, &args, input).await?, region)))
 }
 
 /// Arguments reading one JPEG (a photo given by the camera) on stdin and
@@ -127,20 +190,34 @@ fn photo_args(max_width: u32, masks: &[[f32; 4]]) -> Vec<String> {
         input.iter().map(|s| (*s).to_owned()).collect(),
         max_width,
         masks,
+        None,
     )
 }
 
-/// `input` arguments followed by the masks, the size and the JPEG output.
-fn picture_args(mut a: Vec<String>, max_width: u32, masks: &[[f32; 4]]) -> Vec<String> {
+/// `input` arguments followed by the masks, the `crop` (fractions), the
+/// size and the JPEG output.
+fn picture_args(
+    mut a: Vec<String>,
+    max_width: u32,
+    masks: &[[f32; 4]],
+    crop: Option<[f32; 4]>,
+) -> Vec<String> {
     let hide = mask_filters(masks);
     let hide = if hide.is_empty() {
         hide
     } else {
         format!("{hide},")
     };
+    let crop = crop.map_or_else(String::new, |[x1, y1, x2, y2]| {
+        format!(
+            "crop=floor(iw*{:.4}):floor(ih*{:.4}):floor(iw*{x1:.4}):floor(ih*{y1:.4}),",
+            x2 - x1,
+            y2 - y1
+        )
+    });
     a.extend([
         "-vf".to_owned(),
-        format!("{hide}scale='min({max_width},iw)':-2:out_range=full,format=yuvj420p"),
+        format!("{hide}{crop}scale='min({max_width},iw)':-2:out_range=full,format=yuvj420p"),
         "-f".to_owned(),
         "image2pipe".to_owned(),
         "-c:v".to_owned(),
@@ -293,11 +370,19 @@ pub async fn snapshot_jpeg(
     max_width: u32,
     masks: &[[f32; 4]],
 ) -> Result<Bytes, String> {
+    let (input, _, _) = tap_input(source)?;
+    jpeg_from(ffmpeg, &snapshot_args(max_width, masks), input).await
+}
+
+/// The frames kept by `source` since its last key frame as an fMP4 input
+/// for FFmpeg, with the picture width and height.
+fn tap_input(source: &LiveTap) -> Result<(Vec<u8>, u32, u32), String> {
     let (frames, rx) = source.subscribe();
     drop(rx);
     let Some(first) = frames.first() else {
         return Err("aucune image récente (caméra hors ligne ?)".to_owned());
     };
+    let (width, height) = (first.params.width, first.params.height);
     let mut input = fmp4::init_segment(&first.params);
     let mut muxer = LiveMuxer::tolerant(first);
     for f in frames {
@@ -310,7 +395,7 @@ pub async fn snapshot_jpeg(
     if let Some(b) = muxer.finish() {
         input.extend_from_slice(&b);
     }
-    jpeg_from(ffmpeg, &snapshot_args(max_width, masks), input).await
+    Ok((input, width, height))
 }
 
 /// The first key frame kept by `source`, as an fMP4 input for FFmpeg (one
@@ -339,7 +424,7 @@ pub(crate) async fn raw_picture(
     height: u32,
     input: Vec<u8>,
 ) -> Result<Vec<u8>, String> {
-    let mut args = base_args(false);
+    let mut args = base_args();
     args.extend([
         "-frames:v".to_owned(),
         "1".to_owned(),
@@ -574,13 +659,62 @@ mod tests {
     }
 
     #[test]
+    fn zoom_region_around_small_motion_only() {
+        // A cat of 70×50 pixels in a 2304×1296 picture: a square of 416
+        // pixels around it (twice its size is smaller than that).
+        let area = [
+            1000.0 / 2304.0,
+            600.0 / 1296.0,
+            1070.0 / 2304.0,
+            650.0 / 1296.0,
+        ];
+        let [x1, y1, x2, y2] = zoom_region(area, 2304, 1296).expect("zoom");
+        let px = |v: f32, n: f32| (v * n).round();
+        assert_eq!(px(x2, 2304.0) - px(x1, 2304.0), 416.0);
+        assert_eq!(px(y2, 1296.0) - px(y1, 1296.0), 416.0);
+        // Centred on the motion.
+        assert_eq!(px(x1, 2304.0), 827.0);
+        assert_eq!(px(y1, 1296.0), 417.0);
+        // Near a corner: shifted inside the picture.
+        let corner = zoom_region([0.0, 0.0, 0.01, 0.01], 2304, 1296).expect("zoom");
+        assert_eq!(corner[0], 0.0);
+        assert_eq!(corner[1], 0.0);
+        let far = zoom_region([0.99, 0.99, 1.0, 1.0], 2304, 1296).expect("zoom");
+        assert!(
+            (far[2] - 1.0).abs() < 1e-6 && (far[3] - 1.0).abs() < 1e-6,
+            "{far:?}"
+        );
+        // Large motion, or a small picture (a sub-stream): no zoom.
+        assert_eq!(zoom_region([0.2, 0.2, 0.7, 0.9], 2304, 1296), None);
+        assert_eq!(zoom_region([0.4, 0.4, 0.45, 0.45], 400, 300), None);
+        // An empty area.
+        assert_eq!(zoom_region([0.5, 0.5, 0.5, 0.6], 2304, 1296), None);
+    }
+
+    #[test]
+    fn zoom_crops_after_masks_and_before_scaling() {
+        let args = picture_args(
+            base_args(),
+            640,
+            &[[0.0, 0.0, 0.1, 0.1]],
+            Some([0.25, 0.5, 0.5, 1.0]),
+        );
+        let vf = &args[args.iter().position(|a| a == "-vf").expect("-vf") + 1];
+        assert!(vf.starts_with("drawbox="), "{vf}");
+        assert!(
+            vf.contains(",crop=floor(iw*0.2500):floor(ih*0.5000):floor(iw*0.2500):floor(ih*0.5000),scale='min(640,iw)'"),
+            "{vf}"
+        );
+    }
+
+    #[test]
     fn masks_are_filled_before_scaling() {
         assert_eq!(mask_filters(&[]), "");
         let args = snapshot_args(640, &[[0.5, 0.0, 1.0, 0.25]]);
         let vf = &args[args.iter().position(|a| a == "-vf").expect("-vf") + 1];
         assert!(
             vf.starts_with(
-                "drawbox=x=iw*0.5000:y=ih*0.0000:w=iw*0.5000:h=ih*0.2500:color=black:t=fill,scale="
+                "drawbox=x=floor(iw*0.5000):y=floor(ih*0.0000):w=ceil(iw*1.0000)-floor(iw*0.5000):h=ceil(ih*0.2500)-floor(ih*0.0000):color=black:t=fill,scale="
             ),
             "{vf}"
         );
@@ -688,6 +822,120 @@ mod tests {
             grey_args(5, 320, 180)
                 .iter()
                 .any(|a| a == "fps=5,scale=320:180:flags=area,format=gray")
+        );
+    }
+
+    /// Fragmented H.265 MP4 (a key frame every 2 s) read from a pipe with
+    /// the detection's arguments decodes from its first key frame: with
+    /// `-fflags nobuffer`, FFmpeg threw that frame away and the first
+    /// pictures came out damaged (« Could not find ref with POC 0 »), seen
+    /// as motion. Skipped without FFmpeg or libx265.
+    #[test]
+    fn the_detection_input_keeps_the_first_key_frame() {
+        let source = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x180:rate=10",
+            ])
+            .args([
+                "-t",
+                "4",
+                "-c:v",
+                "libx265",
+                "-x265-params",
+                "keyint=20:min-keyint=20:log-level=error",
+            ])
+            .args([
+                "-tag:v",
+                "hvc1",
+                "-movflags",
+                "frag_every_frame+empty_moov+default_base_moof",
+            ])
+            .args(["-f", "mp4", "-"])
+            .output();
+        let Some(source) = source
+            .ok()
+            .filter(|o| o.status.success() && !o.stdout.is_empty())
+        else {
+            eprintln!("FFmpeg or libx265 missing: skipped");
+            return;
+        };
+        let mut child = std::process::Command::new("ffmpeg")
+            .args(grey_args(5, 320, 180))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("ffmpeg runs");
+        let mut stdin = child.stdin.take().expect("stdin");
+        let input = source.stdout;
+        let writer = std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = stdin.write_all(&input);
+        });
+        let out = child.wait_with_output().expect("ffmpeg ends");
+        writer.join().expect("writer");
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{errors}");
+        assert!(!errors.contains("Could not find ref"), "{errors}");
+        assert!(errors.trim().is_empty(), "{errors}");
+        assert_eq!(out.stdout.len() % (320 * 180), 0);
+        assert!(
+            out.stdout.len() / (320 * 180) >= 19,
+            "{} pictures",
+            out.stdout.len() / (320 * 180)
+        );
+    }
+
+    /// A polygonal mask blacked out by FFmpeg on a white picture (skipped
+    /// without FFmpeg): no pixel of the polygon stays white.
+    #[test]
+    fn a_polygon_mask_hides_every_pixel_of_the_polygon() {
+        let mask = rustnvr_core::PrivacyMask {
+            name: "toit".into(),
+            rect: [0.1, 0.1, 0.9, 0.8],
+            points: vec![[0.5, 0.1], [0.9, 0.5], [0.6, 0.8], [0.1, 0.6]],
+        };
+        let (w, h) = (320usize, 180usize);
+        let out = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .arg(format!("color=white:size={w}x{h}"))
+            .args(["-frames:v", "1", "-vf"])
+            .arg(format!("{},format=gray", mask_filters(&mask.rects())))
+            .args(["-f", "rawvideo", "-"])
+            .output();
+        let Some(out) = out.ok().filter(|o| o.status.success()) else {
+            eprintln!("FFmpeg missing: skipped");
+            return;
+        };
+        assert_eq!(out.stdout.len(), w * h);
+        let mut hidden_outside = 0;
+        for y in 0..h {
+            for x in 0..w {
+                // Four points inside the pixel: any in the polygon counts.
+                let touched =
+                    [(0.2, 0.2), (0.8, 0.2), (0.2, 0.8), (0.8, 0.8)]
+                        .iter()
+                        .any(|&(dx, dy)| {
+                            mask.contains((x as f32 + dx) / w as f32, (y as f32 + dy) / h as f32)
+                        });
+                let value = out.stdout[y * w + x];
+                if touched {
+                    assert!(value < 32, "pixel ({x}, {y}) of the polygon shows: {value}");
+                } else if value < 32 {
+                    hidden_outside += 1;
+                }
+            }
+        }
+        // Wider than the polygon along its slanted sides, but not the box.
+        let polygon_area = 0.5 * 0.7 * 0.8 * (w * h) as f64;
+        assert!(
+            f64::from(hidden_outside) < polygon_area * 0.25,
+            "{hidden_outside} pixels hidden outside"
         );
     }
 }

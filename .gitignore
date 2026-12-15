@@ -19,3 +19,10 @@ compose.override.yaml
 /crates/retina/Cargo.lock
 # Claude Code settings of one machine.
 /.claude/settings.local.json
+
+# Obsidian vault settings (docs/ opened as a vault): personal.
+.obsidian/
+.trash/
+
+# Claude Code MCP servers (may hold tokens)
+.mcp.json

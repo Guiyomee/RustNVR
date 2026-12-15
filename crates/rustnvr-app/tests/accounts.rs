@@ -109,6 +109,37 @@ async fn accounts_sessions_and_roles() {
     let r = http(addr, "GET", "/api/v1/health", None, "").await;
     assert_eq!((r.status, r.body["status"].as_str()), (200, Some("ok")));
     assert!(!r.headers.to_ascii_lowercase().contains("www-authenticate"));
+    // And the translation files next to the configuration (the login page is
+    // translated too).
+    std::fs::create_dir_all(dir.path().join("lang")).unwrap();
+    std::fs::write(
+        dir.path().join("lang/da.json"),
+        r#"{"common.cancel":"Annuller","common.close":"","language.name":"Dansk"}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("lang/notes.json"), r#"{"a.b":"x"}"#).unwrap();
+    let r = http(addr, "GET", "/api/v1/languages", None, "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        r.body["languages"],
+        serde_json::json!([{ "code": "da", "name": "Dansk", "translated": 2 }])
+    );
+    let r = http(addr, "GET", "/api/v1/languages/da", None, "").await;
+    assert_eq!(
+        (r.status, r.body["common.cancel"].as_str()),
+        (200, Some("Annuller"))
+    );
+    for missing in [
+        "/api/v1/languages/notes",
+        "/api/v1/languages/de",
+        "/api/v1/languages/da.json",
+    ] {
+        assert_eq!(
+            http(addr, "GET", missing, None, "").await.status,
+            404,
+            "{missing}"
+        );
+    }
     assert_eq!(
         http(addr, "GET", "/api/v1/cameras", None, &admin)
             .await

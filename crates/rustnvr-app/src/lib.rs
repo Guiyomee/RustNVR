@@ -8,6 +8,8 @@ pub mod backup;
 pub mod camera_store;
 pub mod captures;
 pub mod logging;
+pub mod mcp_bridge;
+pub mod mcp_store;
 pub mod mqtt_store;
 pub mod nvr;
 pub mod storage_store;

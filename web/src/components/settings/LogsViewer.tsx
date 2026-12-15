@@ -14,10 +14,10 @@ const KEPT = 2000
 const REFRESH_MS = 2000
 
 const LEVELS: { value: LogLevel; label: string }[] = [
-  { value: 'error', label: t('Erreurs', 'Errors') },
-  { value: 'warn', label: t('Avertissements', 'Warnings') },
-  { value: 'info', label: t('Infos', 'Info') },
-  { value: 'debug', label: t('Détails', 'Details') },
+  { value: 'error', label: t('logsViewer.errors') },
+  { value: 'warn', label: t('logsViewer.warnings') },
+  { value: 'info', label: t('logsViewer.info') },
+  { value: 'debug', label: t('logsViewer.details') },
 ]
 
 const LEVEL_STYLE: Record<LogLevel, string> = {
@@ -28,7 +28,7 @@ const LEVEL_STYLE: Record<LogLevel, string> = {
   trace: 'text-muted',
 }
 
-const LEVEL_TAG: Record<LogLevel, string> = { error: t('ERREUR', 'ERROR'), warn: t('ALERTE', 'WARNING'), info: 'INFO', debug: t('DÉTAIL', 'DETAIL'), trace: 'TRACE' }
+const LEVEL_TAG: Record<LogLevel, string> = { error: t('logsViewer.eRROR'), warn: t('logsViewer.wARNING'), info: 'INFO', debug: t('logsViewer.dETAIL'), trace: 'TRACE' }
 
 function time(ms: number): string {
   return new Date(ms).toLocaleTimeString(locale(), { hour12: false }) + `.${String(ms % 1000).padStart(3, '0')}`
@@ -88,30 +88,30 @@ export function LogsViewer() {
     return q ? entries.filter((e) => e.message.toLowerCase().includes(q) || e.target.toLowerCase().includes(q)) : entries
   }, [entries, search])
 
-  if (demo) return <p className="px-5 py-4 text-sm text-muted">{t('Indisponible en mode démo.', 'Not available in demo mode.')}</p>
-  if (user && user.role !== 'admin') return <p className="px-5 py-4 text-sm text-muted">{t('Le journal est réservé aux administrateurs.', 'The log is for administrators only.')}</p>
+  if (demo) return <p className="px-5 py-4 text-sm text-muted">{t('common.notAvailableInDemoMode')}</p>
+  if (user && user.role !== 'admin') return <p className="px-5 py-4 text-sm text-muted">{t('logsViewer.theLogIsForAdministrators')}</p>
   const names = new Map(cameras.map((c) => [c.id, c.name]))
 
   return (
     <div className="space-y-3 px-5 py-4">
       <div className="flex flex-wrap items-center gap-3 text-sm">
-        <Segmented label={t('Niveau minimal', 'Minimum level')} options={LEVELS} value={level} onChange={setLevel} />
-        <select className="h-8 rounded-md border border-line bg-bg-2 px-2 text-sm" value={camera} onChange={(e) => setCamera(e.target.value)} aria-label={t('Caméra', 'Camera')}>
-          <option value="">{t('Toutes les caméras', 'All cameras')}</option>
+        <Segmented label={t('logsViewer.minimumLevel')} options={LEVELS} value={level} onChange={setLevel} />
+        <select className="h-8 rounded-md border border-line bg-bg-2 px-2 text-sm" value={camera} onChange={(e) => setCamera(e.target.value)} aria-label={t('common.camera')}>
+          <option value="">{t('logsViewer.allCameras')}</option>
           {cameras.map((c) => (
             <option key={c.id} value={c.id}>
               {c.name}
             </option>
           ))}
         </select>
-        <input className="h-8 w-56 rounded-md border border-line bg-bg-2 px-2 text-sm" placeholder={t('Rechercher…', 'Search…')} value={search} onChange={(e) => setSearch(e.target.value)} />
+        <input className="h-8 w-56 rounded-md border border-line bg-bg-2 px-2 text-sm" placeholder={t('logsViewer.search')} value={search} onChange={(e) => setSearch(e.target.value)} />
         <Button size="sm" icon={paused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />} onClick={() => setPaused(!paused)}>
-          {paused ? t('Reprendre', 'Resume') : t('Pause', 'Pause')}
+          {paused ? t('common.resume') : t('logsViewer.pause')}
         </Button>
         <Button size="sm" icon={<Trash2 className="size-3.5" />} onClick={() => setEntries([])}>
-          {t("Vider l'affichage", "Clear the view")}
+          {t('logsViewer.clearTheView')}
         </Button>
-        <span className="ml-auto text-xs text-muted tabular">{shown.length}{t(' message(s)', ' message(s)')}{paused ? t(' · en pause', ' · paused') : t(' · en direct', ' · live')}</span>
+        <span className="ml-auto text-xs text-muted tabular">{shown.length}{t('logsViewer.messageS')}{paused ? t('logsViewer.paused') : t('logsViewer.live')}</span>
       </div>
       {error && <p className="text-sm text-err">{error}</p>}
       <div
@@ -123,7 +123,7 @@ export function LogsViewer() {
         className="h-[60vh] overflow-auto rounded-md border border-line bg-bg-2 p-2 font-mono text-[12px] leading-5"
       >
         {shown.length === 0 ? (
-          <p className="p-2 text-muted">{t('Aucun message pour ces filtres.', 'No message for these filters.')}</p>
+          <p className="p-2 text-muted">{t('logsViewer.noMessageForTheseFilters')}</p>
         ) : (
           shown.map((e) => (
             <div key={e.seq} className={`whitespace-pre-wrap break-words ${LEVEL_STYLE[e.level]}`}>
@@ -135,7 +135,7 @@ export function LogsViewer() {
         )}
       </div>
       <p className="text-xs text-muted">
-        {t('Les ', 'The ')}{KEPT}{t(" derniers messages depuis le démarrage, comme dans le journal de la console (jamais de mot de passe ni d'adresse complète de caméra). Les détails n'apparaissent que si RustNVR est lancé avec RUST_LOG=debug.", " latest messages since startup, as in the console log (never a password nor a full camera address). Details only appear when RustNVR runs with RUST_LOG=debug.")}
+        {t('logsViewer.the')}{KEPT}{t('logsViewer.latestMessagesSinceStartupAs')}
       </p>
     </div>
   )

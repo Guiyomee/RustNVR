@@ -72,10 +72,10 @@ async function apiRequest<T>(method: string, path: string, body: unknown, timeou
     })
   } catch (e) {
     if (controller.signal.aborted && controller.signal.reason === 'timeout') {
-      throw new ApiError('timeout', t(`Le serveur n'a pas répondu en ${timeoutMs / 1000} s`, `The server did not answer within ${timeoutMs / 1000} s`))
+      throw new ApiError('timeout', t('client.theServerDidNotAnswer', { timeoutMs: timeoutMs / 1000 }))
     }
     if (signal?.aborted) throw e
-    throw new ApiError('network', t('Serveur RustNVR injoignable', 'RustNVR server unreachable'))
+    throw new ApiError('network', t('client.rustNVRServerUnreachable'))
   } finally {
     window.clearTimeout(timer)
     signal?.removeEventListener('abort', onAbort)
@@ -86,10 +86,10 @@ async function apiRequest<T>(method: string, path: string, body: unknown, timeou
     // page takes over. Login routes report their own message below.
     if (response.status === 401 && !path.startsWith('/auth/')) {
       window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
-      throw new ApiError('auth', t('Authentification requise', 'Sign-in required'), 401)
+      throw new ApiError('auth', t('common.signInRequired'), 401)
     }
     let code: string | null = null
-    let message = t(`Erreur HTTP ${response.status}`, `HTTP error ${response.status}`)
+    let message = t('client.hTTPErrorStatus', { status: response.status })
     try {
       const body = (await response.json()) as ApiErrorBody
       code = body.error.code
@@ -100,10 +100,7 @@ async function apiRequest<T>(method: string, path: string, body: unknown, timeou
       // application firewall blocking PUT or DELETE). Other statuses keep
       // the generic message.
       if (response.status === 403 || response.status === 405) {
-        message = t(
-          `Refusé avant d'arriver à RustNVR (HTTP ${response.status}) : un reverse proxy ou un pare-feu devant lui bloque cette requête (souvent les méthodes PUT ou DELETE).`,
-          `Refused before reaching RustNVR (HTTP ${response.status}): a reverse proxy or firewall in front of it blocks this request (often the PUT or DELETE methods).`,
-        )
+        message = t('client.refusedBeforeReachingRustNVRHTTP', { status: response.status })
       }
     }
     throw new ApiError('http', message, response.status, code)
@@ -115,7 +112,7 @@ async function apiRequest<T>(method: string, path: string, body: unknown, timeou
     const text = await response.text()
     return (text.trim() === '' ? null : JSON.parse(text)) as T
   } catch {
-    throw new ApiError('decode', t('Réponse du serveur illisible', 'Unreadable server answer'), response.status)
+    throw new ApiError('decode', t('client.unreadableServerAnswer'), response.status)
   }
 }
 

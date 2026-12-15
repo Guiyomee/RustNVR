@@ -11,8 +11,8 @@ export function SettingsSection({ title, description, available, children }: { t
           <h2 className="font-semibold">{title}</h2>
           {description && <p className="mt-1 text-sm text-muted">{description}</p>}
         </div>
-        {available === false && <Badge>{t('Non disponible', 'Not available')}</Badge>}
-        {available === true && <Badge tone="ok">{t('Actif', 'Active')}</Badge>}
+        {available === false && <Badge>{t('settingsSection.notAvailable')}</Badge>}
+        {available === true && <Badge tone="ok">{t('settingsSection.active')}</Badge>}
       </header>
       <div className="divide-y divide-line">{children}</div>
     </section>
@@ -26,7 +26,7 @@ export function SettingRow({ label, help, children, advanced = false }: { label:
       <div className="min-w-0 max-w-xl">
         <div className="flex items-center gap-2 text-sm font-medium">
           {label}
-          {advanced && <Badge>{t('Avancé', 'Advanced')}</Badge>}
+          {advanced && <Badge>{t('settingsSection.advanced')}</Badge>}
         </div>
         {help && <div className="mt-0.5 text-xs text-muted">{help}</div>}
       </div>

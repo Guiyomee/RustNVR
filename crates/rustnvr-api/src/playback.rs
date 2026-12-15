@@ -64,6 +64,18 @@ impl PlaybackConverter {
         }
     }
 
+    /// Directory of the event clips: next to the cache.
+    pub(crate) fn event_clip_dir(&self) -> PathBuf {
+        match self.dir.get() {
+            Some(dir) => dir.with_file_name(crate::EVENT_CLIPS_DIR),
+            None => std::env::temp_dir().join(format!(
+                "rustnvr-{}-{}",
+                crate::EVENT_CLIPS_DIR,
+                std::process::id()
+            )),
+        }
+    }
+
     fn dir(&self) -> PathBuf {
         self.dir
             .get()

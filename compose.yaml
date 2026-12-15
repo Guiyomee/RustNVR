@@ -18,6 +18,18 @@ services:
     restart: unless-stopped
     # Reaps the FFmpeg processes, forwards `docker stop`.
     init: true
+    # No Linux capability, and no way to gain one: RustNVR runs as uid 1000
+    # and needs none (a graphics card, a webcam or a Coral is reached through
+    # the group given below).
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # The system of the image cannot be changed: RustNVR writes only to
+    # /config and /data (and /tmp, in memory).
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
     # Host network: WebRTC (UDP), ONVIF camera discovery (multicast) and the
     # cameras reached as from the host. Without it (bridge), remove this line
     # and uncomment `ports`: the standard live view works, WebRTC and the

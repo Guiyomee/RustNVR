@@ -51,11 +51,11 @@ class PageBoundary extends Component<{ children: ReactNode; path: string }, { er
     if (!this.state.error) return this.props.children
     return (
       <Card>
-        <EmptyState title={t("Cette page n'a pas pu s'afficher", "This page could not be shown")}>
+        <EmptyState title={t('app.thisPageCouldNotBe')}>
           <span className="block">{this.state.error.message}</span>
           <span className="mt-3 block">
             <Button variant="primary" onClick={() => window.location.reload()}>
-              {t('Recharger', 'Reload')}
+              {t('app.reload')}
             </Button>
           </span>
         </EmptyState>
@@ -102,9 +102,9 @@ function Routes() {
   if (viewer && adminPage(path))
     page = (
       <Card>
-        <EmptyState title={t('Page réservée aux administrateurs', 'Page for administrators only')}>
+        <EmptyState title={t('app.pageForAdministratorsOnly')}>
           <Link to="/" className="text-accent hover:underline">
-            {t("Retour à la vue d'ensemble", "Back to the overview")}
+            {t('app.backToTheOverview')}
           </Link>
         </EmptyState>
       </Card>
@@ -122,9 +122,9 @@ function Routes() {
   else
     page = (
       <Card>
-        <EmptyState title={t('Page introuvable', 'Page not found')}>
+        <EmptyState title={t('app.pageNotFound')}>
           <Link to="/" className="text-accent hover:underline">
-            {t("Retour à la vue d'ensemble", "Back to the overview")}
+            {t('app.backToTheOverview')}
           </Link>
         </EmptyState>
       </Card>

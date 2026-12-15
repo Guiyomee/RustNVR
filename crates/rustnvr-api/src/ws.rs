@@ -189,7 +189,7 @@ async fn client(state: Arc<ApiState>, mut socket: WebSocket, mut who: Option<Pri
                     }
                 }
                 // The state of the destinations comes with `system`; the presence counts with `GET /crossings`.
-                Ok(NvrEvent::Snapshot { .. } | NvrEvent::ObjectSnapshot { .. } | NvrEvent::StorageState { .. } | NvrEvent::Presence { .. }) => true,
+                Ok(NvrEvent::Snapshot { .. } | NvrEvent::ObjectSnapshot { .. } | NvrEvent::StorageState { .. } | NvrEvent::Presence { .. } | NvrEvent::EventClip { .. } | NvrEvent::Timelapse(_)) => true,
                 // Missed events: resend the full state.
                 Err(RecvError::Lagged(_)) => send_snapshot(&state, &mut socket, who.as_ref()).await,
                 Err(RecvError::Closed) => return,

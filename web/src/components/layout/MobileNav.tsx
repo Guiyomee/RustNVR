@@ -5,9 +5,9 @@ import { isActive, NAV_ITEMS } from './nav'
 
 /** The four entries of the phone bar; « Plus » opens the full menu. */
 const MAIN = [
-  { to: '/', label: t('Accueil', 'Home'), icon: LayoutDashboard },
-  { to: '/events', label: t('Événements', 'Events'), icon: Activity },
-  { to: '/playback', label: t('Lecture', 'Playback'), icon: CirclePlay },
+  { to: '/', label: t('mobileNav.home'), icon: LayoutDashboard },
+  { to: '/events', label: t('common.events'), icon: Activity },
+  { to: '/playback', label: t('common.playback'), icon: CirclePlay },
 ] as const
 
 const ENTRY = 'flex flex-col items-center gap-1 py-1.5 text-[11px] font-medium'
@@ -18,7 +18,7 @@ export function MobileNav({ onMore }: { onMore: () => void }) {
   // « Plus » is lit on the pages it leads to (Cameras, Images, Settings…).
   const elsewhere = !MAIN.some((m) => isActive(m.to, path)) && NAV_ITEMS.some((n) => isActive(n.to, path))
   return (
-    <nav aria-label={t('Navigation', 'Navigation')} className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-line bg-bg-2/95 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur lg:hidden">
+    <nav aria-label={t('mobileNav.navigation')} className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-line bg-bg-2/95 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur lg:hidden">
       {MAIN.map(({ to, label, icon: Icon }) => {
         const active = isActive(to, path)
         return (
@@ -30,7 +30,7 @@ export function MobileNav({ onMore }: { onMore: () => void }) {
       })}
       <button type="button" onClick={onMore} className={`${ENTRY} ${elsewhere ? 'text-accent' : 'text-muted'}`}>
         <Ellipsis className="size-[22px]" strokeWidth={1.8} aria-hidden />
-        {t('Plus', 'More')}
+        {t('mobileNav.more')}
       </button>
     </nav>
   )

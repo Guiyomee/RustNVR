@@ -2,16 +2,16 @@ import { CirclePlay, Film, HardDrive, Images, Info, LayoutDashboard, MonitorPlay
 import { t } from '../../lib/i18n'
 
 export const NAV_ITEMS = [
-  { to: '/', label: t("Vue d'ensemble", "Overview"), icon: LayoutDashboard },
-  { to: '/cameras', label: t('Caméras', 'Cameras'), icon: Video },
-  { to: '/events', label: t('Événements', 'Events'), icon: Activity },
-  { to: '/images', label: t('Images', 'Pictures'), icon: Images },
-  { to: '/videos', label: t('Vidéos', 'Videos'), icon: Film },
-  { to: '/playback', label: t('Lecture', 'Playback'), icon: CirclePlay },
-  { to: '/mur', label: t("Mur d'écrans", "Video wall"), icon: MonitorPlay },
-  { to: '/storage', label: t('Stockage', 'Storage'), icon: HardDrive },
-  { to: '/settings', label: t('Paramètres', 'Settings'), icon: Settings },
-  { to: '/about', label: t('À propos', 'About'), icon: Info },
+  { to: '/', label: t('common.overview'), icon: LayoutDashboard },
+  { to: '/cameras', label: t('common.cameras'), icon: Video },
+  { to: '/events', label: t('common.events'), icon: Activity },
+  { to: '/images', label: t('common.pictures'), icon: Images },
+  { to: '/videos', label: t('common.videos'), icon: Film },
+  { to: '/playback', label: t('common.playback'), icon: CirclePlay },
+  { to: '/mur', label: t('nav.videoWall'), icon: MonitorPlay },
+  { to: '/storage', label: t('common.storage'), icon: HardDrive },
+  { to: '/settings', label: t('nav.settings'), icon: Settings },
+  { to: '/about', label: t('nav.about'), icon: Info },
 ] as const
 
 /** Pages of the administrators: a viewer cannot change anything there. */

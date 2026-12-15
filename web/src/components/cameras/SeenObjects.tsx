@@ -32,8 +32,8 @@ export function SeenObjects({ camera, overlay = false }: { camera: string; overl
   return (
     <span
       className={`inline-flex items-center gap-0.5 rounded px-1 py-0.5 ${overlay ? 'bg-black/60 text-white' : 'bg-accent/15 text-accent'}`}
-      title={t(`Reconnu en ce moment : ${names}`, `Recognized right now: ${names}`)}
-      aria-label={t(`Reconnu en ce moment : ${names}`, `Recognized right now: ${names}`)}
+      title={t('seenObjects.recognizedRightNowNames', { names })}
+      aria-label={t('seenObjects.recognizedRightNowNames', { names })}
     >
       {labels.map((l) => {
         const Icon = ICONS[l]

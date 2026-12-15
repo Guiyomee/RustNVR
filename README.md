@@ -103,7 +103,7 @@ curl -fsSLO https://raw.githubusercontent.com/Guiyomee/RustNVR/main/packaging/in
 sudo bash install.sh
 ```
 
-Then open `https://<server>:8080/`, account `admin`. The interface is in English and French.
+Then open `https://<server>:8080/`, account `admin`. The interface is in English, French and Danish; other languages can be added with a translation file ([how to translate](web/src/locales/README.md)).
 
 > **Full guide** in the **[wiki](https://github.com/Guiyomee/RustNVR/wiki)**, in English and French:
 > [Docker](https://github.com/Guiyomee/RustNVR/wiki/EN-Docker) ·
@@ -149,7 +149,7 @@ This is a snapshot: RustNVR's AI only works during motion, and a 24-hour average
 - **Motion detection**: needs FFmpeg; an event lasts ≈ 1 s after an object leaves (the background adapts again); an object that stops moving is no longer detected after ≈ 1 s; shadows, foliage and rain can trigger it: tune the sensitivity and the zones (since 2026.12.01: « Ignore small specks » and « Only when the AI recognizes an object » per camera). An event running during a hard stop is closed at its start time.
 - **Remote storage**: NAS (written directly); S3 and SFTP by uploading finished segments (a minute behind with 60 s segments), without playback from the remote side nor retention there (use the bucket's lifecycle rules, or a clean-up on the SFTP server). The segment being written when the NAS fails is recovered a few minutes after it returns.
 - **WebRTC live view**: prototype, no STUN/TURN: it needs a direct UDP path between the browser and the server (local network or VPN); an H.265 camera goes through the H.264 conversion (FFmpeg). Tested in Edge only.
-- **Interface**: H.265 live and playback are converted to H.264 when the browser does not decode H.265 (FFmpeg; a few seconds of wait per file played, picture reduced to 1280 px wide); no live view on iPhone (HLS playback is planned there but untested); network (address, HTTPS) and the cameras of config.toml are only changed in `config.toml`. A gap between two segments (reconnection, motion recording) stays visible: the player jumps to the next block. A converted H.265 live view sometimes falls back from the Intel graphics chip to the processor when it starts (it still works, with more CPU).
+- **Interface**: H.265 live and playback are converted to H.264 when the browser does not decode H.265 (FFmpeg; a few seconds of wait per file played, picture reduced to 1280 px wide); on iPhone the live view needs iOS 17.1 or later (Managed Media Source; untested on a real iPhone, as is HLS playback there); network (address, HTTPS) and the cameras of config.toml are only changed in `config.toml`. A gap between two segments (reconnection, motion recording) stays visible: the player jumps to the next block. A converted H.265 live view sometimes falls back from the Intel graphics chip to the processor when it starts (it still works, with more CPU).
 - **Memory**: the AI on the Intel graphics chip adds ≈ 350 MB to RustNVR; with it, give a container at least 2 GB.
 
 </details>

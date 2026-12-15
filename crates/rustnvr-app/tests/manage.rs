@@ -421,6 +421,12 @@ async fn add_edit_test_and_delete_a_camera_from_the_api() {
         204
     );
 
+    // A camera that does not record but still names it: shown as « no
+    // camera » by the storage page, so it does not prevent the removal.
+    let idle = r#"{"id":"repos","name":"Repos","enabled":false,"record":false,"record_destinations":["nas"],"main":{"url":"rtsp://127.0.0.1:9/repos"}}"#;
+    let (status, body) = http(addr, "POST", "/api/v1/cameras", Some(idle)).await;
+    assert_eq!(status, 201, "{body}");
+
     assert_eq!(
         http(addr, "DELETE", "/api/v1/cameras/distante", None)
             .await
@@ -430,6 +436,26 @@ async fn add_edit_test_and_delete_a_camera_from_the_api() {
     let (status, list) = http(addr, "DELETE", "/api/v1/storage/destinations/nas", None).await;
     assert_eq!(status, 200, "{list}");
     assert_eq!(list.as_array().unwrap().len(), 1);
+    // Its name is dropped from the camera, and the files still load.
+    let reloaded = Config::load_with_env(&config_path, |_| None).unwrap();
+    let idle = reloaded
+        .cameras
+        .iter()
+        .find(|c| c.id.as_str() == "repos")
+        .unwrap();
+    assert!(idle.record.destinations.is_empty());
+    // Recording turned on again: the default destination (the removed NAS
+    // was the default: back to the local disk).
+    let again = r#"{"id":"repos","name":"Repos","enabled":false,"record":true,"record_destinations":[],"main":{"url":"rtsp://127.0.0.1:9/repos"}}"#;
+    let (status, body) = http(addr, "PUT", "/api/v1/cameras/repos", Some(again)).await;
+    assert!(status < 300, "{body}");
+    let reloaded = Config::load_with_env(&config_path, |_| None).unwrap();
+    let idle = reloaded
+        .cameras
+        .iter()
+        .find(|c| c.id.as_str() == "repos")
+        .unwrap();
+    assert_eq!(idle.record.destinations, ["local"]);
     assert!(nvr.shutdown().await);
 }
 

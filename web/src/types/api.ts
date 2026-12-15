@@ -41,7 +41,40 @@ export interface Capabilities {
   restream_port?: number | null
   /** The republication only listens on the server itself (127.0.0.1). */
   restream_local_only?: boolean
+  /** The MCP server for AI assistants answers on `POST /mcp`. */
+  mcp?: boolean
+  /** The MCP server can be turned on here (accounts, hence a database): `/mcp/settings`. */
+  mcp_available?: boolean
 }
+
+/** Highest level of the MCP tools: read, act, administer. */
+export type McpLevel = 'read' | 'act' | 'admin'
+
+/** An MCP tool, as `GET /mcp/settings` lists it. */
+export interface McpTool {
+  name: string
+  title: string
+  level: McpLevel
+  /** Removes or restarts something. */
+  destructive: boolean
+}
+
+/** Settings of the MCP server (`GET` / `PUT /mcp/settings`, administrators). */
+export interface McpSettings {
+  enabled: boolean
+  level: McpLevel
+  disabled_tools: string[]
+  /** Largest side of the pictures returned, 256 to 1920 pixels. */
+  max_image_px: number
+  /** The server can run here (database and accounts). */
+  available: boolean
+  /** Protocol versions served, newest first. */
+  protocol_versions: string[]
+  tools: McpTool[]
+}
+
+/** Body of `PUT /mcp/settings`. */
+export type McpSettingsInput = Pick<McpSettings, 'enabled' | 'level' | 'disabled_tools' | 'max_image_px'>
 
 export type CapabilityKey = Exclude<keyof Capabilities, 'api_version' | 'restream_port' | 'restream_local_only'>
 
@@ -235,6 +268,8 @@ export interface MotionSettings {
   mute_notifications?: boolean
   /** A time-lapse of every day, made the next night. Absent: false. */
   timelapse?: boolean
+  /** Time-lapses of its own (4 at most), made at night from the recordings. Absent: none. */
+  timelapses?: TimelapseRule[]
   /** Event pictures are the photo the camera gives through ONVIF (`GET /cameras/{id}/photo` tries it), the usual picture when it fails. Absent: false. */
   camera_photo?: boolean
   /** Widest camera photo kept: 1280, 1920 or 0 for the camera's own size. Absent: 1920. */
@@ -245,11 +280,41 @@ export interface MotionSettings {
   ignore_specks?: boolean
   /** With the AI running, motion in which it recognizes nothing makes no event (no notification, nothing in Events). Absent: false. */
   objects_required?: boolean
+  /** With `objects_required`, on a camera recording only on motion: the recordings of motion without any recognized object are deleted too (those shared with another event or protected stay). Absent: false. */
+  drop_video_without_objects?: boolean
+}
+
+/** What a time-lapse rule takes from the recordings. */
+export type TimelapseStyle = 'interval' | 'same_time' | 'action' | 'full_day'
+/** What one video of a rule covers: named `YYYY-MM-DD`, `YYYY-Www` (ISO week), `YYYY-MM`, `YYYY-Qn` (quarter), `YYYY-Hn` (half-year) or `YYYY`. */
+export type TimelapsePeriod = 'day' | 'week' | 'month' | 'quarter' | 'half_year' | 'year'
+
+/** A time-lapse rule of a camera (`MotionSettings.timelapses`). */
+export interface TimelapseRule {
+  /** Folder and address: `[a-z0-9_-]`, 1 to 32, unique for the camera. */
+  id: string
+  name: string
+  style: TimelapseStyle
+  /** Hours kept (`interval`, `action`; `full_day` takes midnight to midnight), minutes after midnight; equal: the whole day; `to_min` earlier: past midnight. */
+  from_min: number
+  to_min: number
+  /** One picture every this many seconds at most (`interval`, `action`, `full_day`), 1 to 86400. */
+  every_s: number
+  /** Time of the picture (`same_time`), minutes after midnight. */
+  at_min: number
+  /** `same_time` cannot be `day`. */
+  period: TimelapsePeriod
+  /** Videos kept this many days after their period, 1 to 3650. */
+  keep_days: number
+  /** 360, 480, 720, 1080 or 0 (the camera's). */
+  height: number
+  /** Pictures per second of the video, 1 to 60. */
+  fps: number
 }
 
 /** GET /api/v1/cameras/{id}/timelapses: one item, newest first. */
 export interface Timelapse {
-  /** Local day of the server, `YYYY-MM-DD`. */
+  /** Local day of the server, `YYYY-MM-DD`; for the videos of a rule (`GET /cameras/{id}/timelapse-rules/{rule}`), its period: `YYYY-MM-DD`, `YYYY-Www`, `YYYY-MM` or `YYYY`. */
   day: string
   /** `ready`, or on its way: `waiting`, `making`, `failed` (absent before 2026.11.11: ready). */
   state?: 'ready' | 'waiting' | 'making' | 'failed'
@@ -261,6 +326,8 @@ export interface Timelapse {
   percent?: number
   /** Why it could not be made (`failed`). */
   error?: string
+  /** Videos of a rule: share of the hours that had recordings, in percent (a camera recording only on motion leaves gaps). Absent: not known. */
+  coverage?: number
 }
 
 /**
@@ -306,10 +373,11 @@ export interface Crossing {
   object: string | null
 }
 
-/** A rectangle hidden from view, `[x1, y1, x2, y2]` in picture fractions. */
+/** An area hidden from view: a rectangle `[x1, y1, x2, y2]` in picture fractions, or a polygon (`points`, 3 to 32, with `rect` its box). */
 export interface PrivacyMask {
   name: string
   rect: [number, number, number, number]
+  points?: [number, number][]
 }
 
 /** Object recognition provider (`[ai].provider`). */
@@ -338,6 +406,8 @@ export interface AiSettings {
   keep_pictures?: boolean
   /** Read the plate of the vehicles recognized (built-in plate models, on a picture of the main stream). Absent (older server): off. */
   plates?: boolean
+  /** When what moves is small and nothing recognized on the whole picture covers it, analyse a square of the main stream around it too. Absent (older server): off. */
+  zoom?: boolean
   /**
    * A higher confidence at night: from `from` to `to` (local time of the
    * server, `HH:MM`, across midnight when `from` is later), or with
@@ -480,6 +550,7 @@ export interface MqttView {
   topic_prefix: string
   discovery: boolean
   discovery_prefix: string
+  clips: EventClips
   /** Settings come from the interface (mqtt.ui.toml) rather than config.toml. */
   managed: boolean
   connected: boolean
@@ -500,6 +571,27 @@ export interface MqttInput {
   topic_prefix: string
   discovery: boolean
   discovery_prefix: string
+  /** Omit to keep the current ones. */
+  clips?: EventClips
+}
+
+/** Video clips of the ended events, for Home Assistant (MQTT `clip`) and the JSON webhooks (`clip` call). */
+export interface EventClips {
+  enabled: boolean
+  /** Seconds before the start of the event, 0 to 30. */
+  before_s: number
+  /** Seconds after its end, 0 to 60. */
+  after_s: number
+  /** Longest clip, 5 to 300 s. */
+  max_s: number
+  /** 0 (the camera's), 360, 480, 720 or 1080 lines. */
+  height: number
+  /** Largest clip, 1 to 500 MB. */
+  max_mb: number
+  /** Days kept, 1 to 90. */
+  retention_days: number
+  /** Address of RustNVR as Home Assistant reaches it; absent: the clip address is a path. */
+  base_url?: string | null
 }
 
 export type Transport = 'tcp' | 'udp'
@@ -754,6 +846,36 @@ export interface NvrEvent {
   journey?: string | null
 }
 
+/** Body of `POST /api/v1/events/delete` and `…/delete/preview`: the events that started in `[from_ms, to_ms)` and match every filter given. */
+export interface EventSelection {
+  /** null: every camera. */
+  camera: string | null
+  /** null: since the oldest. */
+  from_ms: number | null
+  /** null: now. */
+  to_ms: number | null
+  /** null: motion and manual. */
+  kind: 'motion' | 'manual' | null
+  /** Recognized objects (labels), one of them at least; null: any. */
+  objects: string[] | null
+  /** Zones, one of them at least; null: any. */
+  zones: string[] | null
+  /** Leave the events where something was recognized. */
+  keep_recognized: boolean
+  /** Only these events (their `id`), ticked one by one (1000 at most); absent or null: no such filter. */
+  ids?: string[] | null
+}
+
+/** What `POST /api/v1/events/delete` (or its preview) found and did. */
+export interface EventsDeleted {
+  /** Finished events of the selection. */
+  matched: number
+  /** Events of the selection still going on: never deleted. */
+  ongoing: number
+  /** Deleted (0 for the preview). */
+  deleted: number
+}
+
 /** An arrow between two cameras (`GET/PUT /api/v1/journeys/settings`). */
 export interface JourneyLink {
   from: string
@@ -950,7 +1072,7 @@ export interface ProtectedRange {
 export type WebhookKind = 'json' | 'discord' | 'ntfy' | 'telegram'
 
 /** What a webhook is called for. */
-export type WebhookEvent = 'motion' | 'objects' | 'end' | 'crossing' | 'storage' | 'camera' | 'recording' | 'ai'
+export type WebhookEvent = 'motion' | 'objects' | 'end' | 'crossing' | 'storage' | 'camera' | 'recording' | 'ai' | 'clip' | 'timelapse'
 
 /** The message chosen for one kind of call (Discord, ntfy, Telegram); absent fields keep the default. */
 export interface WebhookMessage {
@@ -1184,6 +1306,29 @@ export interface CapturePicture {
   kept: string[]
 }
 
+/** Body of `POST /api/v1/ai/captures/delete` and `…/delete/preview`: kept pictures analysed in `[from_ms, to_ms)` matching every filter given. */
+export interface CaptureSelection {
+  /** null: every camera. */
+  camera: string | null
+  /** null: since the oldest. */
+  from_ms: number | null
+  /** null: now. */
+  to_ms: number | null
+  /** `none`: nothing counted for the camera (the noise); `some`: something did; null: both. */
+  kept: 'none' | 'some' | null
+  /** Only the pictures where one of these labels counted; null: any. */
+  objects: string[] | null
+}
+
+/** What a bulk deletion of kept pictures found or did. */
+export interface CapturesSelected {
+  count: number
+  /** Their size, `.json` included. */
+  bytes: number
+  /** false for the preview. */
+  deleted: boolean
+}
+
 /** The recognition replayed on the kept pictures of a day (`POST /ai/replay`). */
 export interface ReplayResult {
   provider: string
@@ -1245,4 +1390,20 @@ export interface UsageView {
   memory_total_bytes: number | null
   /** The server first, then the cameras. */
   series: UsageSeries[]
+}
+
+/** `GET /languages`: translation files added next to the configuration. */
+export interface Languages {
+  /** Sorted by code. */
+  languages: LanguageFile[]
+}
+
+/** One translation file added by the user (`<config folder>/lang/<code>.json`). */
+export interface LanguageFile {
+  /** Language code: the file name without `.json` (`da`, `pt-br`…). */
+  code: string
+  /** Name of the language in itself (`language.name` of the file, « Dansk »), if it has one. */
+  name?: string
+  /** Texts with a translation (the others show in English). */
+  translated: number
 }

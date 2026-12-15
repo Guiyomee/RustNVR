@@ -173,8 +173,8 @@ export const Timeline = memo(function Timeline({ rows, start, end, recordings, m
                       <span className="tabular">{formatTime(hover.t, true)}</span>
                       <span className="text-muted">
                         {' · '}
-                        {hover.t > now ? 'futur' : covers(rec, hover.t) ? t('enregistré', 'recorded') : t('non enregistré', 'not recorded')}
-                        {covers(motion?.[row.id], hover.t) ? t(' · mouvement', ' · motion') : ''}
+                        {hover.t > now ? 'futur' : covers(rec, hover.t) ? t('timeline.recorded') : t('timeline.notRecorded')}
+                        {covers(motion?.[row.id], hover.t) ? t('timeline.motion') : ''}
                       </span>
                     </div>
                   </>
@@ -205,30 +205,30 @@ function TimelineLegend({ motionAvailable, eventsAvailable, showCursor, showBook
   return (
     <ul className="mt-3 flex flex-wrap gap-x-4 gap-y-1 pl-24 text-xs text-muted sm:pl-32">
       <li className="flex items-center gap-1.5">
-        <span className="h-2.5 w-4 rounded-sm bg-recorded" aria-hidden />{t(' Enregistré', ' Recorded')}
+        <span className="h-2.5 w-4 rounded-sm bg-recorded" aria-hidden />{t('timeline.recorded2')}
       </li>
       <li className={`flex items-center gap-1.5 ${motionAvailable ? '' : 'opacity-60'}`}>
-        <span className="h-1.5 w-4 rounded-sm bg-motion" aria-hidden />{t(' Mouvement', ' Motion')}{!motionAvailable && t(' (non disponible)', ' (not available)')}
+        <span className="h-1.5 w-4 rounded-sm bg-motion" aria-hidden />{t('timeline.motion2')}{!motionAvailable && t('timeline.notAvailable')}
       </li>
       <li className={`flex items-center gap-1.5 ${eventsAvailable ? '' : 'opacity-60'}`}>
-        <span className="size-2 rotate-45 bg-fg" aria-hidden />{t(' Événement', ' Event')}{!eventsAvailable && t(' (non disponible)', ' (not available)')}
+        <span className="size-2 rotate-45 bg-fg" aria-hidden />{t('timeline.event')}{!eventsAvailable && t('timeline.notAvailable')}
       </li>
       {eventsAvailable && (
         <li className="flex items-center gap-1.5">
-          <span className="size-2 rotate-45 bg-ok" aria-hidden />{t(' Objet reconnu', ' Recognized object')}
+          <span className="size-2 rotate-45 bg-ok" aria-hidden />{t('timeline.recognizedObject')}
         </li>
       )}
       <li className="flex items-center gap-1.5">
-        <span className="h-3 border-l-2 border-dashed border-muted" aria-hidden />{t(' Maintenant', ' Now')}
+        <span className="h-3 border-l-2 border-dashed border-muted" aria-hidden />{t('timeline.now')}
       </li>
       {showBookmarks && (
         <li className="flex items-center gap-1.5">
-          <span className="h-3 w-0.5 bg-warn" aria-hidden />{t(' Signet', ' Bookmark')}
+          <span className="h-3 w-0.5 bg-warn" aria-hidden />{t('timeline.bookmark')}
         </li>
       )}
       {showCursor && (
         <li className="flex items-center gap-1.5">
-          <span className="h-3 w-0.5 bg-fg" aria-hidden />{t(' Position de lecture', ' Playback position')}
+          <span className="h-3 w-0.5 bg-fg" aria-hidden />{t('timeline.playbackPosition')}
         </li>
       )}
     </ul>

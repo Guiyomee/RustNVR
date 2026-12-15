@@ -51,6 +51,8 @@ const DEMO_CAPABILITIES: Capabilities = {
   users: false,
   backup: false,
   ptz: true,
+  mcp: true,
+  mcp_available: true,
 }
 
 function isRecording(id: string, t: number, now: number): boolean {

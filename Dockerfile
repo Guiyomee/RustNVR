@@ -33,7 +33,9 @@ RUN apt-get update \
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
+# The registry cache is shared by both architectures, built at the same time:
+# locked, or both unpack the same crate at once ("File exists", 13/12).
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,id=rustnvr-target-$TARGETARCH \
     set -eu; \
     if [ "$TARGETARCH" = arm64 ] && [ "$(dpkg --print-architecture)" != arm64 ]; then \

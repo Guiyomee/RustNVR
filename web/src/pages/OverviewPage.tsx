@@ -123,11 +123,11 @@ function ordered(cameras: Camera[], order: string[]): Camera[] {
 }
 
 const EVENT_FILTERS: { kind: EventKind | null; label: string }[] = [
-  { kind: null, label: t('Tous', 'All') },
-  { kind: 'person', label: t('Personne', 'Person') },
-  { kind: 'vehicle', label: t('Véhicule', 'Vehicle') },
-  { kind: 'animal', label: t('Animal', 'Animal') },
-  { kind: 'motion', label: t('Mouvement', 'Motion') },
+  { kind: null, label: t('overview.all') },
+  { kind: 'person', label: t('common.person') },
+  { kind: 'vehicle', label: t('overview.vehicle') },
+  { kind: 'animal', label: t('overview.animal') },
+  { kind: 'motion', label: t('common.motion') },
 ]
 
 function RecentEvents({ cameras }: { cameras: Camera[] }) {
@@ -139,16 +139,16 @@ function RecentEvents({ cameras }: { cameras: Camera[] }) {
   return (
     <Card className="flex min-h-0 flex-col">
       <CardHeader
-        title={t('Événements', 'Events')}
-        subtitle={events.data ? t(`${formatNumber(events.data.length)} sur 24 h`, `${formatNumber(events.data.length)} in 24 h`) : undefined}
+        title={t('common.events')}
+        subtitle={events.data ? t('overview.dataIn24H', { data: formatNumber(events.data.length) }) : undefined}
         icon={<Activity className="size-4" />}
         actions={
           <Button size="sm" variant="ghost" onClick={() => navigate('/events')}>
-            {t('Tout voir ', 'See all ')}<ArrowRight className="size-3.5" aria-hidden />
+            {t('overview.seeAll')}<ArrowRight className="size-3.5" aria-hidden />
           </Button>
         }
       />
-      <div role="group" aria-label={t('Filtrer les événements', 'Filter the events')} className="flex gap-1 overflow-x-auto border-b border-line px-3 py-2.5">
+      <div role="group" aria-label={t('overview.filterTheEvents')} className="flex gap-1 overflow-x-auto border-b border-line px-3 py-2.5">
         {EVENT_FILTERS.map((f) => {
           const on = kind === f.kind
           return (
@@ -165,15 +165,21 @@ function RecentEvents({ cameras }: { cameras: Camera[] }) {
         })}
       </div>
       {events.error instanceof UnavailableError ? (
-        <Unavailable compact title={t('Événements indisponibles', 'Events unavailable')}>
-          {t("Base de données indisponible sur le serveur : aucun événement n'est enregistré.", "Database unavailable on the server: no event is recorded.")}
+        <Unavailable compact title={t('overview.eventsUnavailable')}>
+          {t('overview.databaseUnavailableOnTheServer')}
         </Unavailable>
       ) : events.error ? (
         <ErrorState compact error={events.error} onRetry={events.reload} />
       ) : !events.data ? (
         <LoadingState compact />
       ) : events.data.length === 0 ? (
-        <EmptyState title={t('Aucun événement sur 24 h', 'No event in 24 h')}>{t("Activez la détection dans l'onglet « Détection » d'une caméra.", "Turn detection on in the « Detection » tab of a camera.")}</EmptyState>
+        <EmptyState title={t('overview.noEventIn24H')}>
+          {cameras.some((c) => c.motion?.enabled)
+            ? kind
+              ? t('overview.noneOfThisKindTry')
+              : t('overview.detectionIsOnTheNext')
+            : t('overview.turnDetectionOnInThe')}
+        </EmptyState>
       ) : (
         <ul className="divide-y divide-line overflow-y-auto xl:max-h-[420px]">
           {events.data.slice(0, 8).map((e) => (
@@ -217,11 +223,11 @@ export function OverviewPage() {
       <section aria-labelledby="cams-title" className="flex min-w-0 flex-col gap-4">
         <div className="flex flex-wrap items-center gap-3">
           <h2 id="cams-title" className="text-[15px] font-semibold">
-            {t('Caméras', 'Cameras')}
+            {t('common.cameras')}
           </h2>
           {order.custom && !viewer && (
-            <Button size="sm" variant="ghost" title={t("Revenir à l'ordre des caméras de la configuration, pour tous les appareils", 'Back to the camera order of the configuration, on every device')} onClick={() => order.save([])}>
-              {t('Ordre par défaut', 'Default order')}
+            <Button size="sm" variant="ghost" title={t('overview.backToTheCameraOrder')} onClick={() => order.save([])}>
+              {t('overview.defaultOrder')}
             </Button>
           )}
           <span className="flex-1" />
@@ -231,48 +237,48 @@ export function OverviewPage() {
               variant="ghost"
               icon={showHidden ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
               aria-pressed={showHidden}
-              title={t('Les caméras masquées enregistrent toujours ; le bouton œil de chaque vignette les masque ou les remet.', 'Hidden cameras still record; the eye button of each tile hides them or puts them back.')}
+              title={t('overview.hiddenCamerasStillRecordThe')}
               onClick={() => setShowHidden(!showHidden)}
             >
               {showHidden
-                ? t('Cacher les caméras masquées', 'Hide the hidden cameras')
-                : t(`${hiddenCount} caméra${hiddenCount > 1 ? 's' : ''} masquée${hiddenCount > 1 ? 's' : ''}`, `${hiddenCount} hidden camera${hiddenCount > 1 ? 's' : ''}`)}
+                ? t('overview.hideTheHiddenCameras')
+                : t('overview.hiddenCountHiddenCameraPlural', { hiddenCount, plural: hiddenCount > 1 ? 's' : '' })}
             </Button>
           )}
           <span className="hidden items-center gap-2 text-xs text-muted md:flex">
-            {t('Par ligne', 'Per row')}
-            <Segmented label={t('Caméras par ligne', 'Cameras per row')} options={COLUMN_OPTIONS} value={columns} onChange={setColumns} />
+            {t('overview.perRow')}
+            <Segmented label={t('overview.camerasPerRow')} options={COLUMN_OPTIONS} value={columns} onChange={setColumns} />
           </span>
           {!viewer && (
             <Link to="/cameras" className="text-xs text-accent hover:underline">
-              {t('Gérer les caméras', 'Manage cameras')}
+              {t('overview.manageCameras')}
             </Link>
           )}
           <Link to="/mur" className="hidden h-9 items-center gap-2 sm:inline-flex rounded-lg bg-accent px-3.5 text-[13px] font-semibold text-on-accent hover:bg-accent/90">
             <MonitorPlay className="size-4" aria-hidden />
-            {t("Ouvrir le mur d'écrans", 'Open the video wall')}
+            {t('overview.openTheVideoWall')}
           </Link>
         </div>
         {!loaded ? (
           error ? <ErrorState error={error} /> : <LoadingState />
         ) : anyEnabled && enabled.length === 0 ? (
           <Card>
-            <EmptyState title={t('Toutes les caméras sont masquées', 'Every camera is hidden')} icon={<EyeOff className="size-7" />}>
-              <span className="block">{t('Elles enregistrent toujours et restent dans Lecture, Vidéos et Événements.', 'They still record and stay in Playback, Videos and Events.')}</span>
+            <EmptyState title={t('overview.everyCameraIsHidden')} icon={<EyeOff className="size-7" />}>
+              <span className="block">{t('overview.theyStillRecordAndStay')}</span>
               <Button className="mt-3" size="sm" icon={<Eye className="size-4" />} onClick={() => setShowHidden(true)}>
-                {t('Afficher les caméras masquées', 'Show the hidden cameras')}
+                {t('overview.showTheHiddenCameras')}
               </Button>
             </EmptyState>
           </Card>
         ) : enabled.length === 0 ? (
           <Card>
-            <EmptyState title={t('Aucune caméra activée', 'No camera on')} icon={<Video className="size-7" />}>
-              {t('Ajoutez une caméra dans Caméras → Ajouter une caméra, ou dans config.toml (section [[cameras]]).', 'Add a camera in Cameras → Add a camera, or in config.toml ([[cameras]] section).')}
+            <EmptyState title={t('overview.noCameraOn')} icon={<Video className="size-7" />}>
+              {t('overview.addACameraInCameras')}
             </EmptyState>
           </Card>
         ) : (
           <>
-            {order.error && <p className="rounded-md border border-err/40 bg-err/10 px-3 py-2 text-sm text-err">{t("L'ordre n'a pas été enregistré : ", 'The order was not saved: ')}{order.error}</p>}
+            {order.error && <p className="rounded-md border border-err/40 bg-err/10 px-3 py-2 text-sm text-err">{t('overview.theOrderWasNotSaved')}{order.error}</p>}
             {phone ? (
               <PhoneCameras cameras={enabled} />
             ) : (
@@ -288,7 +294,7 @@ export function OverviewPage() {
         )}
         {rows.length > 0 && !phone && <TimelineCard rows={rows} onSelect={(camera, at) => navigate(`/playback?camera=${encodeURIComponent(camera)}&t=${Math.round(at)}`)} />}
       </section>
-      <aside aria-label={t('Événements et stockage', 'Events and storage')} className="flex min-w-0 flex-col gap-4">
+      <aside aria-label={t('overview.eventsAndStorage')} className="flex min-w-0 flex-col gap-4">
         <RecentEvents cameras={cameras} />
         <StorageCard storage={storage.data} error={storage.error} onRetry={storage.reload} />
       </aside>

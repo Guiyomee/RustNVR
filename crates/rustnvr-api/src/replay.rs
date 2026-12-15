@@ -2,7 +2,9 @@
 //! (`ai.keep_pictures`): listed and shown to every account, deleted and
 //! replayed by administrators (POST / DELETE).
 
-use crate::control::{CaptureDay, CapturePicture, ReplayResult};
+use crate::control::{
+    CaptureDay, CapturePicture, CaptureSelection, CapturesSelected, ReplayResult,
+};
 use crate::routes::{ApiError, control};
 use crate::state::ApiState;
 use axum::Json;
@@ -70,6 +72,27 @@ pub(crate) async fn delete_picture(
         .delete_captures(camera, day, Some(file))
         .await?;
     Ok(Json(Deleted { deleted }))
+}
+
+/// `POST /ai/captures/delete/preview`: how many kept pictures the selection
+/// takes, deleting nothing.
+pub(crate) async fn preview_delete_selection(
+    State(state): State<Arc<ApiState>>,
+    Json(selection): Json<CaptureSelection>,
+) -> Result<Json<CapturesSelected>, ApiError> {
+    Ok(Json(
+        control(&state)?.select_captures(selection, false).await?,
+    ))
+}
+
+/// `POST /ai/captures/delete`: deletes the kept pictures of the selection.
+pub(crate) async fn delete_selection(
+    State(state): State<Arc<ApiState>>,
+    Json(selection): Json<CaptureSelection>,
+) -> Result<Json<CapturesSelected>, ApiError> {
+    Ok(Json(
+        control(&state)?.select_captures(selection, true).await?,
+    ))
 }
 
 /// `POST /ai/replay` body.

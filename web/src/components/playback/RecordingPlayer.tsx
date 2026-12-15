@@ -119,7 +119,7 @@ export function RecordingPlayer({ camera, name, codec, recordings, position, pla
   // One file at a time: without HLS, or with converted copies.
   const files = mode === 'files' || mode === 'converted'
   const src = mode === 'converted' ? (seg?.url ? `${withBase(seg.url)}?transcode=h264` : '') : files ? (seg?.url ? withBase(seg.url) : '') : playlist
-  const unsupported = t(`Ce navigateur ne sait pas décoder ce flux${codec ? ` (${codec.toUpperCase()})` : ''}. Le H.265 dépend du navigateur et du matériel.`, `This browser cannot decode this stream${codec ? ` (${codec.toUpperCase()})` : ''}. H.265 depends on the browser and the hardware.`)
+  const unsupported = t('recordingPlayer.thisBrowserCannotDecodeThis', { codec: codec ? ` (${codec.toUpperCase()})` : '' })
   const media = files ? (seg ? (position - seg.start_ms) / 1000 : 0) : run ? toMedia(run, position) : 0
   const wall = (t: number) => (files ? (seg ? seg.start_ms + t * 1000 : position) : run ? toWall(run, t) : position)
   // Latest values for the media callbacks.
@@ -174,7 +174,7 @@ export function RecordingPlayer({ camera, name, codec, recordings, position, pla
         if (!data.fatal) return
         const codecError = data.details === Hls.ErrorDetails.BUFFER_ADD_CODEC_ERROR || data.details === Hls.ErrorDetails.BUFFER_INCOMPATIBLE_CODECS_ERROR
         if (codecError && canConvert) setMode('converted')
-        else setError(codecError ? unsupported : t(`Lecture impossible (${data.details}).`, `Playback failed (${data.details}).`))
+        else setError(codecError ? unsupported : t('recordingPlayer.playbackFailedDetails', { details: data.details }))
       })
       hls.loadSource(playlist)
       hls.attachMedia(v)
@@ -207,7 +207,7 @@ export function RecordingPlayer({ camera, name, codec, recordings, position, pla
     try {
       v.playbackRate = rate
     } catch {
-      setError(t(`Vitesse ×${rate} non prise en charge par ce navigateur.`, `Speed ×${rate} not supported by this browser.`))
+      setError(t('recordingPlayer.speedRateNotSupportedBy', { rate }))
     }
   }, [rate, src])
 
@@ -216,7 +216,7 @@ export function RecordingPlayer({ camera, name, codec, recordings, position, pla
       <Frame name={name} clock={clock} label={formatTime(position, true)}>
         <div className="flex h-full flex-col items-center justify-center gap-1 text-center text-sm text-muted">
           <Film className="size-6" aria-hidden />
-          {t("Pas d'enregistrement à cet instant", "No recording at this time")}
+          {t('recordingPlayer.noRecordingAtThisTime')}
         </div>
       </Frame>
     )
@@ -226,7 +226,7 @@ export function RecordingPlayer({ camera, name, codec, recordings, position, pla
       <Frame name={name} clock={clock} label={formatTime(position, true)}>
         <div className="flex h-full flex-col items-center justify-center gap-1 p-4 text-center text-sm text-muted">
           <Film className="size-6" aria-hidden />
-          {t('Enregistrement fictif (mode démo) : aucune vidéo à lire.', 'Fictional recording (demo mode): no video to play.')}
+          {t('recordingPlayer.fictionalRecordingDemoModeNo')}
         </div>
       </Frame>
     )
@@ -268,15 +268,15 @@ export function RecordingPlayer({ camera, name, codec, recordings, position, pla
           const code = e.currentTarget.error?.code
           setConverting(false)
           if (code === 4 && mode !== 'converted' && canConvert) setMode('converted')
-          else if (mode === 'converted') setError(t('Conversion H.264 impossible sur le serveur (voir le journal de RustNVR).', 'H.264 conversion failed on the server (see the RustNVR log).'))
-          else setError(code === 4 ? unsupported : t('Lecture impossible (fichier inaccessible ou réseau).', 'Playback failed (file unreachable or network).'))
+          else if (mode === 'converted') setError(t('recordingPlayer.h264ConversionFailedOn'))
+          else setError(code === 4 ? unsupported : t('recordingPlayer.playbackFailedFileUnreachableOr'))
         }}
       />
       <button
         type="button"
         onClick={() => setMuted((m) => !m)}
-        aria-label={muted ? t(`Activer le son de ${name}`, `Turn on the sound of ${name}`) : t(`Couper le son de ${name}`, `Mute ${name}`)}
-        title={muted ? t("Activer le son (si l'enregistrement en contient)", "Turn sound on (if the recording has some)") : t('Couper le son', 'Mute')}
+        aria-label={muted ? t('recordingPlayer.turnOnTheSoundOf', { name }) : t('recordingPlayer.muteName', { name })}
+        title={muted ? t('recordingPlayer.turnSoundOnIfThe') : t('common.mute')}
         className="absolute right-2 bottom-2 rounded bg-black/60 p-1.5 text-white hover:bg-black/80"
       >
         {muted ? <VolumeX className="size-4" /> : <Volume2 className="size-4" />}
@@ -284,18 +284,18 @@ export function RecordingPlayer({ camera, name, codec, recordings, position, pla
       {converting && !error && (
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/60 text-center text-sm text-muted">
           <LoaderCircle className="size-6 animate-spin" aria-hidden />
-          {t('Conversion H.264 pour ce navigateur…', 'H.264 conversion for this browser…')}
-          <span className="text-xs">{t('quelques secondes par minute de vidéo', 'a few seconds per minute of video')}</span>
+          {t('recordingPlayer.h264ConversionForThis')}
+          <span className="text-xs">{t('recordingPlayer.aFewSecondsPerMinute')}</span>
         </div>
       )}
       {mode === 'converted' && !converting && (
-        <div className="pointer-events-none absolute bottom-2 left-2 rounded bg-black/60 px-2 py-0.5 text-[11px] text-muted" title={t("Ce navigateur ne décode pas le H.265 : le serveur convertit l'enregistrement (l'original reste intact).", "This browser cannot decode H.265: the server converts the recording (the original stays intact).")}>
-          {t('converti H.264', 'converted H.264')}
+        <div className="pointer-events-none absolute bottom-2 left-2 rounded bg-black/60 px-2 py-0.5 text-[11px] text-muted" title={t('recordingPlayer.thisBrowserCannotDecodeH')}>
+          {t('recordingPlayer.convertedH264')}
         </div>
       )}
       {error && <div className="absolute inset-x-0 bottom-0 bg-err/85 px-3 py-1.5 text-xs text-white">{error}</div>}
       {!files && run && run.segments.length > 1 && (
-        <div className="pointer-events-none absolute bottom-2 left-2 rounded bg-black/60 px-2 py-0.5 text-[11px] text-muted">HLS · {run.segments.length}{t(' segments enchaînés', ' segments in a row')}</div>
+        <div className="pointer-events-none absolute bottom-2 left-2 rounded bg-black/60 px-2 py-0.5 text-[11px] text-muted">HLS · {run.segments.length}{t('recordingPlayer.segmentsInARow')}</div>
       )}
     </Frame>
   )
@@ -309,8 +309,8 @@ function Frame({ name, label, children, overlay = null, clock = false }: { name:
       <div className="pointer-events-none absolute top-2 left-2 flex items-center gap-1.5">
         <span className="rounded bg-black/65 px-2 py-0.5 text-xs font-semibold text-white">{name}</span>
         {clock && (
-          <span className="rounded bg-black/65 px-2 py-0.5 text-[11px] text-accent" title={t("Les autres caméras suivent l'heure de celle-ci", "The other cameras follow this one's time")}>
-            {t('horloge', 'clock')}
+          <span className="rounded bg-black/65 px-2 py-0.5 text-[11px] text-accent" title={t('recordingPlayer.theOtherCamerasFollowThis')}>
+            {t('recordingPlayer.clock')}
           </span>
         )}
       </div>

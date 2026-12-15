@@ -65,6 +65,11 @@ pub struct CapabilitiesDto {
     /// Stop and restart from the interface (`/system/power`,
     /// `/system/restart`, `/system/stop`).
     pub power: bool,
+    /// The MCP server for AI assistants answers on `POST /mcp`.
+    pub mcp: bool,
+    /// The MCP server can be turned on here (it needs accounts, hence a
+    /// database): `GET`/`PUT /mcp/settings`.
+    pub mcp_available: bool,
     /// The activity log of the accounts (`GET /audit`) is kept.
     pub audit: bool,
     /// Resource use over time is kept (`GET /usage`, 7 days).
@@ -774,4 +779,25 @@ impl Default for WallSettings {
             focus: true,
         }
     }
+}
+
+/// `GET /languages`: translation files added next to the configuration
+/// (`<config folder>/lang/<code>.json`).
+#[derive(Clone, Debug, Serialize)]
+pub struct LanguagesDto {
+    /// Sorted by code.
+    pub languages: Vec<LanguageDto>,
+}
+
+/// One translation file added by the user.
+#[derive(Clone, Debug, Serialize)]
+pub struct LanguageDto {
+    /// Language code, the file name without `.json` (`da`, `pt-br`…).
+    pub code: String,
+    /// Name of the language in itself (`language.name` of the file,
+    /// « Dansk »), if it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Texts given (the others show in English).
+    pub translated: usize,
 }

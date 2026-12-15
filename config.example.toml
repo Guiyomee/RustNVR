@@ -157,6 +157,21 @@ topic_prefix = "rustnvr"
 discovery = true
 discovery_prefix = "homeassistant"
 
+# [mqtt.clips]
+# Video clip of each ended event, for Home Assistant (topic
+# <prefix>/<camera>/clip, sensors « Clip en cours » and « Dernier clip ») and
+# the JSON webhooks with the `clip` call. The clip address needs no account
+# (its name is 128 random bits): whoever gets it can watch the clip until it
+# is deleted. Ready once the segment holding the end of the event is written.
+# enabled = false
+# before_s = 3             # seconds before the start (0-30)
+# after_s = 3              # seconds after the end (0-60)
+# max_s = 30               # longest clip (5-300)
+# height = 720             # 0 (the camera's), 360, 480, 720 or 1080
+# max_mb = 25              # larger clips are not kept (1-500)
+# retention_days = 7       # (1-90)
+# base_url = "http://192.168.1.20:8080"  # RustNVR as Home Assistant reaches it
+
 [ai]
 # Optional object recognition on the picture of each motion event. Disabled
 # by default: RustNVR ships no model. Needs motion detection (FFmpeg). The
@@ -209,6 +224,15 @@ watch_seconds = 30
 # objects = ["person"]               # empty: every event
 # events = ["motion", "objects"]     # and "end"
 # image = true
+
+# MCP server for AI assistants (POST /api/v1/mcp, with an API token). Off by
+# default; needs accounts. Also editable in the interface (Settings > AI > MCP,
+# saved in mcp.ui.toml, which then wins). See docs/AI.md.
+# [mcp]
+# enabled = true
+# level = "read"                     # "read", "act" or "admin"
+# disabled_tools = ["get_snapshot"]
+# max_image_px = 1280                # 256 to 1920
 
 [web]
 # Web interface and API (http://<listen>/). Loopback by default.

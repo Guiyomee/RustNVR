@@ -158,18 +158,18 @@ export function PlaybackPage() {
     if (target) playEvent(target)
   }
 
-  const noVideo = demo ? t('Mode démo : les enregistrements sont fictifs, il n’y a pas de vidéo.', 'Demo mode: recordings are fictional, there is no video.') : all.length === 0 ? t('Aucun enregistrement ce jour-là.', 'No recording on that day.') : null
-  const noEvent = events.length === 0 ? t('Aucun événement ce jour-là sur ces caméras.', 'No event on that day on these cameras.') : null
+  const noVideo = demo ? t('playback.demoModeRecordingsAreFictional') : all.length === 0 ? t('playback.noRecordingOnThatDay') : null
+  const noEvent = events.length === 0 ? t('playback.noEventOnThatDay') : null
   const nameOf = (id: string) => cameras.find((c) => c.id === id)?.name ?? id
   const codecOf = (id: string) => cameras.find((c) => c.id === id)?.codec ?? null
 
   return (
     <>
       <header className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-3">
-        <h1 className="text-xl font-semibold tracking-tight">{t('Lecture', 'Playback')}</h1>
+        <h1 className="text-xl font-semibold tracking-tight">{t('common.playback')}</h1>
         <input
           type="date"
-          aria-label={t('Jour', 'Day')}
+          aria-label={t('common.day')}
           className="h-9 rounded-md border border-line bg-bg-2 px-2 text-sm"
           value={toDateInput(day)}
           max={toDateInput(now)}
@@ -181,9 +181,9 @@ export function PlaybackPage() {
             setPlaying(false)
           }}
         />
-        <div role="group" aria-label={t(`Caméras affichées (${MAX_CAMERAS} au plus)`, `Shown cameras (${MAX_CAMERAS} at most)`)} className="flex max-w-full gap-1.5 overflow-x-auto">
+        <div role="group" aria-label={t('playback.shownCamerasMAXCAMERASAt', { MAX_CAMERAS })} className="flex max-w-full gap-1.5 overflow-x-auto">
           {!loaded ? (
-            <span className="text-xs text-muted">{t('Chargement…', 'Loading…')}</span>
+            <span className="text-xs text-muted">{t('common.loading')}</span>
           ) : (
             cameras.map((c) => {
               const on = selected.includes(c.id)
@@ -194,7 +194,7 @@ export function PlaybackPage() {
                   type="button"
                   aria-pressed={on}
                   disabled={full}
-                  title={full ? t(`${MAX_CAMERAS} caméras au maximum`, `${MAX_CAMERAS} cameras at most`) : undefined}
+                  title={full ? t('playback.mAXCAMERASCamerasAtMost', { MAX_CAMERAS }) : undefined}
                   onClick={() => toggleCamera(c.id)}
                   className={chip(on)}
                 >
@@ -203,40 +203,40 @@ export function PlaybackPage() {
               )
             })
           )}
-          {demo && <Badge tone="demo">{t('Démo', 'Demo')}</Badge>}
+          {demo && <Badge tone="demo">{t('common.demo')}</Badge>}
         </div>
         <div className="flex flex-wrap gap-2 lg:ml-auto">
           {canBookmark && (
-            <Button icon={<BookmarkIcon className="size-4" />} disabledReason={readOnly ?? (position === null ? t('Aucune position de lecture', 'No playback position') : null)} onClick={() => setBookmarking(true)}>
-              {t('Signet', 'Bookmark')}
+            <Button icon={<BookmarkIcon className="size-4" />} disabledReason={readOnly ?? (position === null ? t('playback.noPlaybackPosition') : null)} onClick={() => setBookmarking(true)}>
+              {t('playback.bookmark')}
             </Button>
           )}
           {canProtect && (
             <Button icon={<Shield className="size-4" />} disabledReason={noVideo ?? readOnly} onClick={() => setProtecting(true)}>
-              {t('Protéger', 'Protect')}
+              {t('playback.protect')}
             </Button>
           )}
           <Button
             variant="primary"
             icon={<Download className="size-4" />}
-            disabledReason={selected.length === 0 ? t('Choisissez au moins une caméra', 'Choose at least one camera') : noVideo ?? (canExport ? null : t('L’export nécessite FFmpeg sur le serveur', 'Export needs FFmpeg on the server'))}
+            disabledReason={selected.length === 0 ? t('playback.chooseAtLeastOneCamera') : noVideo ?? (canExport ? null : t('playback.exportNeedsFFmpegOnThe'))}
             onClick={() => setExporting(true)}
           >
-            {t('Exporter MP4', 'Export MP4')}
+            {t('playback.exportMP4')}
           </Button>
         </div>
       </header>
 
       {selected.length === 0 ? (
         <Card>
-          <EmptyState title={t('Choisissez au moins une caméra', 'Choose at least one camera')} />
+          <EmptyState title={t('playback.chooseAtLeastOneCamera')} />
         </Card>
       ) : data.error ? (
         <Card>
           <ErrorState error={data.error} onRetry={data.reload} />
         </Card>
       ) : !data.data ? (
-        <LoadingState label={t('Chargement des enregistrements…', 'Loading recordings…')} />
+        <LoadingState label={t('playback.loadingRecordings')} />
       ) : (
         <div className="space-y-4">
           <div className="flex flex-wrap gap-4">
@@ -264,9 +264,9 @@ export function PlaybackPage() {
 
             {data.data.events !== null && (
               <Card className="flex min-w-0 flex-[1_1_300px] flex-col lg:max-w-[340px]">
-                <h2 className="px-4 pt-3.5 pb-2 text-[15px] font-semibold">{t('Dans cette période', 'In this period')}</h2>
+                <h2 className="px-4 pt-3.5 pb-2 text-[15px] font-semibold">{t('playback.inThisPeriod')}</h2>
                 {inWindow.length === 0 ? (
-                  <p className="px-4 pb-3 text-sm text-muted">{t('Aucun événement dans la période affichée.', 'No event in the shown period.')}</p>
+                  <p className="px-4 pb-3 text-sm text-muted">{t('playback.noEventInTheShown')}</p>
                 ) : (
                   <ul className="max-h-72 overflow-y-auto pb-2 lg:max-h-[min(60vh,560px)]">
                     {inWindow.map((e) => {
@@ -294,8 +294,8 @@ export function PlaybackPage() {
                 )}
                 <p className="mt-auto border-t border-line px-4 py-3 text-xs text-muted">
                   {selected.length > 1
-                    ? t('Clic sur un événement : les caméras sautent à cet instant, 5 s avant.', 'Click an event: the cameras jump to that moment, 5 s before.')
-                    : t('Clic sur un événement : la vidéo saute à cet instant, 5 s avant.', 'Click an event: the video jumps to that moment, 5 s before.')}
+                    ? t('playback.clickAnEventTheCameras')
+                    : t('playback.clickAnEventTheVideo')}
                 </p>
               </Card>
             )}
@@ -305,8 +305,8 @@ export function PlaybackPage() {
             <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
-                aria-label={t('Reculer de 10 s', 'Back 10 s')}
-                title={noVideo ?? t('Reculer de 10 s', 'Back 10 s')}
+                aria-label={t('playback.back10S')}
+                title={noVideo ?? t('playback.back10S')}
                 disabled={noVideo !== null}
                 onClick={() => position !== null && seek(position - 10_000)}
                 className="size-10 rounded-lg border border-line font-mono text-xs hover:bg-line/40 disabled:opacity-40"
@@ -315,8 +315,8 @@ export function PlaybackPage() {
               </button>
               <button
                 type="button"
-                aria-label={playing ? t('Pause', 'Pause') : t('Lire', 'Play')}
-                title={noVideo ?? (playing ? t('Pause', 'Pause') : t('Lire', 'Play'))}
+                aria-label={playing ? t('playback.pause') : t('common.play')}
+                title={noVideo ?? (playing ? t('playback.pause') : t('common.play'))}
                 disabled={noVideo !== null}
                 onClick={() => setPlaying(!playing)}
                 className="flex size-12 items-center justify-center rounded-full bg-accent text-on-accent hover:brightness-110 disabled:opacity-40"
@@ -325,8 +325,8 @@ export function PlaybackPage() {
               </button>
               <button
                 type="button"
-                aria-label={t('Avancer de 10 s', 'Forward 10 s')}
-                title={noVideo ?? t('Avancer de 10 s', 'Forward 10 s')}
+                aria-label={t('playback.forward10S')}
+                title={noVideo ?? t('playback.forward10S')}
                 disabled={noVideo !== null}
                 onClick={() => position !== null && seek(position + 10_000)}
                 className="size-10 rounded-lg border border-line font-mono text-xs hover:bg-line/40 disabled:opacity-40"
@@ -336,19 +336,19 @@ export function PlaybackPage() {
               <span className="mx-1 font-mono text-[22px] tabular" aria-live="off">
                 {position !== null ? formatTime(position, true) : '—'}
               </span>
-              <Segmented label={t('Vitesse', 'Speed')} options={SPEEDS.map((s) => ({ value: s, label: `×${s}` }))} value={rate} onChange={setRate} />
+              <Segmented label={t('playback.speed')} options={SPEEDS.map((s) => ({ value: s, label: `×${s}` }))} value={rate} onChange={setRate} />
               <div className="flex gap-1.5">
-                <Button size="sm" icon={<ChevronLeft className="size-4" />} disabledReason={noEvent} onClick={() => eventJump(-1)} aria-label={t('Événement précédent', 'Previous event')} title={noEvent ?? t('Événement précédent', 'Previous event')}>
-                  <span className="sr-only">{t('Événement précédent', 'Previous event')}</span>
+                <Button size="sm" icon={<ChevronLeft className="size-4" />} disabledReason={noEvent} onClick={() => eventJump(-1)} aria-label={t('playback.previousEvent')} title={noEvent ?? t('playback.previousEvent')}>
+                  <span className="sr-only">{t('playback.previousEvent')}</span>
                 </Button>
                 <Button size="sm" disabledReason={noEvent} onClick={() => eventJump(1)}>
-                  {t('Événement suivant', 'Next event')}
+                  {t('playback.nextEvent')}
                   <ChevronRight className="size-4" aria-hidden />
                 </Button>
               </div>
               <div className="flex items-center gap-2 lg:ml-auto">
-                <span className="text-xs text-muted">{t('Zoom', 'Zoom')}</span>
-                <Segmented label={t('Échelle de la timeline', 'Timeline scale')} options={ZOOMS} value={zoom} onChange={setZoom} />
+                <span className="text-xs text-muted">{t('playback.zoom')}</span>
+                <Segmented label={t('playback.timelineScale')} options={ZOOMS} value={zoom} onChange={setZoom} />
               </div>
             </div>
             <div className="overflow-x-auto">
@@ -429,7 +429,7 @@ export function PlaybackPage() {
             </>
           )}
           <p className="text-xs text-muted">
-            {t('Lecture HLS : les segments qui se suivent sont enchaînés sans pause (hls.js, ou HLS natif sur Safari et iPhone). Les vitesses et le H.265 dépendent du navigateur.', 'HLS playback: consecutive segments play without pause (hls.js, or native HLS on Safari and iPhone). Speeds and H.265 depend on the browser.')}
+            {t('playback.hLSPlaybackConsecutiveSegmentsPlay')}
           </p>
         </div>
       )}

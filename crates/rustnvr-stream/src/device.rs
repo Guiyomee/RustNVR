@@ -190,7 +190,7 @@ impl Supervisor {
         };
         // The last error lines, to tell why it stopped.
         let errors = Arc::new(std::sync::Mutex::new(VecDeque::new()));
-        if let Some(stderr) = child.stderr.take() {
+        let stderr_task = child.stderr.take().map(|stderr| {
             let errors = errors.clone();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
@@ -201,8 +201,8 @@ impl Supervisor {
                     }
                     e.push_back(line);
                 }
-            });
-        }
+            })
+        });
         self.metrics.record_session();
         let mut reader = AnnexB::default();
         let mut frames = Framer::new(session);
@@ -251,6 +251,11 @@ impl Supervisor {
         };
         let _ = child.kill().await;
         let _ = child.wait().await;
+        // FFmpeg is gone, so its error output ends: let the reader catch
+        // its last lines, which tell why (a second at most).
+        if let Some(task) = stderr_task {
+            let _ = tokio::time::timeout(Duration::from_secs(1), task).await;
+        }
         outcome.map(|why| {
             if announced {
                 return why;

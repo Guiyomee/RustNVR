@@ -10,7 +10,7 @@ import { t } from '../lib/i18n'
 import { objectLabel } from '../lib/objects'
 
 /** Provider labels (COCO classes) behind each object kind. */
-const OBJECT_KINDS: Partial<Record<EventKind, string[]>> = {
+export const OBJECT_KINDS: Partial<Record<EventKind, string[]>> = {
   person: ['person'],
   vehicle: ['car', 'truck', 'bus', 'motorcycle', 'bicycle'],
   animal: ['dog', 'cat', 'bird', 'horse', 'sheep', 'cow', 'bear'],
@@ -71,12 +71,12 @@ export function createLiveSource(): DataSource {
               const was = problems(previous?.storage_problems)
               const now = problems(msg.system.storage_problems)
               for (const [name, problem] of now) {
-                if (was.get(name) !== problem) store.notify('error', t(`Stockage dégradé : ${name} — ${problem}`, `Storage degraded: ${name} — ${problem}`))
+                if (was.get(name) !== problem) store.notify('error', t('liveSource.storageDegradedNameProblem', { name, problem }))
               }
               for (const name of was.keys()) {
-                if (!now.has(name)) store.notify('info', t(`Stockage rétabli : ${name}`, `Storage back: ${name}`))
+                if (!now.has(name)) store.notify('info', t('liveSource.storageBackName', { name }))
               }
-              if (low && low !== before) store.notify('warning', t(`Espace disque faible : ${low}`, `Low disk space: ${low}`))
+              if (low && low !== before) store.notify('warning', t('liveSource.lowDiskSpaceLow', { low }))
               break
             }
             case 'camera':
@@ -92,7 +92,7 @@ export function createLiveSource(): DataSource {
               store.upsertEvent(msg.event)
               break
             case 'recorder_error':
-              store.notify('error', t(`Erreur d'écriture : ${msg.message}`, `Write error: ${msg.message}`), msg.camera)
+              store.notify('error', t('liveSource.writeErrorMessage', { message: msg.message }), msg.camera)
               break
             case 'journey': {
               const j = msg.journey
@@ -100,7 +100,7 @@ export function createLiveSource(): DataSource {
               if (j.ended) {
                 const cams = store.getState().cameras
                 const path = j.cameras.map((id) => cams.find((x) => x.id === id)?.name ?? id).join(' → ')
-                store.notify('info', t(`Trajet : ${objectLabel(j.label)} — ${path}`, `Journey: ${objectLabel(j.label)} — ${path}`), j.cameras[0] ?? null)
+                store.notify('info', t('liveSource.journeyLabelPath', { label: objectLabel(j.label), path }), j.cameras[0] ?? null)
               }
               break
             }
@@ -110,7 +110,7 @@ export function createLiveSource(): DataSource {
               const c = msg.crossing
               if (c.object) {
                 const name = store.getState().cameras.find((x) => x.id === c.camera)?.name ?? c.camera
-                store.notify('info', t(`${name} : ${objectLabel(c.object)} — ligne « ${c.line} » franchie`, `${name}: ${objectLabel(c.object)} — line « ${c.line} » crossed`), c.camera)
+                store.notify('info', t('liveSource.nameObjectLineLineCrossed', { name, object: objectLabel(c.object), line: c.line }), c.camera)
               }
               break
             }
@@ -138,7 +138,7 @@ export function createLiveSource(): DataSource {
         return await getEvents({ camera: q.camera, fromMs: q.fromMs, toMs: q.toMs, limit: 1000, objects, zones: q.zones ?? null, plate: q.plate ?? null })
       } catch (e) {
         if (e instanceof ApiError && e.status === 503) {
-          throw new UnavailableError('GET /api/v1/events', t("Ce serveur n'enregistre pas d'événements (base de données indisponible).", "This server does not record events (database unavailable)."))
+          throw new UnavailableError('GET /api/v1/events', t('liveSource.thisServerDoesNotRecord'))
         }
         throw e
       }

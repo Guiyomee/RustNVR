@@ -221,8 +221,8 @@ fn ffmpeg_args(s: &LiveSettings) -> Vec<String> {
         "-loglevel",
         "error",
         // Start immediately: the input is MP4 whose parameters are in `moov`.
-        "-fflags",
-        "nobuffer",
+        // Never `-fflags nobuffer`: it throws away the first key frame, read
+        // to probe the stream (see `rustnvr_motion` `base_args`).
         "-probesize",
         "32",
         "-analyzeduration",

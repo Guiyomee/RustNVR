@@ -15,32 +15,33 @@ const inputCls = 'mt-1 h-9 w-full rounded-md border border-line bg-bg-2 px-3 tex
 const MIN_PASSPHRASE = 8
 
 const FILE_LABELS: Record<string, string> = {
-  'config.toml': t('Fichier de configuration (config.toml)', 'Configuration file (config.toml)'),
-  'cameras.ui.toml': t('Caméras ajoutées dans l’interface, avec leurs mots de passe', 'Cameras added in the interface, with their passwords'),
-  'storage.ui.toml': t('Stockage (destinations, rétention)', 'Storage (destinations, retention)'),
-  'settings.ui.toml': t('Réglages généraux et réseau', 'General and network settings'),
+  'config.toml': t('backupSettings.configurationFileConfigToml'),
+  'cameras.ui.toml': t('backupSettings.camerasAddedInTheInterface'),
+  'storage.ui.toml': t('backupSettings.storageDestinationsRetention'),
+  'settings.ui.toml': t('backupSettings.generalAndNetworkSettings'),
   'mqtt.ui.toml': 'MQTT / Home Assistant',
-  'ai.ui.toml': t('Intelligence artificielle', 'Artificial intelligence'),
-  'webhooks.ui.toml': t('Webhooks', 'Webhooks'),
-  'updates.ui.toml': t('Mises à jour', 'Updates'),
-  'backup.ui.toml': t('Sauvegarde automatique, avec sa phrase secrète', 'Automatic backup, with its passphrase'),
+  'ai.ui.toml': t('backupSettings.artificialIntelligence'),
+  'webhooks.ui.toml': t('backupSettings.webhooks'),
+  'updates.ui.toml': t('backupSettings.updates'),
+  'mcp.ui.toml': t('backupSettings.mcp'),
+  'backup.ui.toml': t('backupSettings.automaticBackupWithItsPassphrase'),
 }
 
 /** Same limits as the server (`AUTO_BACKUP_MAX_DAYS`, `AUTO_BACKUP_MAX_KEEP`). */
 const EVERY: { days: number; label: string }[] = [
-  { days: 1, label: t('Chaque jour', 'Every day') },
-  { days: 3, label: t('Tous les 3 jours', 'Every 3 days') },
-  { days: 7, label: t('Chaque semaine (conseillé)', 'Every week (advised)') },
-  { days: 14, label: t('Toutes les 2 semaines', 'Every 2 weeks') },
-  { days: 30, label: t('Tous les 30 jours', 'Every 30 days') },
+  { days: 1, label: t('backupSettings.everyDay') },
+  { days: 3, label: t('backupSettings.every3Days') },
+  { days: 7, label: t('backupSettings.everyWeekAdvised') },
+  { days: 14, label: t('backupSettings.every2Weeks') },
+  { days: 30, label: t('backupSettings.every30Days') },
 ]
 const MAX_KEEP = 52
 
 const STATE_LABELS: Record<BackupPreview['files'][number]['state'], { text: string; tone: string }> = {
-  same: { text: t('identique', 'same'), tone: 'text-muted' },
-  changed: { text: t('différent', 'different'), tone: 'text-warn' },
-  new: { text: t('absent ici', 'missing here'), tone: 'text-accent' },
-  not_in_backup: { text: t('pas dans la sauvegarde : gardé', 'not in the backup: kept'), tone: 'text-muted' },
+  same: { text: t('backupSettings.same'), tone: 'text-muted' },
+  changed: { text: t('backupSettings.different'), tone: 'text-warn' },
+  new: { text: t('backupSettings.missingHere'), tone: 'text-accent' },
+  not_in_backup: { text: t('backupSettings.notInTheBackupKept'), tone: 'text-muted' },
 }
 
 function stamp(): string {
@@ -54,7 +55,7 @@ function readBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(String(reader.result).replace(/^data:[^,]*,/, ''))
-    reader.onerror = () => reject(new Error(t('Fichier illisible', 'Unreadable file')))
+    reader.onerror = () => reject(new Error(t('backupSettings.unreadableFile')))
     reader.readAsDataURL(file)
   })
 }
@@ -67,11 +68,11 @@ function CreateBackup({ blocked }: { blocked: string | null }) {
   const reason =
     blocked ??
     (pass.length < MIN_PASSPHRASE
-      ? t(`Phrase secrète : ${MIN_PASSPHRASE} caractères au moins.`, `Passphrase: ${MIN_PASSPHRASE} characters at least.`)
+      ? t('backupSettings.passphraseMINPASSPHRASECharactersAt', { MIN_PASSPHRASE })
       : pass !== again
-        ? t('Les deux phrases secrètes diffèrent.', 'The two passphrases differ.')
+        ? t('backupSettings.theTwoPassphrasesDiffer')
         : busy
-          ? t('Sauvegarde en cours…', 'Backing up…')
+          ? t('backupSettings.backingUp')
           : null)
   const run = async () => {
     setBusy(true)
@@ -84,7 +85,7 @@ function CreateBackup({ blocked }: { blocked: string | null }) {
       a.download = `rustnvr-config-${stamp()}.rnvrbak`
       a.click()
       URL.revokeObjectURL(url)
-      setResult({ ok: true, text: t('Sauvegarde téléchargée. Gardez la phrase secrète : sans elle, le fichier est illisible.', 'Backup downloaded. Keep the passphrase: without it, the file cannot be read.') })
+      setResult({ ok: true, text: t('backupSettings.backupDownloadedKeepThePassphrase') })
       setPass('')
       setAgain('')
     } catch (e) {
@@ -95,26 +96,25 @@ function CreateBackup({ blocked }: { blocked: string | null }) {
   }
   return (
     <div className="space-y-3">
-      <h3 className="text-sm font-medium">{t('Créer une sauvegarde', 'Create a backup')}</h3>
+      <h3 className="text-sm font-medium">{t('backupSettings.createABackup')}</h3>
       <p className="text-xs text-muted">
         {t(
-          'Un fichier chiffré avec la configuration : config.toml, tout ce qui a été réglé dans l’interface (caméras et leurs mots de passe, stockage, MQTT, IA, webhooks…) et la détection de chaque caméra (zones, lignes de passage, masques). Ni les enregistrements, ni les événements, ni les comptes.',
-          'An encrypted file with the configuration: config.toml, everything set in the interface (cameras and their passwords, storage, MQTT, AI, webhooks…) and the detection of each camera (zones, crossing lines, masks). Neither recordings, nor events, nor accounts.',
+          'backupSettings.anEncryptedFileWithThe',
         )}
       </p>
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="text-sm">
-          {t('Phrase secrète', 'Passphrase')}
+          {t('backupSettings.passphrase')}
           <input type="password" autoComplete="new-password" className={inputCls} value={pass} disabled={blocked !== null} onChange={(e) => setPass(e.target.value)} />
         </label>
         <label className="text-sm">
-          {t('La même, encore', 'The same, again')}
+          {t('backupSettings.theSameAgain')}
           <input type="password" autoComplete="new-password" className={inputCls} value={again} disabled={blocked !== null} onChange={(e) => setAgain(e.target.value)} />
         </label>
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="primary" icon={<Download className="size-4" />} disabledReason={reason} onClick={() => void run()}>
-          {t('Télécharger la sauvegarde', 'Download the backup')}
+          {t('backupSettings.downloadTheBackup')}
         </Button>
         {result && <span className={`text-xs ${result.ok ? 'text-ok' : 'text-err'}`}>{result.text}</span>}
       </div>
@@ -170,23 +170,23 @@ function RestoreBackup({ blocked }: { blocked: string | null }) {
       setBusy(false)
     }
   }
-  const analyseReason = blocked ?? (!file ? t('Choisissez un fichier .rnvrbak.', 'Choose a .rnvrbak file.') : !pass ? t('Phrase secrète de la sauvegarde manquante.', 'Passphrase of the backup missing.') : busy ? t('Lecture en cours…', 'Reading…') : null)
+  const analyseReason = blocked ?? (!file ? t('backupSettings.chooseARnvrbakFile') : !pass ? t('backupSettings.passphraseOfTheBackupMissing') : busy ? t('backupSettings.reading') : null)
   const restoreReason =
     blocked ??
     (chosen.length === 0 && !motion
-        ? t('Rien de coché.', 'Nothing ticked.')
+        ? t('backupSettings.nothingTicked')
         : busy
-          ? t('Restauration en cours…', 'Restoring…')
+          ? t('backupSettings.restoring')
           : done
-            ? t('Déjà restaurée : redémarrez RustNVR.', 'Already restored: restart RustNVR.')
+            ? t('backupSettings.alreadyRestoredRestartRustNVR')
             : null)
 
   return (
     <div className="space-y-3">
-      <h3 className="text-sm font-medium">{t('Restaurer une sauvegarde', 'Restore a backup')}</h3>
+      <h3 className="text-sm font-medium">{t('backupSettings.restoreABackup')}</h3>
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="text-sm">
-          {t('Fichier', 'File')}
+          {t('backupSettings.file')}
           <input
             type="file"
             accept=".rnvrbak"
@@ -199,7 +199,7 @@ function RestoreBackup({ blocked }: { blocked: string | null }) {
           />
         </label>
         <label className="text-sm">
-          {t('Phrase secrète de la sauvegarde', 'Passphrase of the backup')}
+          {t('backupSettings.passphraseOfTheBackup')}
           <input
             type="password"
             autoComplete="off"
@@ -214,13 +214,13 @@ function RestoreBackup({ blocked }: { blocked: string | null }) {
         </label>
       </div>
       <Button icon={<FileSearch className="size-4" />} disabledReason={analyseReason} onClick={() => void analyse()}>
-        {t('Analyser', 'Analyse')}
+        {t('backupSettings.analyse')}
       </Button>
 
       {preview && (
         <div className="space-y-3 rounded-md border border-line p-4">
           <p className="text-xs text-muted">
-            {t(`Sauvegarde du ${formatDateTime(preview.created_ms)}, RustNVR ${preview.rustnvr}. Cochez ce qu’il faut restaurer : les fichiers cochés remplacent ceux d’ici.`, `Backup of ${formatDateTime(preview.created_ms)}, RustNVR ${preview.rustnvr}. Tick what to restore: the ticked files replace the ones here.`)}
+            {t('backupSettings.backupOfCreatedMsRustNVR', { created_ms: formatDateTime(preview.created_ms), rustnvr: preview.rustnvr })}
           </p>
           <ul className="space-y-1.5 text-sm">
             {preview.files.map((f) => {
@@ -241,7 +241,7 @@ function RestoreBackup({ blocked }: { blocked: string | null }) {
                   </label>
                   {restorable && f.name === 'config.toml' && (
                     <p className="ml-6 text-xs text-warn">
-                      {t('Propre à chaque installation (dossiers, port, HTTPS) : à ne restaurer que sur la même installation, pas d’un Docker vers un LXC par exemple.', 'Specific to each installation (folders, port, HTTPS): restore it only on the same installation, not from Docker to an LXC for instance.')}
+                      {t('backupSettings.specificToEachInstallationFolders')}
                     </p>
                   )}
                   {f.problem && <p className="ml-6 whitespace-pre-line text-xs text-err">{f.problem}</p>}
@@ -254,9 +254,9 @@ function RestoreBackup({ blocked }: { blocked: string | null }) {
                   <input type="checkbox" className="size-4 accent-accent" checked={motion} disabled={done !== null} onChange={(e) => setMotion(e.target.checked)} />
                   <span>
                     {[
-                      preview.motion.length > 0 && t(`Détection de ${preview.motion.length} caméra(s) : zones, lignes de passage, masques`, `Detection of ${preview.motion.length} camera(s): zones, crossing lines, masks`),
-                      (preview.journeys ?? 0) > 0 && t(`${preview.journeys} flèche(s) de trajets`, `${preview.journeys} journey arrow(s)`),
-                      preview.wall && t('réglages du mur', 'wall settings'),
+                      preview.motion.length > 0 && t('backupSettings.detectionOfMotionCameraS', { motion: preview.motion.length }),
+                      (preview.journeys ?? 0) > 0 && t('backupSettings.journeysJourneyArrowS', { journeys: preview.journeys }),
+                      preview.wall && t('backupSettings.wallSettings'),
                     ]
                       .filter(Boolean)
                       .join(' · ')}
@@ -267,31 +267,33 @@ function RestoreBackup({ blocked }: { blocked: string | null }) {
           </ul>
           {preview.cameras.length > 0 && (
             <p className="text-xs text-muted">
-              {t('Caméras après une restauration complète : ', 'Cameras after a full restore: ')}
+              {t('backupSettings.camerasAfterAFullRestore')}
               {preview.cameras.map((c) => c.name).join(', ')}
             </p>
           )}
           {preview.problems.length > 0 && !preview.files.some((f) => f.problem) && (
             <ul className="space-y-1 text-xs text-err">
-              <li>{t('En restaurant tous les fichiers ensemble :', 'Restoring every file together:')}</li>
+              <li>{t('backupSettings.restoringEveryFileTogether')}</li>
               {preview.problems.map((p) => (
                 <li key={p}>{p}</li>
               ))}
             </ul>
           )}
           <Button variant="primary" icon={<RotateCcw className="size-4" />} disabledReason={restoreReason} onClick={() => void restore()}>
-            {t('Restaurer la sélection', 'Restore the selection')}
+            {t('backupSettings.restoreTheSelection')}
           </Button>
         </div>
       )}
       {done && (
         <p className="text-sm text-ok">
-          {t(
-            `Restauré : ${done.files.length} fichier(s)${done.motion ? `, détection de ${done.motion} caméra(s)` : ''}${done.journeys ? `, ${done.journeys} flèche(s) de trajets` : ''}${done.wall ? ', réglages du mur' : ''}. Redémarrez RustNVR pour l’utiliser (`,
-            `Restored: ${done.files.length} file(s)${done.motion ? `, detection of ${done.motion} camera(s)` : ''}${done.journeys ? `, ${done.journeys} journey arrow(s)` : ''}${done.wall ? ', wall settings' : ''}. Restart RustNVR to use it (`,
-          )}
+          {t('backupSettings.restoredFilesFileSMotion', {
+            files: done.files.length,
+            motion: done.motion ? t('backupSettings.detectionOfCountCameraS', { count: done.motion }) : '',
+            journeys: done.journeys ? t('backupSettings.countJourneyArrowS', { count: done.journeys }) : '',
+            wall: done.wall ? t('backupSettings.wallSettings2') : '',
+          })}
           <code className="font-mono">docker restart rustnvr</code>
-          {t(' ou ', ' or ')}
+          {t('backupSettings.or')}
           <code className="font-mono">systemctl restart rustnvr</code>).
         </p>
       )}
@@ -331,38 +333,38 @@ function AutoBackup({ blocked }: { blocked: string | null }) {
 
   // The folder of a remote destination is only an outbox.
   const destinations: Destination[] = (loaded.data?.destinations ?? []).filter((d) => d.kind === 'local' || d.kind === 'nas')
-  const everyOptions = EVERY.some((e) => e.days === every) ? EVERY : [...EVERY, { days: every, label: t(`Tous les ${every} jours`, `Every ${every} days`) }]
+  const everyOptions = EVERY.some((e) => e.days === every) ? EVERY : [...EVERY, { days: every, label: t('backupSettings.everyEveryDays', { every }) }]
   const dirty = view !== null && (enabled !== view.enabled || destination !== view.destination || every !== view.every_days || keep !== view.keep || pass !== '')
   const needsPass = enabled && !view?.has_passphrase
   const saveReason =
     blocked ??
     (!view
-      ? t('Chargement…', 'Loading…')
+      ? t('common.loading')
       : !dirty
-        ? t('Rien de changé.', 'Nothing changed.')
+        ? t('backupSettings.nothingChanged')
         : enabled && !destination
-          ? t('Choisissez où écrire les sauvegardes.', 'Choose where to write the backups.')
+          ? t('backupSettings.chooseWhereToWriteThe')
           : (needsPass || pass !== '') && pass.length < MIN_PASSPHRASE
-            ? t(`Phrase secrète : ${MIN_PASSPHRASE} caractères au moins.`, `Passphrase: ${MIN_PASSPHRASE} characters at least.`)
+            ? t('backupSettings.passphraseMINPASSPHRASECharactersAt', { MIN_PASSPHRASE })
             : pass !== again
-              ? t('Les deux phrases secrètes diffèrent.', 'The two passphrases differ.')
+              ? t('backupSettings.theTwoPassphrasesDiffer')
               : !Number.isInteger(keep) || keep < 1 || keep > MAX_KEEP
-                ? t(`Sauvegardes gardées : de 1 à ${MAX_KEEP}.`, `Backups kept: 1 to ${MAX_KEEP}.`)
+                ? t('backupSettings.backupsKept1ToMAX', { MAX_KEEP })
                 : busy
-                  ? t('Patientez…', 'Please wait…')
+                  ? t('backupSettings.pleaseWait')
                   : null)
   const runReason =
     blocked ??
     (!view
-      ? t('Chargement…', 'Loading…')
+      ? t('common.loading')
       : dirty
-        ? t('Enregistrez d’abord les réglages.', 'Save the settings first.')
+        ? t('backupSettings.saveTheSettingsFirst')
         : !view.destination
-          ? t('Choisissez et enregistrez où écrire les sauvegardes.', 'Choose and save where to write the backups.')
+          ? t('backupSettings.chooseAndSaveWhereTo')
           : !view.has_passphrase
-            ? t('Enregistrez d’abord une phrase secrète.', 'Save a passphrase first.')
+            ? t('backupSettings.saveAPassphraseFirst')
             : busy
-              ? t('Patientez…', 'Please wait…')
+              ? t('backupSettings.pleaseWait')
               : null)
 
   const save = async () => {
@@ -370,7 +372,7 @@ function AutoBackup({ blocked }: { blocked: string | null }) {
     setMessage(null)
     try {
       show(await setAutoBackup({ enabled, destination, every_days: every, keep, ...(pass ? { passphrase: pass } : {}) }))
-      setMessage({ ok: true, text: t('Enregistré.', 'Saved.') })
+      setMessage({ ok: true, text: t('backupSettings.saved') })
     } catch (e) {
       setMessage({ ok: false, text: describeError(e) })
     } finally {
@@ -382,7 +384,7 @@ function AutoBackup({ blocked }: { blocked: string | null }) {
     setMessage(null)
     try {
       const r = await runAutoBackup()
-      setMessage({ ok: true, text: t(`Sauvegarde écrite : ${r.file ?? ''}`, `Backup written: ${r.file ?? ''}`) })
+      setMessage({ ok: true, text: t('backupSettings.backupWrittenFile', { file: r.file ?? '' }) })
     } catch (e) {
       setMessage({ ok: false, text: describeError(e) })
     }
@@ -396,33 +398,32 @@ function AutoBackup({ blocked }: { blocked: string | null }) {
 
   return (
     <div className="space-y-3">
-      <h3 className="text-sm font-medium">{t('Sauvegarde automatique', 'Automatic backup')}</h3>
+      <h3 className="text-sm font-medium">{t('backupSettings.automaticBackup')}</h3>
       <p className="text-xs text-muted">
         {t(
-          'RustNVR fait lui-même cette sauvegarde chiffrée à intervalle régulier, dans le dossier .rustnvr-backups du stockage choisi (de préférence le NAS : elle survit à la perte du disque du serveur), et ne garde que les dernières. La phrase secrète est enregistrée sur le serveur (backup.ui.toml, à côté de config.toml) : notez-la aussi ailleurs, sans elle les fichiers sont illisibles.',
-          'RustNVR makes this encrypted backup by itself at regular intervals, in the .rustnvr-backups folder of the chosen storage (the NAS, preferably: it survives the loss of the server’s disk), and keeps only the last ones. The passphrase is stored on the server (backup.ui.toml, next to config.toml): write it down elsewhere too, without it the files cannot be read.',
+          'backupSettings.rustNVRMakesThisEncryptedBackup',
         )}
       </p>
       {loaded.error !== null && <p className="text-sm text-err">{describeError(loaded.error)}</p>}
       <label className="flex items-center gap-2 text-sm">
         <input type="checkbox" className="size-4 accent-accent" checked={enabled} disabled={blocked !== null || !view} onChange={(e) => setEnabled(e.target.checked)} />
-        {t('Faire une sauvegarde automatique', 'Make an automatic backup')}
+        {t('backupSettings.makeAnAutomaticBackup')}
       </label>
       <div className="grid gap-3 sm:grid-cols-3">
         <label className="text-sm">
-          {t('Où', 'Where')}
+          {t('backupSettings.where')}
           <select className={inputCls} value={destination} disabled={blocked !== null || !view} onChange={(e) => setDestination(e.target.value)}>
-            <option value="">{t('— choisir —', '— choose —')}</option>
+            <option value="">{t('backupSettings.choose')}</option>
             {destinations.map((d) => (
               <option key={d.id} value={d.id}>
                 {d.name}
-                {d.available ? '' : t(' (indisponible)', ' (unavailable)')}
+                {d.available ? '' : t('backupSettings.unavailable')}
               </option>
             ))}
           </select>
         </label>
         <label className="text-sm">
-          {t('Fréquence', 'How often')}
+          {t('backupSettings.howOften')}
           <select className={inputCls} value={every} disabled={blocked !== null || !view} onChange={(e) => setEvery(Number(e.target.value))}>
             {everyOptions.map((o) => (
               <option key={o.days} value={o.days}>
@@ -432,26 +433,26 @@ function AutoBackup({ blocked }: { blocked: string | null }) {
           </select>
         </label>
         <label className="text-sm">
-          {t('Sauvegardes gardées', 'Backups kept')}
+          {t('backupSettings.backupsKept')}
           <input type="number" min={1} max={MAX_KEEP} className={inputCls} value={keep} disabled={blocked !== null || !view} onChange={(e) => setKeep(Number(e.target.value))} />
         </label>
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="text-sm">
-          {view?.has_passphrase ? t('Nouvelle phrase secrète (vide : inchangée)', 'New passphrase (empty: unchanged)') : t('Phrase secrète', 'Passphrase')}
+          {view?.has_passphrase ? t('backupSettings.newPassphraseEmptyUnchanged') : t('backupSettings.passphrase')}
           <input type="password" autoComplete="new-password" className={inputCls} value={pass} disabled={blocked !== null || !view} onChange={(e) => setPass(e.target.value)} />
         </label>
         <label className="text-sm">
-          {t('La même, encore', 'The same, again')}
+          {t('backupSettings.theSameAgain')}
           <input type="password" autoComplete="new-password" className={inputCls} value={again} disabled={blocked !== null || !view} onChange={(e) => setAgain(e.target.value)} />
         </label>
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="primary" icon={<Save className="size-4" />} disabledReason={saveReason} onClick={() => void save()}>
-          {t('Enregistrer', 'Save')}
+          {t('common.save')}
         </Button>
         <Button icon={<Play className="size-4" />} disabledReason={runReason} onClick={() => void run()}>
-          {busy === 'run' ? t('Sauvegarde…', 'Backing up…') : t('Sauvegarder maintenant', 'Back up now')}
+          {busy === 'run' ? t('backupSettings.backingUp2') : t('backupSettings.backUpNow')}
         </Button>
         {message && <span className={`text-xs ${message.ok ? 'text-ok' : 'text-err'}`}>{message.text}</span>}
       </div>
@@ -459,18 +460,18 @@ function AutoBackup({ blocked }: { blocked: string | null }) {
         <div className="space-y-1 text-xs text-muted">
           {view.folder && (
             <p>
-              {t('Dossier : ', 'Folder: ')}
+              {t('backupSettings.folder')}
               <code className="font-mono">{view.folder}</code>
             </p>
           )}
           {view.folder_problem && <p className="text-err">{view.folder_problem}</p>}
           {view.last?.error && (
             <p className="text-err">
-              {t(`Échec le ${formatDateTime(view.last.at_ms)} : `, `Failed on ${formatDateTime(view.last.at_ms)}: `)}
+              {t('backupSettings.failedOnAtMs', { at_ms: formatDateTime(view.last.at_ms) })}
               {view.last.error}
             </p>
           )}
-          {view.next_ms !== null && <p>{t(`Prochaine : vers le ${formatDateTime(view.next_ms)}`, `Next: around ${formatDateTime(view.next_ms)}`)}</p>}
+          {view.next_ms !== null && <p>{t('backupSettings.nextAroundNextMs', { next_ms: formatDateTime(view.next_ms) })}</p>}
           {view.backups.length > 0 ? (
             <ul className="space-y-0.5">
               {view.backups.map((b) => (
@@ -480,7 +481,7 @@ function AutoBackup({ blocked }: { blocked: string | null }) {
               ))}
             </ul>
           ) : (
-            <p>{t('Aucune sauvegarde dans ce dossier pour l’instant.', 'No backup in this folder yet.')}</p>
+            <p>{t('backupSettings.noBackupInThisFolder')}</p>
           )}
         </div>
       )}
@@ -494,9 +495,9 @@ export function BackupSettings() {
   const { user } = useAuth()
   const readOnly = useReadOnly()
   const blocked = demo
-    ? t('Non disponible en mode démo.', 'Not available in demo mode.')
+    ? t('common.notAvailableInDemoMode2')
     : readOnly || (user && user.role !== 'admin')
-      ? t('Réservé aux administrateurs.', 'Administrators only.')
+      ? t('common.administratorsOnly')
       : null
   return (
     <div className="space-y-8 px-5 py-4">

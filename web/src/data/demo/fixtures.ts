@@ -1,7 +1,7 @@
 // FICTITIOUS data for demo mode only. Nothing here comes from a camera.
 // Every identifier starts with "demo-" and every name is visibly fictitious.
 
-import type { Camera, StreamStats } from '../../types/api'
+import type { Camera, McpSettings, StreamStats } from '../../types/api'
 import { DEMO_SITE } from '../../lib/build'
 
 export const DEMO_PREFIX = 'demo-'
@@ -96,4 +96,32 @@ export function demoCamera(spec: DemoCameraSpec, now: number, jitter: number): C
       discontinuities: offline ? 1 : 0,
     },
   }
+}
+
+/** The MCP settings of the demo: read level, with the tools RustNVR offers. */
+export const DEMO_MCP_SETTINGS: McpSettings = {
+  enabled: true,
+  level: 'read',
+  disabled_tools: ['get_snapshot'],
+  max_image_px: 1280,
+  available: true,
+  protocol_versions: ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26'],
+  tools: [
+    { name: 'get_system_status', title: 'System status', level: 'read', destructive: false },
+    { name: 'list_cameras', title: 'List cameras', level: 'read', destructive: false },
+    { name: 'get_camera', title: 'Camera details', level: 'read', destructive: false },
+    { name: 'get_snapshot', title: 'Camera snapshot', level: 'read', destructive: false },
+    { name: 'list_events', title: 'List motion events', level: 'read', destructive: false },
+    { name: 'get_event', title: 'Event details', level: 'read', destructive: false },
+    { name: 'get_event_thumbnail', title: 'Event thumbnail', level: 'read', destructive: false },
+    { name: 'get_event_stats', title: 'Event statistics', level: 'read', destructive: false },
+    { name: 'list_recordings', title: 'Recorded periods', level: 'read', destructive: false },
+    { name: 'get_storage', title: 'Storage use', level: 'read', destructive: false },
+    { name: 'set_detection_paused', title: 'Pause detection', level: 'act', destructive: false },
+    { name: 'export_clip', title: 'Export a clip', level: 'act', destructive: false },
+    { name: 'create_manual_event', title: 'Create a manual event', level: 'act', destructive: false },
+    { name: 'get_logs', title: 'Read the logs', level: 'admin', destructive: false },
+    { name: 'reboot_camera', title: 'Reboot a camera', level: 'admin', destructive: true },
+    { name: 'delete_events', title: 'Delete events', level: 'admin', destructive: true },
+  ],
 }

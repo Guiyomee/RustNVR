@@ -70,8 +70,9 @@ done
 # RustNVR runs without root rights: it only writes the wanted version in
 # REQUEST, and rustnvr-update.path starts this script as root with
 # --from-request. Only a version tag is taken from the request: the server of
-# the releases stays the one of /var/lib/rustnvr-update/update.conf (root's). The state and the output go to
-# STATE_DIR, a folder of root that RustNVR reads but cannot write.
+# the releases stays the one of /var/lib/rustnvr-update/update.conf (root's).
+# The state and the output go to STATE_DIR, a folder of root that RustNVR
+# reads but cannot write.
 REQUEST=/var/lib/rustnvr/update-request
 STATE_DIR=/var/lib/rustnvr-update
 write_state() {
@@ -160,7 +161,8 @@ REPO=${REPO:-Guiyomee/RustNVR}
 WORK=$(mktemp -d)
 # Files written for /etc/rustnvr are prepared in a folder of root on the same
 # file system, then renamed into place: a rename never follows a link the
-# rustnvr account may have put in their place.
+# rustnvr account may have put in their place (`mv -T`: not even a link to a
+# folder, which plain `mv` would move the file into).
 install -d -m 0755 "$ROOT/etc"
 STAGE=$(mktemp -d "$ROOT/etc/.rustnvr-install.XXXXXX")
 finish() {
@@ -208,6 +210,25 @@ SRC=$(find "$WORK" -mindepth 1 -maxdepth 1 -type d -name 'rustnvr-*' | head -n 1
 NEW_VERSION=$("$SRC/bin/rustnvr" --version 2>/dev/null | awk '{print $2}') \
     || die "le programme de l'archive ne démarre pas sur ce système"
 
+# The install.sh of the archive does the installation when it differs from
+# this one (the rustnvr-update of the previous version): a fix of the
+# installation (rights of the service, devices…) applies with the update that
+# brings it, not one update later. It runs as a child: this script keeps its
+# folder to remove and the state of an update asked from the interface. The
+# whole block is read before it runs: the child replaces this file.
+if [ -z "${RUSTNVR_HANDED_OVER:-}" ] && [ -f "$SRC/install.sh" ] && ! cmp -s "$SRC/install.sh" "$0"; then
+    HANDOVER=(--archive "$ARCHIVE" --port "$PORT")
+    if [ "$ROOT" != / ]; then
+        HANDOVER+=(--root "$ROOT")
+    elif [ "$START" = 0 ]; then
+        HANDOVER+=(--no-start)
+    fi
+    code=0
+    RUSTNVR_HANDED_OVER=1 RUSTNVR_SOURCE=$SOURCE RUSTNVR_REPO=$REPO \
+        bash "$SRC/install.sh" "${HANDOVER[@]}" || code=$?
+    exit "$code"
+fi
+
 FIRST=1
 [ -x "$BIN/rustnvr" ] && FIRST=0
 OLD_VERSION=""
@@ -225,11 +246,11 @@ fi
 install -d -m 0755 "$BIN" "$SHARE"
 # The folders of the rustnvr account, made if missing. Never through a
 # symbolic link: `install -d` or `chown` would change the folder it points
-# to (anywhere on the system) instead.
+# to (anywhere on the system) instead. A link is left as it is (recordings
+# on another disk, say): `chown -h` below changes the link only.
 install -d -m 0755 "$(dirname "$ETC")" "$(dirname "$VAR")"
 for dir in "$ETC" "$VAR" "$VAR/recordings" "$VAR/data"; do
-    [ -L "$dir" ] && die "$dir est un lien symbolique : refusé (il doit être un dossier)"
-    [ -d "$dir" ] || mkdir -m 0750 "$dir"
+    [ -L "$dir" ] || [ -d "$dir" ] || mkdir -m 0750 "$dir"
 done
 if [ "$ROOT" = / ]; then
     chown -h rustnvr:rustnvr "$ETC" "$VAR" "$VAR/recordings" "$VAR/data"
@@ -321,16 +342,30 @@ install -m 0644 "$SRC/rustnvr.service" "$UNIT"
 for unit in rustnvr-update.path rustnvr-update.service; do
     [ -f "$SRC/$unit" ] && install -m 0644 "$SRC/$unit" "$(dirname "$UNIT")/$unit"
 done
-# A graphics card (H.264 conversions) or a webcam (USB cameras): the service
-# must see /dev (PrivateDevices=yes hides it); the rest of the hardening
-# stays. Checked again at each update: a device added later is picked up.
+# A graphics card (H.264 conversions), a webcam (USB cameras) or a Google
+# Coral (object recognition): the service must see /dev (PrivateDevices=yes
+# hides it); the rest of the hardening stays. Checked again at each update:
+# a device added later is picked up.
+# A Coral: USB before (1a6e:089a) or after (18d1:9302) its first use, PCIe
+# (/dev/apex_N), or a container given the USB bus (rustnvr-lxc.sh --coral,
+# the Coral maybe not plugged in yet): an LXC has no /dev/bus/usb otherwise.
+has_coral() {
+    local d
+    compgen -G "$ROOT/dev/apex_*" >/dev/null && return 0
+    for d in "$ROOT"/sys/bus/usb/devices/*; do
+        case "$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null)" in
+            1a6e:089a | 18d1:9302) return 0 ;;
+        esac
+    done
+    [ -d "$ROOT/dev/bus/usb" ] && [ "$ROOT" = / ] && systemd-detect-virt -cq 2>/dev/null
+}
 DROPIN=$UNIT.d/devices.conf
 if compgen -G "$ROOT/dev/dri/renderD*" >/dev/null || compgen -G "$ROOT/dev/nvidia[0-9]*" >/dev/null \
-    || compgen -G "$ROOT/dev/video*" >/dev/null; then
+    || compgen -G "$ROOT/dev/video*" >/dev/null || has_coral; then
     install -d -m 0755 "$UNIT.d"
-    printf '%s\n' "# Written by install.sh: a graphics card or a webcam is present." \
+    printf '%s\n' "# Written by install.sh: a graphics card, a webcam or a Google Coral is present." \
         "[Service]" "PrivateDevices=no" > "$DROPIN"
-    say "Carte graphique ou webcam présente : accès à /dev donné au service"
+    say "Carte graphique, webcam ou Google Coral présent : accès à /dev donné au service"
 else
     rm -f "$DROPIN"
 fi
@@ -359,13 +394,13 @@ password_env = "RUSTNVR_WEB_PASSWORD"
 tls_self_signed = true
 EOF
     chmod 0640 "$STAGE/config.toml"
-    mv -f "$STAGE/config.toml" "$ETC/config.toml"
+    mv -fT "$STAGE/config.toml" "$ETC/config.toml"
 fi
 if [ ! -f "$ETC/rustnvr.env" ]; then
     PASSWORD=${RUSTNVR_WEB_PASSWORD:-$(tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 20 || true)}
     install -m 0600 /dev/null "$STAGE/rustnvr.env"
     printf 'RUSTNVR_WEB_PASSWORD=%s\n' "$PASSWORD" > "$STAGE/rustnvr.env"
-    mv -f "$STAGE/rustnvr.env" "$ETC/rustnvr.env"
+    mv -fT "$STAGE/rustnvr.env" "$ETC/rustnvr.env"
 fi
 # The variables of rustnvr.env (NAME=value lines, quotes as systemd reads an
 # EnvironmentFile), NUL-separated, without running anything: the file is in
@@ -392,7 +427,9 @@ if [ "$ROOT" = / ]; then
     chown -h rustnvr:rustnvr "$ETC/config.toml"
     say "Vérification de la configuration"
     mapfile -d '' -t ENV_VARS < <(env_file "$ETC/rustnvr.env")
-    env "${ENV_VARS[@]}" "$BIN/rustnvr" check-config -c "$ETC/config.toml" >/dev/null \
+    # As the rustnvr account, which runs the service: config.toml and the
+    # files next to it are its own, so root reads nothing through them.
+    (cd / && runuser -u rustnvr -- env "${ENV_VARS[@]}" "$BIN/rustnvr" check-config -c "$ETC/config.toml") >/dev/null \
         || die "configuration refusée : /usr/local/bin/rustnvr check-config -c /etc/rustnvr/config.toml"
 fi
 

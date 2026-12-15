@@ -1,4 +1,4 @@
-import { ArrowLeft, Camera as CameraIcon, CirclePlay, Download, Info, Maximize, Moon, Pencil, Radio, Settings2, Shapes, Video } from 'lucide-react'
+import { ArrowLeft, Camera as CameraIcon, ChevronDown, ChevronUp, CirclePlay, Download, Info, Maximize, Moon, Pencil, Radio, Settings2, Shapes, Video } from 'lucide-react'
 import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { CameraForm } from '../components/cameras/CameraForm'
 import { CameraPlayer } from '../components/cameras/CameraPlayer'
@@ -45,6 +45,8 @@ import { withBase } from '../lib/build'
 type TabKey = 'live' | 'recordings' | 'detection' | 'config' | 'tech'
 
 const DAY = 86_400_000
+/** Recordings shown before « Show the others »: the time-lapses stay in sight below. */
+const FIRST_SHOWN = 10
 
 function useDayRecordings(cameraId: string, day: number) {
   const { source } = useData()
@@ -54,23 +56,30 @@ function useDayRecordings(cameraId: string, day: number) {
 function RecordingsTab({ camera }: { camera: Camera }) {
   const now = useNow(60_000)
   const [day, setDay] = useState(() => startOfDay(now))
+  const [all, setAll] = useState(false)
   const list = useDayRecordings(camera.id, day)
   const total = list.data?.reduce((a, r) => a + r.duration_ms, 0) ?? 0
+  const newest = list.data ? [...list.data].reverse() : []
+  const shown = all ? newest : newest.slice(0, FIRST_SHOWN)
+  const hidden = newest.length - FIRST_SHOWN
   return (
     <Card>
       <CardHeader
-        title={t('Enregistrements', 'Recordings')}
-        subtitle={list.data ? t(`${list.data.length} segments · ${formatDuration(total)}`, `${list.data.length} segments · ${formatDuration(total)}`) : undefined}
+        title={t('cameraDetail.recordings')}
+        subtitle={list.data ? t('cameraDetail.dataSegmentsTotal', { data: list.data.length, total: formatDuration(total) }) : undefined}
         actions={
           <input
             type="date"
-            aria-label={t('Jour', 'Day')}
+            aria-label={t('common.day')}
             className="h-8 rounded-md border border-line bg-bg-2 px-2 text-sm"
             value={toDateInput(day)}
             max={toDateInput(now)}
             onChange={(e) => {
               const d = fromDateInput(e.target.value)
-              if (d !== null) setDay(d)
+              if (d !== null) {
+                setDay(d)
+                setAll(false)
+              }
             }}
           />
         }
@@ -80,10 +89,11 @@ function RecordingsTab({ camera }: { camera: Camera }) {
       ) : !list.data ? (
         <LoadingState />
       ) : list.data.length === 0 ? (
-        <EmptyState title={t('Aucun enregistrement ce jour-là', 'No recording on that day')} />
+        <EmptyState title={t('cameraDetail.noRecordingOnThatDay')} />
       ) : (
+        <>
         <ul className="max-h-[520px] divide-y divide-line overflow-y-auto">
-          {[...list.data].reverse().map((r) => (
+          {shown.map((r) => (
             <li key={r.start_ms} className="flex items-center gap-3 px-4 py-2 text-sm">
               <span className="tabular w-32 shrink-0">
                 {formatTime(r.start_ms, true)} → {formatTime(r.end_ms)}
@@ -92,14 +102,14 @@ function RecordingsTab({ camera }: { camera: Camera }) {
               <span className="tabular hidden text-muted md:inline">{formatBytes(r.bytes)}</span>
               <div className="ml-auto flex gap-1">
                 <Button size="sm" icon={<CirclePlay className="size-3.5" />} onClick={() => navigate(`/playback?camera=${encodeURIComponent(camera.id)}&t=${r.start_ms}`)}>
-                  {t('Lire', 'Play')}
+                  {t('common.play')}
                 </Button>
                 {r.url ? (
                   <a href={withBase(r.url)} download className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line px-2.5 text-xs font-medium hover:bg-line/60">
                     <Download className="size-3.5" aria-hidden /> MP4
                   </a>
                 ) : (
-                  <Button size="sm" icon={<Download className="size-3.5" />} disabledReason={t('Enregistrement fictif (mode démo) : aucun fichier.', 'Fictional recording (demo mode): no file.')}>
+                  <Button size="sm" icon={<Download className="size-3.5" />} disabledReason={t('cameraDetail.fictionalRecordingDemoModeNo')}>
                     MP4
                   </Button>
                 )}
@@ -107,6 +117,18 @@ function RecordingsTab({ camera }: { camera: Camera }) {
             </li>
           ))}
         </ul>
+        {hidden > 0 && (
+          <button
+            type="button"
+            aria-expanded={all}
+            onClick={() => setAll(!all)}
+            className="flex w-full items-center justify-center gap-1.5 border-t border-line px-4 py-2 text-xs text-muted hover:bg-line/40 hover:text-fg"
+          >
+            {all ? <ChevronUp className="size-4" aria-hidden /> : <ChevronDown className="size-4" aria-hidden />}
+            {all ? t('cameraDetail.showFewer') : t('cameraDetail.showTheHiddenOthers', { hidden })}
+          </button>
+        )}
+        </>
       )}
     </Card>
   )
@@ -115,7 +137,7 @@ function RecordingsTab({ camera }: { camera: Camera }) {
 function TodayRecordedDuration({ cameraId }: { cameraId: string }) {
   const now = useNow(60_000)
   const list = useDayRecordings(cameraId, startOfDay(now))
-  if (list.error) return <span className="text-muted">{t('indisponible', 'unavailable')}</span>
+  if (list.error) return <span className="text-muted">{t('cameraDetail.unavailable')}</span>
   if (!list.data) return <span className="text-muted">…</span>
   return <>{formatDuration(list.data.reduce((a, r) => a + r.duration_ms, 0))}</>
 }
@@ -144,11 +166,11 @@ export function CameraDetailPage({ id }: { id: string }) {
   const [transport, setTransport] = useState<'mse' | 'webrtc'>('mse')
   const tabs = useMemo(
     () => [
-      { key: 'live' as const, label: t('Direct', 'Live'), icon: <Radio className="size-4" /> },
-      { key: 'recordings' as const, label: t('Enregistrements', 'Recordings'), icon: <Video className="size-4" /> },
-      { key: 'detection' as const, label: t('Détection', 'Detection'), icon: <Shapes className="size-4" /> },
-      { key: 'config' as const, label: t('Configuration', 'Configuration'), icon: <Settings2 className="size-4" /> },
-      { key: 'tech' as const, label: t('Informations techniques', 'Technical information'), icon: <Info className="size-4" /> },
+      { key: 'live' as const, label: t('cameraDetail.live'), icon: <Radio className="size-4" /> },
+      { key: 'recordings' as const, label: t('cameraDetail.recordings'), icon: <Video className="size-4" /> },
+      { key: 'detection' as const, label: t('cameraDetail.detection'), icon: <Shapes className="size-4" /> },
+      { key: 'config' as const, label: t('cameraDetail.configuration'), icon: <Settings2 className="size-4" /> },
+      { key: 'tech' as const, label: t('cameraDetail.technicalInformation'), icon: <Info className="size-4" /> },
     ],
     [],
   )
@@ -157,59 +179,59 @@ export function CameraDetailPage({ id }: { id: string }) {
     if (!loaded) return error ? <ErrorState error={error} /> : <LoadingState />
     return (
       <Card>
-        <EmptyState title={t('Caméra introuvable', 'Camera not found')}>
-          {t('Aucune caméra « ', 'No camera « ')}{id} ». <Link to={back} className="text-accent hover:underline">{t('Retour à la liste', 'Back to the list')}</Link>
+        <EmptyState title={t('cameraDetail.cameraNotFound')}>
+          {t('cameraDetail.noCamera')}{id} ». <Link to={back} className="text-accent hover:underline">{t('cameraDetail.backToTheList')}</Link>
         </EmptyState>
       </Card>
     )
   }
 
-  const noLive = demo ? t('Aucune vidéo à agrandir en mode démo.', 'No video to enlarge in demo mode.') : live ? (camera.status === 'online' ? null : t('Caméra hors ligne.', 'Camera offline.')) : t("Le direct vidéo n'est pas encore disponible.", "Live video is not available yet.")
+  const noLive = demo ? t('cameraDetail.noVideoToEnlargeIn') : live ? (camera.status === 'online' ? null : t('cameraDetail.cameraOffline')) : t('cameraDetail.liveVideoIsNotAvailable')
   // Addresses other programs read this camera at, while RustNVR republishes it.
   const restreamPort = capabilities?.restream_port
   const restreamBase = restreamPort ? `rtsp://${restreamHost(capabilities?.restream_local_only === true)}:${restreamPort}/${camera.id}` : null
   const restreamRows: [string, ReactNode][] = restreamBase
     ? [
-        [t('Republication RTSP', 'RTSP republication'), <code key="main" className="select-all">{restreamBase}</code>],
-        ...(camera.has_sub_stream ? [[t('Republication RTSP (sous-flux)', 'RTSP republication (sub stream)'), <code key="sub" className="select-all">{`${restreamBase}/sub`}</code>] as [string, ReactNode]] : []),
+        [t('cameraDetail.rTSPRepublication'), <code key="main" className="select-all">{restreamBase}</code>],
+        ...(camera.has_sub_stream ? [[t('cameraDetail.rTSPRepublicationSubStream'), <code key="sub" className="select-all">{`${restreamBase}/sub`}</code>] as [string, ReactNode]] : []),
       ]
     : []
   const tech: [string, ReactNode][] = [
-    [t('Codec', 'Codec'), camera.codec?.toUpperCase() ?? '—'],
-    [t('Résolution', 'Resolution'), formatResolution(camera.width, camera.height)],
-    [t('Images par seconde (mesurées)', 'Frames per second (measured)'), camera.fps === null ? '—' : formatNumber(camera.fps, 1)],
-    [t('Débit reçu', 'Received bitrate'), formatBitrate(camera.bitrate_kbps)],
-    [t('Son', 'Sound'), camera.audio ? `${camera.audio}${camera.audio.startsWith('opus') ? t(' (G.711 de la caméra converti)', ' (G.711 of the camera converted)') : ''}, ${camera.record_audio ? t('enregistré', 'recorded') : t('non enregistré', 'not recorded')}` : camera.record_audio ? t('aucun son AAC ou G.711 reçu', 'no AAC or G.711 sound received') : t('non enregistré', 'not recorded')],
-    [t('En ligne depuis', 'Online for'), camera.online_since_ms ? formatDateTime(camera.online_since_ms) : '—'],
-    [t('Durée enregistrée aujourd’hui', 'Recorded today'), <TodayRecordedDuration cameraId={camera.id} />],
+    [t('cameraDetail.codec'), camera.codec?.toUpperCase() ?? '—'],
+    [t('cameraDetail.resolution'), formatResolution(camera.width, camera.height)],
+    [t('cameraDetail.framesPerSecondMeasured'), camera.fps === null ? '—' : formatNumber(camera.fps, 1)],
+    [t('cameraDetail.receivedBitrate'), formatBitrate(camera.bitrate_kbps)],
+    [t('cameraDetail.sound'), camera.audio ? `${camera.audio}${camera.audio.startsWith('opus') ? t('cameraDetail.g711OfTheCamera') : ''}, ${camera.record_audio ? t('cameraDetail.recorded') : t('cameraDetail.notRecorded')}` : camera.record_audio ? t('cameraDetail.noAACOrG711') : t('cameraDetail.notRecorded')],
+    [t('cameraDetail.onlineFor'), camera.online_since_ms ? formatDateTime(camera.online_since_ms) : '—'],
+    [t('cameraDetail.recordedToday'), <TodayRecordedDuration cameraId={camera.id} />],
   ]
 
   return (
     <>
       <div className="mb-4">
         <Link to={back} className="inline-flex items-center gap-1 text-xs text-muted hover:text-fg">
-          <ArrowLeft className="size-3.5" aria-hidden />{viewer ? t(" Vue d'ensemble", ' Overview') : t(' Caméras', ' Cameras')}
+          <ArrowLeft className="size-3.5" aria-hidden />{viewer ? t('cameraDetail.overview') : t('cameraDetail.cameras')}
         </Link>
       </div>
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="flex items-center gap-3">
             <h1 className="text-xl font-semibold">{camera.name}</h1>
-            {demo && <Badge tone="demo">{t('Démo', 'Demo')}</Badge>}
+            {demo && <Badge tone="demo">{t('common.demo')}</Badge>}
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
             <CameraStatusBadge status={camera.status} demo={demo} />
             {camera.night && (
-              <span className="inline-flex items-center gap-1" title={t('L’image est en noir et blanc : la caméra filme en infrarouge.', 'The picture is black and white: the camera films in infrared.')}>
+              <span className="inline-flex items-center gap-1" title={t('cameraDetail.thePictureIsBlackAnd')}>
                 <Moon className="size-3.5" aria-hidden />
-                {t('Vision nocturne', 'Night vision')}
+                {t('cameraDetail.nightVision')}
               </span>
             )}
             {!demo && <MotionStatus camera={camera} />}
             <span className="font-mono">{camera.endpoint}</span>
             {!demo && <SeenObjects camera={camera.id} />}
             {!demo && <RecordingBadge camera={camera} />}
-            <span>{camera.recording_enabled ? `${camera.record_mode === 'motion' ? t('Enregistrement sur mouvement', 'Recording on motion') : t('Enregistrement continu', 'Continuous recording')} (${destinationsLabel(camera.record_destinations)})` : t('Enregistrement désactivé', 'Recording off')}</span>
+            <span>{camera.recording_enabled ? `${camera.record_mode === 'motion' ? t('cameraDetail.recordingOnMotion') : t('cameraDetail.continuousRecording')} (${destinationsLabel(camera.record_destinations)})` : t('cameraDetail.recordingOff')}</span>
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -224,17 +246,17 @@ export function CameraDetailPage({ id }: { id: string }) {
               requestAnimationFrame(() => void liveRef.current?.requestFullscreen().catch(() => undefined))
             }}
           >
-            {t('Plein écran', 'Full screen')}
+            {t('common.fullScreen')}
           </Button>
           <Button
             icon={<CameraIcon className="size-4" />}
             disabledReason={
               demo
-                ? t('Indisponible en mode démo.', 'Not available in demo mode.')
+                ? t('common.notAvailableInDemoMode')
                 : !snapshots
-                  ? t("Les captures nécessitent FFmpeg, qui n'a pas pu être lancé sur le serveur (voir live.ffmpeg).", "Snapshots need FFmpeg, which could not be started on the server (see live.ffmpeg).")
+                  ? t('cameraDetail.snapshotsNeedFFmpegWhichCould')
                   : camera.status !== 'online'
-                    ? t('Caméra hors ligne.', 'Camera offline.')
+                    ? t('cameraDetail.cameraOffline')
                     : null
             }
             onClick={() => {
@@ -245,10 +267,10 @@ export function CameraDetailPage({ id }: { id: string }) {
               a.click()
             }}
           >
-            {t('Capture', 'Snapshot')}
+            {t('cameraDetail.snapshot')}
           </Button>
           <Button
-            disabledReason={recordingToggleBlocker(camera, canManage, demo, readOnly) ?? (toggling ? t('Modification en cours…', 'Changing…') : null)}
+            disabledReason={recordingToggleBlocker(camera, canManage, demo, readOnly) ?? (toggling ? t('common.changing') : null)}
             onClick={async () => {
               setToggling(true)
               try {
@@ -260,13 +282,13 @@ export function CameraDetailPage({ id }: { id: string }) {
               }
             }}
           >
-            {camera.recording_enabled ? t("Désactiver l'enregistrement", "Turn recording off") : t("Activer l'enregistrement", "Turn recording on")}
+            {camera.recording_enabled ? t('cameraDetail.turnRecordingOff') : t('cameraDetail.turnRecordingOn')}
           </Button>
           <Button icon={<Shapes className="size-4" />} onClick={() => setTab('detection')}>
-            {t('Zones de mouvement', 'Motion zones')}
+            {t('cameraDetail.motionZones')}
           </Button>
           <Button variant="primary" icon={<CirclePlay className="size-4" />} onClick={() => navigate(`/playback?camera=${encodeURIComponent(camera.id)}`)}>
-            {t('Lecture', 'Playback')}
+            {t('common.playback')}
           </Button>
         </div>
       </div>
@@ -280,12 +302,12 @@ export function CameraDetailPage({ id }: { id: string }) {
                 <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-muted">
                   {webrtc && (
                     <>
-                      {t('Mode', 'Mode')}
+                      {t('cameraDetail.mode')}
                       <Segmented
-                        label={t('Mode du direct', 'Live view mode')}
+                        label={t('cameraDetail.liveViewMode')}
                         options={[
-                          { value: 'mse', label: t('Standard', 'Standard') },
-                          { value: 'webrtc', label: t('Faible latence (WebRTC, expérimental)', 'Low latency (WebRTC, experimental)') },
+                          { value: 'mse', label: t('cameraDetail.standard') },
+                          { value: 'webrtc', label: t('cameraDetail.lowLatencyWebRTCExperimental') },
                         ]}
                         value={transport}
                         onChange={setTransport}
@@ -294,12 +316,12 @@ export function CameraDetailPage({ id }: { id: string }) {
                   )}
                   {camera.has_sub_stream && (
                     <>
-                  {t('Flux du direct', 'Live stream')}
+                  {t('cameraDetail.liveStream')}
                   <Segmented
-                    label={t('Flux du direct', 'Live stream')}
+                    label={t('cameraDetail.liveStream')}
                     options={[
-                      { value: 'sub', label: t('Sous-flux', 'Sub stream') },
-                      { value: 'main', label: t('Principal (HD)', 'Main (HD)') },
+                      { value: 'sub', label: t('cameraDetail.subStream') },
+                      { value: 'main', label: t('cameraDetail.mainHD') },
                     ]}
                     value={liveStream}
                     onChange={setLiveStream}
@@ -315,7 +337,7 @@ export function CameraDetailPage({ id }: { id: string }) {
             <div className="space-y-4">
               {ptz && camera.ptz && <PtzPanel camera={camera} />}
               <Card>
-                <CardHeader title={t('Flux', 'Streams')} />
+                <CardHeader title={t('cameraDetail.streams')} />
                 <div className="px-4 py-2">
                   <InfoList items={tech} />
                 </div>
@@ -331,7 +353,7 @@ export function CameraDetailPage({ id }: { id: string }) {
         )}
         {tab === 'detection' && (
           <Card>
-            <CardHeader title={t('Détection de mouvement', 'Motion detection')} subtitle={t("Différence d'images en niveaux de gris, zones en coordonnées relatives à l'image", "Greyscale picture difference, zones in picture-relative coordinates")} />
+            <CardHeader title={t('common.motionDetection')} subtitle={t('cameraDetail.greyscalePictureDifferenceZonesIn')} />
             <div className="p-4">
               <MotionPanel camera={camera} />
             </div>
@@ -340,33 +362,32 @@ export function CameraDetailPage({ id }: { id: string }) {
         {tab === 'config' && (
           <Card>
             <CardHeader
-              title={t('Configuration', 'Configuration')}
-              subtitle={t('Lue depuis config.toml au démarrage', 'Read from config.toml at startup')}
+              title={t('cameraDetail.configuration')}
+              subtitle={t('cameraDetail.readFromConfigTomlAt')}
               actions={
                 <Button size="sm" icon={<Pencil className="size-3.5" />} onClick={() => setEditing(true)}>
-                  {t('Modifier', 'Edit')}
+                  {t('common.edit')}
                 </Button>
               }
             />
             <div className="px-4 py-2">
               <InfoList
                 items={[
-                  [t('Identifiant', 'Username'), camera.id],
-                  [t('Nom', 'Name'), camera.name],
-                  [t('Activée', 'On'), camera.enabled ? t('Oui', 'Yes') : t('Non', 'No')],
-                  [t('Flux principal', 'Main stream'), camera.endpoint],
-                  [t('Sous-flux', 'Sub stream'), camera.has_sub_stream ? t(`Connecté pour le direct (${camera.sub_status ?? '—'})`, `Connected for the live view (${camera.sub_status ?? '—'})`) : t('Aucun', 'None')],
-                  [t('Enregistrement continu', 'Continuous recording'), camera.recording_enabled ? t('Oui', 'Yes') : t('Non', 'No')],
+                  [t('cameraDetail.technicalIdentifier'), camera.id],
+                  [t('common.name'), camera.name],
+                  [t('cameraDetail.on'), camera.enabled ? t('cameraDetail.yes') : t('cameraDetail.no')],
+                  [t('cameraDetail.mainStream'), camera.endpoint],
+                  [t('cameraDetail.subStream'), camera.has_sub_stream ? t('cameraDetail.connectedForTheLiveView', { sub_status: camera.sub_status ?? '—' }) : t('common.none')],
+                  [t('cameraDetail.continuousRecording'), camera.recording_enabled ? t('cameraDetail.yes') : t('cameraDetail.no')],
                   ...restreamRows,
                 ]}
               />
               <p className="py-3 text-xs text-muted">
-                {t("Le chemin RTSP et les identifiants ne sont jamais renvoyés par l'API.", "The RTSP path and the credentials are never returned by the API.")}
+                {t('cameraDetail.theRTSPPathAndThe')}
                 {restreamBase &&
                   t(
-                    ' Les adresses de republication sont à donner à Home Assistant, Frigate ou VLC à la place de celle de la caméra (RTSP sur TCP ; identifiant et mot de passe de la republication s’il y en a)',
-                    ' Give the republication addresses to Home Assistant, Frigate or VLC instead of the address of the camera (RTSP over TCP; user name and password of the republication if any)',
-                  ) + (capabilities?.restream_local_only ? t(' ; utilisables depuis la machine de RustNVR seulement.', '; usable from the machine running RustNVR only.') : '.')}
+                    'cameraDetail.giveTheRepublicationAddressesTo',
+                  ) + (capabilities?.restream_local_only ? t('cameraDetail.usableFromTheMachineRunning') : '.')}
               </p>
             </div>
           </Card>
@@ -374,39 +395,39 @@ export function CameraDetailPage({ id }: { id: string }) {
         {tab === 'tech' && (
           <div className="grid gap-4 lg:grid-cols-2">
             <Card>
-              <CardHeader title={t('Ingestion RTSP', 'RTSP ingestion')} subtitle={t('Depuis le démarrage de RustNVR', 'Since RustNVR started')} />
+              <CardHeader title={t('cameraDetail.rTSPIngestion')} subtitle={t('cameraDetail.sinceRustNVRStarted')} />
               <div className="px-4 py-2">
                 <InfoList
                   items={[
                     ...tech.slice(0, 5),
-                    [t('Images reçues', 'Frames received'), formatNumber(camera.stream.frames)],
-                    [t('Images clés', 'Key frames'), formatNumber(camera.stream.key_frames)],
-                    [t('Données reçues', 'Data received'), formatBytes(camera.stream.bytes)],
-                    [t('Paquets RTP perdus', 'RTP packets lost'), formatNumber(camera.stream.lost_packets)],
-                    [t('Sessions', 'Sessions'), formatNumber(camera.stream.sessions)],
-                    [t('Échecs / pertes de session', 'Session failures / losses'), formatNumber(camera.stream.failures)],
-                    [t('Images abandonnées (file pleine)', 'Frames dropped (queue full)'), formatNumber(camera.stream.dropped_frames)],
-                    [t('Dernière erreur', 'Last error'), camera.last_error ?? '—'],
+                    [t('cameraDetail.framesReceived'), formatNumber(camera.stream.frames)],
+                    [t('cameraDetail.keyFrames'), formatNumber(camera.stream.key_frames)],
+                    [t('cameraDetail.dataReceived'), formatBytes(camera.stream.bytes)],
+                    [t('cameraDetail.rTPPacketsLost'), formatNumber(camera.stream.lost_packets)],
+                    [t('cameraDetail.sessions'), formatNumber(camera.stream.sessions)],
+                    [t('cameraDetail.sessionFailuresLosses'), formatNumber(camera.stream.failures)],
+                    [t('cameraDetail.framesDroppedQueueFull'), formatNumber(camera.stream.dropped_frames)],
+                    [t('cameraDetail.lastError'), camera.last_error ?? '—'],
                   ]}
                 />
               </div>
             </Card>
             <Card>
-              <CardHeader title={t('Enregistreur', 'Recorder')} subtitle={t('Depuis le démarrage de RustNVR', 'Since RustNVR started')} />
+              <CardHeader title={t('cameraDetail.recorder')} subtitle={t('cameraDetail.sinceRustNVRStarted')} />
               <div className="px-4 py-2">
                 {camera.recorder ? (
                   <InfoList
                     items={[
-                      [t('Segments terminés', 'Finished segments'), formatNumber(camera.recorder.segments)],
-                      [t('Images écrites', 'Frames written'), formatNumber(camera.recorder.frames_written)],
-                      [t('Octets écrits', 'Bytes written'), formatBytes(camera.recorder.bytes_written)],
-                      [t('Images ignorées', 'Frames skipped'), formatNumber(camera.recorder.frames_skipped)],
-                      [t("Erreurs d'écriture", "Write errors"), formatNumber(camera.recorder.write_errors)],
-                      [t('Discontinuités', 'Discontinuities'), formatNumber(camera.recorder.discontinuities)],
+                      [t('cameraDetail.finishedSegments'), formatNumber(camera.recorder.segments)],
+                      [t('cameraDetail.framesWritten'), formatNumber(camera.recorder.frames_written)],
+                      [t('cameraDetail.bytesWritten'), formatBytes(camera.recorder.bytes_written)],
+                      [t('cameraDetail.framesSkipped'), formatNumber(camera.recorder.frames_skipped)],
+                      [t('cameraDetail.writeErrors'), formatNumber(camera.recorder.write_errors)],
+                      [t('cameraDetail.discontinuities'), formatNumber(camera.recorder.discontinuities)],
                     ]}
                   />
                 ) : (
-                  <EmptyState title={t('Enregistrement désactivé pour cette caméra', 'Recording off for this camera')} />
+                  <EmptyState title={t('cameraDetail.recordingOffForThisCamera')} />
                 )}
               </div>
             </Card>

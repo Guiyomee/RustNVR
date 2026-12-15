@@ -230,6 +230,20 @@ pub trait NvrControl: Send + Sync {
         &self,
         hook: rustnvr_core::config::WebhookConfig,
     ) -> BoxFuture<'_, WebhookTestResult>;
+    /// Starts an event of `seconds` (1 to 3600) on `camera`, as the MQTT
+    /// command does; its identifier.
+    fn manual_event(
+        &self,
+        camera: String,
+        seconds: u32,
+    ) -> BoxFuture<'_, Result<i64, ControlError>>;
+    /// Settings of the MCP server in effect.
+    fn mcp(&self) -> BoxFuture<'_, rustnvr_core::config::McpConfig>;
+    /// Checks and stores (`mcp.ui.toml`) the settings of the MCP server.
+    fn set_mcp(
+        &self,
+        settings: rustnvr_core::config::McpConfig,
+    ) -> BoxFuture<'_, Result<(), ControlError>>;
     /// Checks the watched repository for a newer version now.
     fn check_updates(&self) -> BoxFuture<'_, crate::dto::UpdateStatus>;
     /// Makes the time-lapse of `camera` for the local `day` (`YYYY-MM-DD`)
@@ -242,6 +256,24 @@ pub trait NvrControl: Send + Sync {
     /// Stops the time-lapse of `camera` for `day` if it is waiting or being
     /// made; whether one was.
     fn stop_timelapse(&self, camera: String, day: String) -> BoxFuture<'_, bool>;
+    /// Makes the video `name` (a period, `crate::timelapse::period_name`) of
+    /// the time-lapse rule `rule` of `camera` now, in the background, from
+    /// the days of that period up to yesterday. Stopped with
+    /// [`Self::stop_timelapse`] and `crate::timelapse::rule_job`.
+    fn make_timelapse_rule(
+        &self,
+        camera: String,
+        rule: String,
+        name: String,
+    ) -> BoxFuture<'_, Result<(), ControlError>>;
+    /// Makes the video `name` of `camera` once with the settings of `rule`
+    /// (on demand, kept as `rustnvr_core::timelapse::ON_DEMAND_ID`).
+    fn make_timelapse_once(
+        &self,
+        camera: String,
+        rule: rustnvr_core::timelapse::TimelapseRule,
+        name: String,
+    ) -> BoxFuture<'_, Result<(), ControlError>>;
     /// Turns the check for new versions on or off (`updates.ui.toml`), then
     /// checks.
     fn set_updates(
@@ -274,6 +306,13 @@ pub trait NvrControl: Send + Sync {
         day: String,
         file: Option<String>,
     ) -> BoxFuture<'_, Result<usize, ControlError>>;
+    /// Counts the kept pictures of `selection`, and deletes them when
+    /// `delete` (`POST /ai/captures/delete` and its preview).
+    fn select_captures(
+        &self,
+        selection: CaptureSelection,
+        delete: bool,
+    ) -> BoxFuture<'_, Result<CapturesSelected, ControlError>>;
     /// Analyses again the kept pictures of `camera` on `day` (only `file`
     /// when given) with the current recognition settings.
     fn replay(
@@ -709,6 +748,9 @@ pub struct MqttInput {
     pub discovery: bool,
     /// Home Assistant discovery prefix.
     pub discovery_prefix: String,
+    /// Event clips; absent keeps the current ones.
+    #[serde(default)]
+    pub clips: Option<rustnvr_core::config::EventClipConfig>,
 }
 
 /// MQTT settings and state shown by the interface. Never contains the password.
@@ -736,6 +778,8 @@ pub struct MqttView {
     pub discovery: bool,
     /// Home Assistant discovery prefix.
     pub discovery_prefix: String,
+    /// Event clips for Home Assistant and the JSON webhooks.
+    pub clips: rustnvr_core::config::EventClipConfig,
     /// Settings come from the web interface (`mqtt.ui.toml`) rather than `config.toml`.
     pub managed: bool,
     /// Connected to the broker.
@@ -902,6 +946,41 @@ pub struct CapturePicture {
     pub found: Vec<rustnvr_core::DetectedObject>,
     /// Labels that counted for the camera (objects, zones, line).
     pub kept: Vec<String>,
+}
+
+/// Kept pictures a bulk deletion takes (`POST /api/v1/ai/captures/delete`
+/// and `…/delete/preview`): those analysed in `[from_ms, to_ms)` matching
+/// every filter given.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureSelection {
+    /// One camera (`null`: all of them).
+    #[serde(default)]
+    pub camera: Option<String>,
+    /// Analysed at or after (ms; default: the oldest).
+    #[serde(default)]
+    pub from_ms: Option<i64>,
+    /// Analysed before (ms; default: now).
+    #[serde(default)]
+    pub to_ms: Option<i64>,
+    /// `none`: nothing counted for the camera (the noise); `some`: something
+    /// did; `null`: both.
+    #[serde(default)]
+    pub kept: Option<String>,
+    /// Only the pictures where one of these labels counted.
+    #[serde(default)]
+    pub objects: Option<Vec<String>>,
+}
+
+/// What a bulk deletion of kept pictures found or did.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct CapturesSelected {
+    /// Pictures taken (deleted, or to be deleted for the preview).
+    pub count: usize,
+    /// Their size, `.json` included.
+    pub bytes: u64,
+    /// Whether they were deleted (`false` for the preview).
+    pub deleted: bool,
 }
 
 /// A kept picture analysed again (`POST /api/v1/ai/replay`).

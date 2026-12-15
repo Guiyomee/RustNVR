@@ -100,12 +100,21 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   dans un navigateur.
 - Interface Web (React) servie par RustNVR : vue d'ensemble, caméras et état
   RTSP, lecture des enregistrements avec timeline, stockage, paramètres ;
-  direct vidéo sans réencodage (≈ 0,5 s de latence mesurée en local) ; option
+  direct vidéo sans réencodage (≈ 0,5 s de latence mesurée en local ; sur
+  iPhone, iOS 17.1 et plus, non testé) ; option
   « Faible latence » par WebRTC (prototype, H.264, réseau local uniquement :
   0,3 à 0,7 s d'avance sur le direct standard mesurées). Les fonctions
   indisponibles sur le serveur sont affichées comme « non disponibles ». Une
   [démo en ligne](https://guiyomee.github.io/RustNVR/) montre l'interface avec
   des données fictives.
+- Interface en français, en anglais et en danois (`da.json`, Bent /
+  SirBlondieDK, issue #38) ; autres langues par fichiers de
+  traduction par clés, livrés (`web/src/locales/`) ou posés à côté de la
+  configuration (`lang/<code>.json`, qui peut aussi changer des mots du
+  français ou de l'anglais), un texte non traduit restant en anglais
+  (non publié, issue #38) — testé : compilation avec un fichier d'essai,
+  routes `GET /languages`, danois vu dans un navigateur sur le LXC 211
+  (13/12).
 - Faux mouvements de nuit (depuis la 2026.12.01) : « Ignorer les petites
   taches » (pluie, neige, insectes, feuilles ; mesuré sur de vrais
   enregistrements) et « Seulement si l'IA reconnaît un objet » (⚠ pas encore
@@ -119,6 +128,12 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   demande. Programmation horaire par caméra : jours et heures où la
   détection compte (et où une caméra « sur mouvement » enregistre).
   Coût mesuré : 2,4 % d'un cœur pour FFmpeg sur un sous-flux H.265 768×432.
+- Masques de confidentialité (8 par caméra) en rectangle ou, depuis la
+  2026.12.02, en polygone (3 à 32 coins) : noircis par FFmpeg en bandes
+  horizontales de 1/90 de la hauteur qui recouvrent toujours le polygone ;
+  la détection et l'IA utilisent le vrai polygone. Tests unitaires (aucun
+  point du polygone hors des bandes, carré en un seul rectangle, U concave) ;
+  ⚠ pas encore essayé sur une vraie caméra.
 - IA optionnelle, désactivée par défaut et sans modèle fourni : l'image de
   chaque événement est analysée par un modèle YOLOX exécuté par RustNVR
   (31 ms par image, sans autre programme ; avec ONNX Runtime, livré dans
@@ -141,6 +156,13 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   ([AI.md](AI.md#google-coral-edgetpu--lia-sur-edge-tpu-sans-autre-programme)).
   Vérifié sur un Coral USB dans un LXC Proxmox : 11 ms par image ; ⚠ Coral
   PCIe et Docker pas encore essayés.
+- *(Après la 2026.12.02-rc.2)* L'IA regarde de plus près ce qui bouge peu
+  (activé par défaut) : quand le mouvement est petit (un chat au fond du
+  jardin) et qu'aucun objet reconnu sur l'image entière ne le recouvre, un
+  carré du flux principal autour de lui est analysé à son tour
+  ([AI.md](AI.md#fonctionnement)). Essayé sur une vidéo rejouée comme une
+  caméra : le zoom se lance et suit le mouvement ; ⚠ pas encore vu
+  reconnaître un vrai animal.
 - Lecture des plaques d'immatriculation (facultative, deux petits modèles
   MIT à télécharger) : sur une image du flux principal, la plaque de chaque
   véhicule reconnu va dans l'événement, l'API, MQTT et les webhooks
@@ -188,8 +210,20 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
 - MQTT et découverte Home Assistant, configurables dans Paramètres → MQTT :
   mouvement, connexion, enregistrement, interrupteur de détection, image du
   dernier mouvement par caméra ; commandes : mode d'enregistrement, événement
-  manuel, capture tout de suite, pause de la détection sur toutes les caméras
-  (mode présent / absent) ([MQTT.md](MQTT.md)).
+  manuel (d'une durée donnée, ou de `ON` à `OFF` depuis la 2026.12.02),
+  capture tout de suite, pause de la détection sur toutes les caméras
+  (mode présent / absent) ([MQTT.md](MQTT.md)). Entité « Dernier
+  time-lapse » (depuis la 2026.12.02, ⚠ pas encore vue dans Home Assistant). Avec l'IA, capteurs
+  « Personne », « Véhicule » et « Animal » (depuis la 2026.12.02 pour les deux
+  derniers ; tests unitaires, ⚠ pas encore vus dans un vrai Home Assistant).
+- Clips des événements (depuis la 2026.12.02, désactivés par défaut,
+  Paramètres → MQTT) : un MP4 H.264 de chaque événement terminé (secondes
+  avant / après, durée, taille et définition réglables, masques compris,
+  gardé 7 jours par défaut), adresse sans compte impossible à deviner, donnée
+  sur MQTT (« Clip en cours », « Dernier clip ») et aux webhooks JSON
+  (« Clip prêt »). Prêt une fois l'enregistrement de la fin écrit (jusqu'à
+  une durée de segment), ou aussitôt que la caméra n'enregistre plus. Tests unitaires et découpage testé avec FFmpeg ;
+  ⚠ pas encore essayé sur une vraie installation ni dans Home Assistant.
 - Notifications coupées pour une seule caméra (onglet Détection, ou
   interrupteur « Notifications » dans Home Assistant), sans toucher à son
   enregistrement ; les pannes passent toujours (⚠ pas encore essayé avec
@@ -287,7 +321,12 @@ FFmpeg (vérifié avec `ffprobe -count_frames`) et exportables sans réencodage 
 tel quel, ou converti en H.264 pour un lecteur sans H.265). Par caméra, un
 time-lapse quotidien au choix (une image par minute, 720p, gardé 30 jours dans
 `.timelapse/`) se regarde dans l'onglet Enregistrements — testé par les tests
-unitaires seulement, ⚠ pas encore sur une vraie journée. La lecture dans le
+unitaires seulement, ⚠ pas encore sur une vraie journée. Depuis la
+2026.12.02, jusqu'à 4 time-lapses au choix par caméra (intervalle entre deux
+heures, même heure chaque jour, seulement l'action ; vidéo par jour,
+semaine, mois ou année ; annoncés sur MQTT et aux webhooks JSON) — testés par
+les tests unitaires et un vrai passage FFmpeg (images prises sur deux
+segments puis vidéo assemblée), ⚠ pas encore sur l'installation réelle. La lecture dans le
 navigateur est vérifiée dans Edge pour le H.264 (page Lecture) ; Edge sur la
 machine de test ne décode pas le H.265.
 

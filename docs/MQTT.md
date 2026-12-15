@@ -41,7 +41,12 @@ Par caméra (appareil nommé comme la caméra) :
 | Caméra active | `switch` | coupé : la caméra est mise en pause (ni connexion, ni enregistrement, ni détection) jusqu'à ce qu'on le rallume ou jusqu'au redémarrage de RustNVR, qui ne garde pas la pause ; toutes les caméras, celles de `config.toml` comprises |
 | Notifications | `switch` | coupé : plus de notification (webhooks) des mouvements, objets et passages de la caméra ; elle enregistre et garde ses événements, ses entités MQTT continuent, les pannes sont toujours signalées. Gardé au redémarrage (réglages de détection de la caméra) |
 | Personne | `binary_sensor` (`occupancy`) | personne reconnue pendant le mouvement (seulement avec l'IA optionnelle, [AI.md](AI.md)) |
+| Véhicule | `binary_sensor` (`occupancy`) | voiture, camion, bus, moto, vélo, bateau, train ou avion reconnu pendant le mouvement (seulement avec l'IA optionnelle) |
+| Animal | `binary_sensor` (`occupancy`) | chien, chat, oiseau, cheval, mouton, vache, ours, éléphant, zèbre ou girafe reconnu pendant le mouvement (seulement avec l'IA optionnelle) |
 | Personnes | `sensor` (`measurement`) | nombre de personnes sur la dernière image analysée du mouvement en cours, 0 à sa fin (seulement avec l'IA optionnelle) |
+| Clip en cours | `binary_sensor` | le clip vidéo d'un événement terminé de la caméra est en préparation (seulement avec les clips des événements, Paramètres → MQTT) |
+| Dernier clip | `sensor` | heure de fin de l'événement du dernier clip (`device_class: timestamp`) ; attributs : `clip_url` (adresse du MP4), `id`, `start_ms`, `end_ms`, `objects`, `bytes` (seulement avec les clips des événements) |
+| Dernier time-lapse | `sensor` | période de la dernière vidéo de time-lapse prête (`2026-12-08`, `2026-W50`…) ; attributs : `rule`, `rule_name`, `path`, `url`, `bytes` (depuis la 2026.12.02) |
 | Dernier mouvement | `camera` | image prise au début du dernier événement |
 | Dernière personne | `camera` | image où une personne a été reconnue, cadres bleus dessinés (seulement avec l'IA optionnelle) |
 | Créer un événement | `button` | événement « manuel » de 30 s : vignette, analyse par l'IA optionnelle, webhooks, page Événements ; une caméra « sur mouvement » enregistre pendant ce temps (plus les secondes d'avant et d'après) ; n'allume pas le capteur « Mouvement » |
@@ -92,11 +97,16 @@ retenus vides).
 | `<p>/<caméra>/notifications` | `ON` / `OFF` (notifications de ses détections envoyées) | oui |
 | `<p>/<caméra>/notifications/set` | commande `ON` / `OFF` | — |
 | `<p>/<caméra>/person` | `ON` / `OFF` (personne reconnue, IA optionnelle) | oui |
+| `<p>/<caméra>/vehicle` | `ON` / `OFF` (véhicule reconnu, IA optionnelle ; mêmes règles que `person`) | oui |
+| `<p>/<caméra>/animal` | `ON` / `OFF` (animal reconnu, IA optionnelle ; mêmes règles que `person`) | oui |
+| `<p>/<caméra>/clip_pending` | `ON` / `OFF` (un clip d'événement est en préparation, clips des événements) | oui |
+| `<p>/<caméra>/clip` | JSON du dernier clip prêt : `id` (événement), `camera`, `start_ms`, `end_ms`, `objects` (étiquettes reconnues), `clip_url`, `bytes` | oui |
+| `<p>/<caméra>/timelapse` | JSON de la dernière vidéo de time-lapse prête (depuis la 2026.12.02) : `camera`, `rule` (vide pour le time-lapse quotidien, `demande` pour « À la demande »), `rule_name` (« Quotidien » pour le quotidien), `video` (période : `2026-12-08`, `2026-W50`, `2026-12` ou `2026`), `path` (adresse dans l'API, avec compte), `url` (copie sans compte, seulement avec les clips des événements, sinon `null`), `bytes` | oui |
 | `<p>/<caméra>/person_count` | nombre de personnes sur la dernière image analysée du mouvement en cours (`0` à sa fin, IA optionnelle) | oui |
 | `<p>/<caméra>/recording` | `ON` / `OFF` | oui |
 | `<p>/<caméra>/record_mode` | `Continu` / `Sur mouvement` / `Arrêté` | oui |
 | `<p>/<caméra>/record_mode/set` | commande : une de ces valeurs, ou `continuous` / `motion` / `off` | — |
-| `<p>/<caméra>/event/create` | commande : `PRESS` (30 s) ou un nombre de secondes (1 à 3600) : événement manuel | — |
+| `<p>/<caméra>/event/create` | commande : `PRESS` (30 s) ou un nombre de secondes (1 à 3600) : événement manuel ; `ON` en ouvre un jusqu'au `OFF` (une heure au plus), `OFF` termine ceux en cours (depuis la 2026.12.02) | — |
 | `<p>/<caméra>/capture/take` | commande (n'importe quel message) : prend une image | — |
 | `<p>/<caméra>/capture` | JPEG de la dernière image prise sur commande | oui |
 | `<p>/<caméra>/snapshot` | JPEG du dernier événement | oui |

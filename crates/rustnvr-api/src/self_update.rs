@@ -5,8 +5,8 @@
 //! [`REQUEST`]. The root unit `rustnvr-update.path` sees the file and starts
 //! `rustnvr-update.service`, which checks the version, downloads it from the
 //! server written in `/var/lib/rustnvr-update/update.conf` (a folder of
-//! root, so not chosen by RustNVR),
-//! checks its SHA-256, installs it and restarts RustNVR. Its state and log go
+//! root, so not chosen by RustNVR), checks its SHA-256, installs it and
+//! restarts RustNVR. Its state and log go
 //! to [`STATE_DIR`], a folder of root that RustNVR only reads. Docker has no
 //! such unit: the interface shows the commands instead.
 

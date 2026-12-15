@@ -40,7 +40,7 @@ export function BookmarkDialog({
     setError(null)
   }, [open])
 
-  const invalid = position === null ? t('Aucune position de lecture', 'No playback position') : !camera ? t('Choisissez une caméra', 'Choose a camera') : !note.trim() ? t('Écrivez une note', 'Write a note') : null
+  const invalid = position === null ? t('bookmarks.noPlaybackPosition') : !camera ? t('common.chooseACamera') : !note.trim() ? t('bookmarks.writeANote') : null
 
   const run = async () => {
     if (invalid || position === null) return
@@ -61,15 +61,15 @@ export function BookmarkDialog({
   return (
     <Modal
       open={open}
-      title={t('Ajouter un signet', 'Add a bookmark')}
+      title={t('bookmarks.addABookmark')}
       onClose={onClose}
       footer={
         <>
           <Button onClick={onClose} disabled={busy}>
-            {t('Annuler', 'Cancel')}
+            {t('common.cancel')}
           </Button>
-          <Button variant="primary" icon={<BookmarkIcon className="size-4" />} disabledReason={busy ? t('Enregistrement…', 'Saving…') : invalid} onClick={() => void run()}>
-            {t('Ajouter', 'Add')}
+          <Button variant="primary" icon={<BookmarkIcon className="size-4" />} disabledReason={busy ? t('common.saving') : invalid} onClick={() => void run()}>
+            {t('bookmarks.add')}
           </Button>
         </>
       }
@@ -82,12 +82,12 @@ export function BookmarkDialog({
         }}
       >
         <p>
-          {t('Moment : ', 'Moment: ')}
+          {t('bookmarks.moment')}
           <span className="tabular font-medium">{position !== null ? formatDateTime(position) : '—'}</span>
         </p>
         {cameras.length > 1 && (
           <label className="block">
-            <span className="mb-1 block text-xs text-muted">{t('Caméra', 'Camera')}</span>
+            <span className="mb-1 block text-xs text-muted">{t('common.camera')}</span>
             <select className={`${input} w-full`} value={camera} onChange={(e) => setCamera(e.target.value)} disabled={busy}>
               {cameras.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -98,11 +98,11 @@ export function BookmarkDialog({
           </label>
         )}
         <label className="block">
-          <span className="mb-1 block text-xs text-muted">{t('Note', 'Note')}</span>
-          <input autoFocus className={`${input} w-full`} maxLength={MAX_NOTE} placeholder={t('Ex. : livraison colis, facteur, voisin…', 'E.g.: parcel delivery, postman, neighbour…')} value={note} onChange={(e) => setNote(e.target.value)} disabled={busy} />
+          <span className="mb-1 block text-xs text-muted">{t('bookmarks.note')}</span>
+          <input autoFocus className={`${input} w-full`} maxLength={MAX_NOTE} placeholder={t('bookmarks.eGParcelDeliveryPostman')} value={note} onChange={(e) => setNote(e.target.value)} disabled={busy} />
         </label>
         {error && <p className="text-err">{error}</p>}
-        <p className="text-xs text-muted">{t('Le signet apparaît sur la timeline et dans la liste du jour, pour tous les appareils. Il ne protège pas la vidéo de la rétention (bouton « Protéger »).', 'The bookmark shows on the timeline and in the list of the day, on every device. It does not protect the video from retention (« Protect » button).')}</p>
+        <p className="text-xs text-muted">{t('bookmarks.theBookmarkShowsOnThe')}</p>
       </form>
     </Modal>
   )
@@ -140,13 +140,13 @@ export function BookmarkList({
   }
   return (
     <Card>
-      <CardHeader title={t('Signets du jour', 'Bookmarks of the day')} subtitle={t('Les moments notés sur ces caméras', 'Moments noted on these cameras')} icon={<BookmarkIcon className="size-4" />} />
+      <CardHeader title={t('bookmarks.bookmarksOfTheDay')} subtitle={t('bookmarks.momentsNotedOnTheseCameras')} icon={<BookmarkIcon className="size-4" />} />
       {error && !list ? (
         <ErrorState compact error={error} onRetry={onReload} />
       ) : !list ? (
         <LoadingState compact />
       ) : list.length === 0 ? (
-        <p className="px-4 py-3 text-sm text-muted">{t('Aucun. Le bouton « Signet » note le moment en cours de lecture (« livraison colis ») pour le retrouver sans tout relire.', 'None. The « Bookmark » button notes the moment being played (« parcel delivery ») to find it again without watching everything.')}</p>
+        <p className="px-4 py-3 text-sm text-muted">{t('bookmarks.noneTheBookmarkButtonNotes')}</p>
       ) : (
         <ul className="divide-y divide-line">
           {list.map((b) => (
@@ -157,10 +157,10 @@ export function BookmarkList({
               {b.author && <span className="text-xs text-muted">{b.author}</span>}
               <span className="flex gap-2">
                 <Button size="sm" onClick={() => onPlay(b)}>
-                  {t('Lire', 'Play')}
+                  {t('common.play')}
                 </Button>
-                <Button size="sm" icon={<Trash2 className="size-3.5" />} disabledReason={readOnly ?? (busy === b.id ? t('En cours…', 'In progress…') : null)} onClick={() => void remove(b.id)}>
-                  {t('Supprimer', 'Delete')}
+                <Button size="sm" icon={<Trash2 className="size-3.5" />} disabledReason={readOnly ?? (busy === b.id ? t('common.inProgress') : null)} onClick={() => void remove(b.id)}>
+                  {t('common.delete')}
                 </Button>
               </span>
             </li>

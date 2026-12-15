@@ -1,8 +1,8 @@
 # Installs the version asked from the RustNVR interface (see
 # rustnvr-update.path). rustnvr-update reads only a version tag from the
 # request, downloads it from the server of /var/lib/rustnvr-update/update.conf
-# (a folder of root, not /etc/rustnvr, which the rustnvr account may write), checks
-# its SHA-256, installs it and restarts RustNVR; its state and log go to
+# (a folder of root, not /etc/rustnvr, which the rustnvr account may write),
+# checks its SHA-256, installs it and restarts RustNVR; its state and log go to
 # /var/lib/rustnvr-update, which RustNVR can read but not write.
 
 [Unit]

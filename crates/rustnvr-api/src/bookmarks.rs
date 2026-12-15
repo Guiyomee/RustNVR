@@ -47,19 +47,19 @@ impl From<Bookmark> for BookmarkDto {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ListQuery {
-    from: i64,
-    to: i64,
+    pub(crate) from: i64,
+    pub(crate) to: i64,
     #[serde(default)]
-    camera: Option<String>,
+    pub(crate) camera: Option<String>,
 }
 
 /// Body of `POST /bookmarks`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BookmarkInput {
-    camera: String,
-    at_ms: i64,
-    note: String,
+    pub(crate) camera: String,
+    pub(crate) at_ms: i64,
+    pub(crate) note: String,
 }
 
 fn database(state: &ApiState) -> Result<&Database, ApiError> {
@@ -80,19 +80,27 @@ pub(crate) async fn list(
     principal: Option<Extension<Principal>>,
     Query(q): Query<ListQuery>,
 ) -> Result<Json<Vec<BookmarkDto>>, ApiError> {
+    Ok(Json(list_for(&state, principal.as_deref(), q).await?))
+}
+
+/// The bookmarks of a period on the cameras `principal` sees.
+pub(crate) async fn list_for(
+    state: &ApiState,
+    principal: Option<&Principal>,
+    q: ListQuery,
+) -> Result<Vec<BookmarkDto>, ApiError> {
     if q.to <= q.from || q.to - q.from > MAX_PERIOD_MS {
         return Err(ApiError::bad_request("période invalide (31 jours au plus)"));
     }
-    let list = database(&state)?
+    let list = database(state)?
         .bookmarks(q.from, q.to, q.camera.as_deref(), MAX_LIST)
         .await
         .map_err(internal)?;
-    Ok(Json(
-        list.into_iter()
-            .filter(|b| crate::auth::sees(principal.as_ref(), &b.camera))
-            .map(BookmarkDto::from)
-            .collect(),
-    ))
+    Ok(list
+        .into_iter()
+        .filter(|b| principal.is_none_or(|p| p.sees(&b.camera)))
+        .map(BookmarkDto::from)
+        .collect())
 }
 
 /// `POST /bookmarks`: marks a moment of a camera.
@@ -101,9 +109,17 @@ pub(crate) async fn add(
     principal: Option<Extension<Principal>>,
     Json(input): Json<BookmarkInput>,
 ) -> Result<(StatusCode, Json<BookmarkDto>), ApiError> {
-    if state.camera(&input.camera).is_none()
-        || !crate::auth::sees(principal.as_ref(), &input.camera)
-    {
+    let b = add_for(&state, principal.as_deref(), input).await?;
+    Ok((StatusCode::CREATED, Json(b)))
+}
+
+/// Marks a moment of a camera `principal` sees.
+pub(crate) async fn add_for(
+    state: &ApiState,
+    principal: Option<&Principal>,
+    input: BookmarkInput,
+) -> Result<BookmarkDto, ApiError> {
+    if state.camera(&input.camera).is_none() || !principal.is_none_or(|p| p.sees(&input.camera)) {
         return Err(ApiError::not_found(format!(
             "aucune caméra {:?}",
             input.camera
@@ -119,12 +135,12 @@ pub(crate) async fn add(
     if input.at_ms <= 0 || input.at_ms > now + 60_000 {
         return Err(ApiError::bad_request("moment invalide"));
     }
-    let author = principal.as_ref().and_then(|p| p.username.clone());
-    let b = database(&state)?
+    let author = principal.and_then(|p| p.username.clone());
+    let b = database(state)?
         .add_bookmark(&input.camera, input.at_ms, note, author.as_deref(), now)
         .await
         .map_err(internal)?;
-    Ok((StatusCode::CREATED, Json(b.into())))
+    Ok(b.into())
 }
 
 /// `DELETE /bookmarks/{id}`.

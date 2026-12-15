@@ -18,11 +18,14 @@ mod deletion;
 mod detection;
 mod devices;
 mod discovery;
+mod event_clips;
 mod export;
 mod ingress;
 pub mod journeys;
+mod languages;
 mod live;
 pub mod logs;
+mod mcp;
 mod playback;
 pub mod power;
 mod preview;
@@ -45,11 +48,12 @@ mod ws;
 pub use control::{
     AiModelView, AiProbeInput, AiProbeResult, AiTestObject, AiTestResult, AiView, AutoBackupFile,
     AutoBackupInput, AutoBackupRun, AutoBackupView, BackupCamera, BackupFile, BackupPreview,
-    BackupRestored, CameraInput, CaptureDay, CapturePicture, ControlError, CoralView,
-    DestinationInput, IntelChipView, MqttInput, MqttView, NvidiaCardView, NvrControl,
-    ReplayPicture, ReplayResult, RestreamInput, RestreamView, SettingsInput, SettingsView,
-    StreamInput, WebhookTestResult,
+    BackupRestored, CameraInput, CaptureDay, CapturePicture, CaptureSelection, CapturesSelected,
+    ControlError, CoralView, DestinationInput, IntelChipView, MqttInput, MqttView, NvidiaCardView,
+    NvrControl, ReplayPicture, ReplayResult, RestreamInput, RestreamView, SettingsInput,
+    SettingsView, StreamInput, WebhookTestResult,
 };
+pub use event_clips::EVENT_CLIPS_DIR;
 pub use routes::router;
 pub use state::{ApiState, CameraEditInfo, CameraSource, DestinationInfo, StreamSource};
 pub use transcode::LiveSettings;

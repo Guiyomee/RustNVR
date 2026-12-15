@@ -18,22 +18,22 @@ export function useGlobalStatus(): GlobalStatus {
   const cameras = useLive((s) => s.cameras)
   const loaded = useLive((s) => s.loaded)
 
-  if (authRequired) return { tone: 'warn', label: t('Authentification requise', 'Sign-in required'), detail: t('Rechargez la page pour vous identifier.', 'Reload the page to sign in.') }
-  if (error && connection !== 'open') return { tone: 'err', label: t('Connexion perdue', 'Connection lost'), detail: error }
-  if (!loaded) return { tone: 'neutral', label: t('Connexion…', 'Connecting…'), detail: t('Connexion au serveur RustNVR', 'Connecting to the RustNVR server') }
+  if (authRequired) return { tone: 'warn', label: t('common.signInRequired'), detail: t('useSystemStatus.reloadThePageToSign') }
+  if (error && connection !== 'open') return { tone: 'err', label: t('useSystemStatus.connectionLost'), detail: error }
+  if (!loaded) return { tone: 'neutral', label: t('common.connecting'), detail: t('useSystemStatus.connectingToTheRustNVRServer') }
   const on = cameras.filter((c) => c.enabled)
   // A camera paused by hand is not a fault: neither offline nor expected.
   const enabled = on.filter((c) => c.status !== 'paused')
   const online = enabled.filter((c) => c.status === 'online').length
   const counts = { online, expected: enabled.length, paused: on.length - enabled.length }
-  const pausedNote = counts.paused > 0 ? t(` ${counts.paused} caméra(s) en pause.`, ` ${counts.paused} camera(s) paused.`) : ''
+  const pausedNote = counts.paused > 0 ? t('useSystemStatus.pausedCameraSPaused', { paused: counts.paused }) : ''
   const writeErrors = enabled.some((c) => (c.recorder?.write_errors ?? 0) > 0)
-  if (on.length === 0) return { tone: 'neutral', label: t('Aucune caméra', 'No camera'), detail: t('Aucune caméra activée dans la configuration.', 'No camera on in the configuration.') }
-  if (enabled.length === 0) return { tone: 'neutral', label: t('Caméras en pause', 'Cameras paused'), detail: t('Toutes les caméras activées sont en pause.', 'Every camera that is on is paused.'), counts }
-  if (online === 0) return { tone: 'err', label: t('Aucune caméra en ligne', 'No camera online'), detail: t(`${enabled.length} caméra(s) hors ligne.`, `${enabled.length} camera(s) offline.`) + pausedNote, counts }
-  if (online < enabled.length) return { tone: 'warn', label: t('Dégradé', 'Degraded'), detail: t(`${enabled.length - online} caméra(s) hors ligne.`, `${enabled.length - online} camera(s) offline.`) + pausedNote, counts }
-  if (writeErrors) return { tone: 'warn', label: t('Dégradé', 'Degraded'), detail: t("Des erreurs d'écriture ont eu lieu depuis le démarrage.", "Write errors happened since startup."), counts }
-  if (enabled.some((c) => c.motion.paused)) return { tone: 'warn', label: t('Détection en pause', 'Detection paused'), detail: t('La détection de mouvement est en pause sur toutes les caméras.', 'Motion detection is paused on every camera.'), counts }
-  if (connection === 'polling') return { tone: 'warn', label: t('Opérationnel', 'Operational'), detail: t('Temps réel interrompu : actualisation toutes les 10 s.', 'Real time interrupted: refreshed every 10 s.') + pausedNote, counts }
-  return { tone: 'ok', label: t('Opérationnel', 'Operational'), detail: t('Toutes les caméras activées sont en ligne.', 'All cameras that are on are online.') + pausedNote, counts }
+  if (on.length === 0) return { tone: 'neutral', label: t('useSystemStatus.noCamera'), detail: t('useSystemStatus.noCameraOnInThe') }
+  if (enabled.length === 0) return { tone: 'neutral', label: t('useSystemStatus.camerasPaused'), detail: t('useSystemStatus.everyCameraThatIsOn'), counts }
+  if (online === 0) return { tone: 'err', label: t('useSystemStatus.noCameraOnline'), detail: t('useSystemStatus.enabledCameraSOffline', { enabled: enabled.length }) + pausedNote, counts }
+  if (online < enabled.length) return { tone: 'warn', label: t('useSystemStatus.degraded'), detail: t('useSystemStatus.enabledCameraSOffline', { enabled: enabled.length - online }) + pausedNote, counts }
+  if (writeErrors) return { tone: 'warn', label: t('useSystemStatus.degraded'), detail: t('useSystemStatus.writeErrorsHappenedSinceStartup'), counts }
+  if (enabled.some((c) => c.motion.paused)) return { tone: 'warn', label: t('useSystemStatus.detectionPaused'), detail: t('useSystemStatus.motionDetectionIsPausedOn'), counts }
+  if (connection === 'polling') return { tone: 'warn', label: t('useSystemStatus.operational'), detail: t('useSystemStatus.realTimeInterruptedRefreshedEvery') + pausedNote, counts }
+  return { tone: 'ok', label: t('useSystemStatus.operational'), detail: t('useSystemStatus.allCamerasThatAreOn') + pausedNote, counts }
 }

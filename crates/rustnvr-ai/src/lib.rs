@@ -858,6 +858,7 @@ mod tests {
             watch_seconds: 60,
             keep_pictures: false,
             plates: false,
+            zoom: true,
             night: None,
             known_plates: Vec::new(),
         };

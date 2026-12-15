@@ -22,6 +22,13 @@ const MAX_AFTER_MS: i64 = 13_000;
 /// How often the finished segments are looked for, and for how long.
 const POLL: Duration = Duration::from_secs(10);
 const GIVE_UP: Duration = Duration::from_secs(5 * 60);
+/// Looks in a row finding the camera not recording before what is there is
+/// used: nothing more will come (camera paused or stopped, end of a
+/// recording on motion).
+const IDLE_LOOKS: u32 = 2;
+/// A segment being written that was not written to for this long is a
+/// leftover, not a recording.
+const PART_STALE: Duration = Duration::from_secs(60);
 /// A conversion taking longer is abandoned.
 const CONVERT_TIMEOUT: Duration = Duration::from_secs(120);
 /// Largest clip sent (Discord accepts 10 MB without a subscription).
@@ -59,44 +66,11 @@ pub(super) fn chain(list: Vec<SegmentRecord>) -> Vec<SegmentRecord> {
 
 /// The clip of `event`, waiting for its recordings to be finished.
 pub(super) async fn event_clip(shared: &Shared, event: &DetectionEvent) -> Result<Bytes, String> {
-    if !shared.ffmpeg_ok {
-        return Err("FFmpeg indisponible".to_owned());
-    }
-    let db = shared
-        .database
-        .as_ref()
-        .ok_or("base de données indisponible")?;
     let (from, to) = clip_period(event);
-    let camera = event.camera.as_str();
-    let deadline = tokio::time::Instant::now() + GIVE_UP;
-    let Cut {
-        files,
-        offset_ms,
-        length_ms,
-    } = cut(shared, db, camera, from, to, deadline).await?;
-    let masks = super::detection::camera_settings(shared, &event.camera)
-        .await
-        .mask_rects();
-    let _permit = ONE_AT_A_TIME.acquire().await.map_err(|e| e.to_string())?;
     let dir = shared.data_dir.join("clips");
-    tokio::fs::create_dir_all(&dir)
-        .await
-        .map_err(|e| e.to_string())?;
-    let work = dir.join(format!("{}-{}", std::process::id(), event.id));
-    let list_path = work.with_extension("txt");
-    let out_path = work.with_extension("mp4");
-    let result = convert(
-        &shared.ffmpeg,
-        &files,
-        &list_path,
-        &out_path,
-        offset_ms,
-        length_ms,
-        &rustnvr_motion::mask_filters(&masks),
-    )
-    .await;
-    let _ = tokio::fs::remove_file(&list_path).await;
-    let read = match result {
+    let out_path = dir.join(format!("{}-{}.mp4", std::process::id(), event.id));
+    let made = make(shared, event, from, to, Some(HEIGHT), &out_path).await;
+    let read = match made {
         Ok(()) => tokio::fs::read(&out_path).await.map_err(|e| e.to_string()),
         Err(e) => Err(e),
     };
@@ -105,8 +79,95 @@ pub(super) async fn event_clip(shared: &Shared, event: &DetectionEvent) -> Resul
     if mp4.len() > MAX_CLIP_BYTES {
         return Err(format!("clip trop lourd ({} Mo)", mp4.len() / 1_000_000));
     }
-    debug!(camera, id = event.id, bytes = mp4.len(), "event clip made");
+    debug!(camera = %event.camera, id = event.id, bytes = mp4.len(), "event clip made");
     Ok(Bytes::from(mp4))
+}
+
+/// The period of the clip of an ended `event` kept for Home Assistant
+/// (`mqtt.clips`): `before_s` before its start to `after_s` after its end,
+/// `max_s` at most.
+pub(super) fn kept_clip_period(
+    event: &DetectionEvent,
+    c: &rustnvr_core::config::EventClipConfig,
+) -> (i64, i64) {
+    let from = event.start_ms - i64::from(c.before_s) * 1000;
+    let end = event.end_ms.unwrap_or(event.start_ms) + i64::from(c.after_s) * 1000;
+    (from, end.min(from + i64::from(c.max_s) * 1000))
+}
+
+/// The clip of an ended `event` kept for Home Assistant, written to
+/// `out_path`: its size, once its recordings are finished.
+pub(super) async fn kept_clip(
+    shared: &Shared,
+    event: &DetectionEvent,
+    c: &rustnvr_core::config::EventClipConfig,
+    out_path: &Path,
+) -> Result<u64, String> {
+    let (from, to) = kept_clip_period(event, c);
+    let height = (c.height > 0).then_some(c.height);
+    make(shared, event, from, to, height, out_path).await?;
+    let bytes = tokio::fs::metadata(out_path)
+        .await
+        .map_err(|e| e.to_string())?
+        .len();
+    if bytes > u64::from(c.max_mb) * 1_000_000 {
+        let _ = tokio::fs::remove_file(out_path).await;
+        return Err(format!("clip trop lourd ({} Mo)", bytes / 1_000_000));
+    }
+    debug!(camera = %event.camera, id = event.id, bytes, "event clip kept");
+    Ok(bytes)
+}
+
+/// Cuts `from..to` of the camera of `event` into an H.264 MP4 file at
+/// `out_path` (privacy masks burned in, `height` lines at most), once its
+/// recordings are finished.
+async fn make(
+    shared: &Shared,
+    event: &DetectionEvent,
+    from: i64,
+    to: i64,
+    height: Option<u32>,
+    out_path: &Path,
+) -> Result<(), String> {
+    if !shared.ffmpeg_ok {
+        return Err("FFmpeg indisponible".to_owned());
+    }
+    let db = shared
+        .database
+        .as_ref()
+        .ok_or("base de données indisponible")?;
+    let deadline = tokio::time::Instant::now() + GIVE_UP;
+    let Cut {
+        files,
+        offset_ms,
+        length_ms,
+    } = cut(shared, db, event.camera.as_str(), from, to, deadline).await?;
+    let masks = super::detection::camera_settings(shared, &event.camera)
+        .await
+        .mask_rects();
+    let _permit = ONE_AT_A_TIME.acquire().await.map_err(|e| e.to_string())?;
+    if let Some(dir) = out_path.parent() {
+        tokio::fs::create_dir_all(dir)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    let list_path = out_path.with_extension("txt");
+    let result = convert(
+        &shared.ffmpeg,
+        &files,
+        &list_path,
+        out_path,
+        offset_ms,
+        length_ms,
+        &rustnvr_motion::mask_filters(&masks),
+        height,
+    )
+    .await;
+    let _ = tokio::fs::remove_file(&list_path).await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(out_path).await;
+    }
+    result
 }
 
 /// The recordings of a camera for a period: files, then where the period
@@ -117,9 +178,33 @@ struct Cut {
     length_ms: i64,
 }
 
+/// Whether `camera` is writing a segment on one of the `roots` (a
+/// `.mp4.part` of today or yesterday, UTC, written to lately). Blocking.
+fn recording_now(roots: &[(String, PathBuf)], camera: &str) -> bool {
+    let today = jiff::Timestamp::now()
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .date();
+    let days = [Some(today), today.yesterday().ok()];
+    roots.iter().any(|(_, root)| {
+        days.iter().flatten().any(|day| {
+            std::fs::read_dir(root.join(camera).join(day.to_string()))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|e| {
+                    e.file_name().to_string_lossy().ends_with(".mp4.part")
+                        && e.metadata()
+                            .and_then(|m| m.modified())
+                            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age < PART_STALE))
+                })
+        })
+    })
+}
+
 /// The recordings of `camera` from `from` to `to`. The segment holding the
 /// end is written until it is cut (a minute by default): it is waited for
-/// until `deadline`, then what is there is used.
+/// until `deadline`, or until the camera is seen not recording any more,
+/// then what is there is used.
 async fn cut(
     shared: &Shared,
     db: &rustnvr_storage::Database,
@@ -128,21 +213,6 @@ async fn cut(
     to: i64,
     deadline: tokio::time::Instant,
 ) -> Result<Cut, String> {
-    let segments = loop {
-        let list = chain(
-            db.segments(camera, from, to)
-                .await
-                .map_err(|e| e.to_string())?,
-        );
-        let covered = list.last().is_some_and(|s| s.end_ms >= to);
-        if covered || tokio::time::Instant::now() >= deadline {
-            break list;
-        }
-        tokio::time::sleep(POLL).await;
-    };
-    let first = segments
-        .first()
-        .ok_or("aucun enregistrement pour cet événement")?;
     let roots: Vec<(String, PathBuf)> = shared
         .api
         .get()
@@ -153,6 +223,34 @@ async fn cut(
                 .collect()
         })
         .unwrap_or_default();
+    let mut idle = 0;
+    let segments = loop {
+        let list = chain(
+            db.segments(camera, from, to)
+                .await
+                .map_err(|e| e.to_string())?,
+        );
+        let covered = list.last().is_some_and(|s| s.end_ms >= to);
+        if covered || tokio::time::Instant::now() >= deadline {
+            break list;
+        }
+        let (r, c) = (roots.clone(), camera.to_owned());
+        let busy = tokio::task::spawn_blocking(move || recording_now(&r, &c))
+            .await
+            .unwrap_or(true);
+        idle = if busy { 0 } else { idle + 1 };
+        if idle >= IDLE_LOOKS {
+            debug!(
+                camera,
+                "not recording any more: the clip is made with what is there"
+            );
+            break list;
+        }
+        tokio::time::sleep(POLL).await;
+    };
+    let first = segments
+        .first()
+        .ok_or("aucun enregistrement pour cet événement")?;
     let files: Vec<PathBuf> = segments
         .iter()
         .filter_map(|s| {
@@ -325,9 +423,13 @@ pub(super) fn quote(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
 }
 
-/// The video filters of a clip: masks, then the height.
-fn filters(masks: &str) -> String {
-    let scale = format!("scale=-2:'min({HEIGHT},ih)'");
+/// The video filters of a clip: masks, then the height (`None`: the
+/// camera's, made even for H.264).
+fn filters(masks: &str, height: Option<u32>) -> String {
+    let scale = match height {
+        Some(h) => format!("scale=-2:'min({h},ih)'"),
+        None => "scale=trunc(iw/2)*2:trunc(ih/2)*2".to_owned(),
+    };
     if masks.is_empty() {
         scale
     } else {
@@ -335,6 +437,9 @@ fn filters(masks: &str) -> String {
     }
 }
 
+// The files, the cut and the look of the clip: grouping them would only
+// move the list elsewhere.
+#[allow(clippy::too_many_arguments)]
 async fn convert(
     ffmpeg: &str,
     files: &[PathBuf],
@@ -343,6 +448,7 @@ async fn convert(
     offset_ms: i64,
     length_ms: i64,
     masks: &str,
+    height: Option<u32>,
 ) -> Result<(), String> {
     let list: String = std::iter::once("ffconcat version 1.0\n".to_owned())
         .chain(files.iter().map(|f| format!("file {}\n", quote(f))))
@@ -356,7 +462,14 @@ async fn convert(
         .args(["-f", "concat", "-safe", "0", "-i"])
         .arg(list_path)
         .args(["-ss", &seconds(offset_ms), "-t", &seconds(length_ms)])
-        .args(["-map", "0:v:0", "-map", "0:a?", "-vf", &filters(masks)])
+        .args([
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a?",
+            "-vf",
+            &filters(masks, height),
+        ])
         .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "28"])
         .args(["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "64k"])
         .args(["-movflags", "+faststart", "-f", "mp4"])
@@ -418,8 +531,48 @@ mod tests {
             (98_000, 113_000)
         );
         assert_eq!(clip_period(&event(100_000, None)), (98_000, 105_000));
-        assert_eq!(filters(""), "scale=-2:'min(480,ih)'");
-        assert!(filters("drawbox=x=0").starts_with("drawbox=x=0,scale"));
+        assert_eq!(filters("", Some(480)), "scale=-2:'min(480,ih)'");
+        assert!(filters("drawbox=x=0", Some(480)).starts_with("drawbox=x=0,scale"));
+        assert_eq!(filters("", None), "scale=trunc(iw/2)*2:trunc(ih/2)*2");
+    }
+
+    #[test]
+    fn the_kept_clip_follows_its_settings() {
+        let c = rustnvr_core::config::EventClipConfig::default();
+        // 3 s before, 3 s after.
+        assert_eq!(
+            kept_clip_period(&event(100_000, Some(108_000)), &c),
+            (97_000, 111_000)
+        );
+        // 30 s at most.
+        assert_eq!(
+            kept_clip_period(&event(100_000, Some(400_000)), &c),
+            (97_000, 127_000)
+        );
+    }
+
+    #[test]
+    fn sees_a_segment_being_written() {
+        let dir = tempfile::tempdir().expect("dir");
+        let roots = [("local".to_owned(), dir.path().to_path_buf())];
+        assert!(!recording_now(&roots, "jardin"));
+        let today = jiff::Timestamp::now()
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .date()
+            .to_string();
+        let day = dir.path().join("jardin").join(&today);
+        std::fs::create_dir_all(&day).expect("dir");
+        // A finished segment is not a recording in progress.
+        std::fs::write(day.join("20261210T100000.000Z.mp4"), b"x").expect("file");
+        assert!(!recording_now(&roots, "jardin"));
+        let part = day.join("20261210T100100.000Z.mp4.part");
+        let f = std::fs::File::create(&part).expect("file");
+        assert!(recording_now(&roots, "jardin"));
+        assert!(!recording_now(&roots, "garage"));
+        // A leftover not written to for long is not one either.
+        f.set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
+            .expect("time");
+        assert!(!recording_now(&roots, "jardin"));
     }
 
     fn segment(destination: &str, start_ms: i64, end_ms: i64) -> SegmentRecord {
@@ -463,6 +616,7 @@ mod tests {
             1_500,
             3_000,
             &rustnvr_motion::mask_filters(&[[0.0, 0.0, 0.5, 0.5]]),
+            Some(HEIGHT),
         )
         .await
         .expect("clip");
@@ -484,6 +638,28 @@ mod tests {
                 .and_then(|d| d.parse().ok())
                 .expect("duration");
             assert!((2.5..=3.5).contains(&duration), "{duration}");
+        }
+        // The camera's definition (a clip kept for Home Assistant).
+        let full = dir.path().join("full.mp4");
+        convert(
+            "ffmpeg",
+            &segments,
+            &dir.path().join("list2.txt"),
+            &full,
+            0,
+            2_000,
+            "",
+            None,
+        )
+        .await
+        .expect("full clip");
+        let probe = std::process::Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v:0"])
+            .args(["-show_entries", "stream=height", "-of", "csv=p=0"])
+            .arg(&full)
+            .output();
+        if let Some(probe) = probe.ok().filter(|p| p.status.success()) {
+            assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "720");
         }
     }
 

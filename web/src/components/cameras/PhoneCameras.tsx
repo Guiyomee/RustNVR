@@ -50,10 +50,10 @@ export function PhoneCameras({ cameras }: { cameras: Camera[] }) {
         <ul className="grid grid-cols-3 gap-2">
           {others.map((c) => (
             <li key={c.id}>
-              <button type="button" onClick={() => setPicked(c.id)} aria-label={t(`Afficher ${c.name} en grand`, `Show ${c.name} large`)} className="flex w-full flex-col gap-1 text-left">
+              <button type="button" onClick={() => setPicked(c.id)} aria-label={t('phoneCameras.showNameLarge', { name: c.name })} className="flex w-full flex-col gap-1 text-left">
                 <span className={`relative block aspect-video w-full overflow-hidden rounded-lg bg-black ${c.motion.active ? 'ring-2 ring-motion' : ''}`}>
                   <Picture camera={c} />
-                  {c.status !== 'online' && <span className="absolute inset-0 flex items-center justify-center bg-black/60 text-[10px] text-white/80">{c.status === 'paused' ? t('En pause', 'Paused') : c.status === 'connecting' ? t('Connexion…', 'Connecting…') : t('Hors ligne', 'Offline')}</span>}
+                  {c.status !== 'online' && <span className="absolute inset-0 flex items-center justify-center bg-black/60 text-[10px] text-white/80">{c.status === 'paused' ? t('common.paused') : c.status === 'connecting' ? t('common.connecting') : t('phoneCameras.offline')}</span>}
                 </span>
                 <span className="truncate text-xs">{c.name}</span>
               </button>

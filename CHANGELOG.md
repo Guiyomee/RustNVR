@@ -5,26 +5,272 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
-## Prochaine version (non publiée)
+## 2026.12.02 (2026-12-15)
 
-### Sécurité
-- **Mise à jour : plus de passage vers root depuis le compte rustnvr.**
-  `install.sh` (aussi lancé en root pour les mises à jour demandées depuis
-  l'interface) faisait confiance à des fichiers de `/etc/rustnvr`, un dossier
+### Nouveautés
+- **Serveur MCP pour les assistants IA** (Paramètres → Intelligence
+  artificielle → onglet « MCP », désactivé par défaut) : Claude Desktop,
+  Claude Code, Home Assistant, n8n… consultent et pilotent RustNVR avec les
+  droits du jeton d'API utilisé — caméras, événements, captures et vignettes,
+  enregistrements, stockage, signets ; selon le niveau choisi (lecture,
+  action, administration), pause de la détection, positions PTZ, export
+  d'extrait (un lien, jamais la vidéo), événement manuel, suppression
+  d'événements en deux temps. Comptes, jetons, sauvegardes, mises à jour et
+  caméras ne sont jamais accessibles. Les actions sont notées au journal
+  d'activité (`mcp:<outil>`). Adresse `POST /api/v1/mcp` (Streamable HTTP,
+  versions 2026-07-28 et antérieures), et `rustnvr mcp --url …` pour les
+  clients en stdio (par SSH quand RustNVR tourne sur un serveur ; il
+  avertit si le jeton passerait en clair). Les caméras sont données sans
+  adresse, URL ni utilisateur ; toucher aux masques de confidentialité ou
+  couper les notifications demande une confirmation. Prévu pour le réseau
+  local ou un VPN (pas d'OAuth).
+  Voir docs/AI.md. Proposé et écrit par gogui63 (PR GitHub #41).
+- **Événement manuel par l'API** : `POST /api/v1/cameras/{id}/events`,
+  comme la commande MQTT `event/create`.
+- **Interface en danois**, traduite par Bent (SirBlondieDK, issue #38) :
+  Paramètres → Général → Langue → « Dansk ».
+- **Capteurs « Véhicule » et « Animal » dans Home Assistant** (avec l'IA),
+  comme le capteur « Personne » : `ON` quand une voiture, un camion, un bus,
+  une moto, un vélo… (ou un chien, un chat, un oiseau…) est reconnu pendant
+  le mouvement, `OFF` à sa fin. Sujets MQTT `rustnvr/<caméra>/vehicle` et
+  `…/animal`, annoncés par la découverte automatique. Demande de gogui63
+  (issue #27).
+- **Clips vidéo des événements pour Home Assistant et les webhooks**
+  (Paramètres → MQTT → « Clips des événements », désactivé par défaut) : à la
+  fin de chaque événement, une fois son enregistrement écrit, RustNVR en fait
+  un MP4 (secondes avant et après, durée, taille et définition au choix,
+  masques de confidentialité compris, gardé 7 jours par défaut). Son adresse
+  arrive dans Home Assistant (capteurs « Clip en cours » et « Dernier clip »,
+  dont l'état est l'heure de l'événement et l'attribut `clip_url` l'adresse ;
+  sujet MQTT `rustnvr/<caméra>/clip`) et aux webhooks JSON qui cochent
+  « Clip prêt » (`clip_url`) : de quoi recevoir la vidéo sur son téléphone.
+  L'adresse s'ouvre sans compte mais est impossible à deviner. Demande de
+  gogui63 (issue #28).
+- **Time-lapses au choix** (onglet Détection, « Ajouter un time-lapse »,
+  4 par caméra) en plus du time-lapse quotidien : une image toutes les X
+  secondes, minutes ou heures entre deux heures (même à cheval sur minuit,
+  21:00 → 07:00), une image par jour à la même heure (saisons, chantier),
+  seulement les moments avec un événement, ou la journée complète de minuit
+  à minuit ; une vidéo par jour, semaine, mois, trimestre, semestre ou
+  année, avec la définition, la vitesse et la durée de conservation au
+  choix, et une estimation de la place prise. Pour une caméra qui
+  n'enregistre que sur mouvement, l'éditeur prévient que la vidéo sautera
+  les heures sans enregistrement, et la liste des vidéos donne la part des
+  heures enregistrées. Tout se fait la nuit à
+  partir des enregistrements, à basse priorité. Les vidéos se regardent dans
+  l'onglet Enregistrements ; chaque vidéo prête est annoncée sur MQTT
+  (`rustnvr/<caméra>/timelapse`) et aux webhooks JSON (« Time-lapse prêt »),
+  avec un lien sans compte quand les clips des événements sont activés.
+  « Préparer… » (onglet Enregistrements) fait aussi un time-lapse tout de
+  suite pour un jour choisi : le quotidien, un de ceux enregistrés, ou un
+  « Sur mesure » réglé sur le moment (rangé dans « À la demande », gardé
+  30 jours), avec son avancement en pourcentage. Images et vidéos sont
+  rangées avec les enregistrements de la caméra (sur le NAS s'ils y sont) ;
+  une vidéo refaite remplace l'ancienne, même sur un autre stockage.
+  Demande de gogui63 (issue #24).
+- **Événement manuel avec un début et une fin** : `ON` envoyé sur
+  `rustnvr/<caméra>/event/create` ouvre un événement (et l'enregistrement
+  d'une caméra « sur mouvement ») jusqu'au `OFF`, une heure au plus. Pour une
+  caméra qui détecte elle-même les personnes et prévient Home Assistant :
+  une automatisation suffit à faire enregistrer RustNVR le temps de la
+  détection. `PRESS` et un nombre de secondes marchent comme avant. Demande
+  du forum HACF.
+- **Entité « Dernier time-lapse » dans Home Assistant** : la dernière vidéo
+  de time-lapse prête de la caméra, avec ses adresses en attributs. Le
+  time-lapse quotidien est maintenant annoncé lui aussi, sur MQTT
+  (`rustnvr/<caméra>/timelapse`, règle « Quotidien ») et aux webhooks
+  « Time-lapse prêt ».
+- **Supprimer plusieurs événements d'un coup** : page Événements,
+  « Supprimer des événements… » ouvre une fenêtre avec ses propres filtres
+  (caméra, période — dont « plus vieux que 7 / 30 jours » —, type, zone,
+  objets reconnus), pré-remplis avec ceux de la page, et le nombre
+  d'événements qui partiront, recalculé à chaque changement. Avec l'IA, le
+  type « Mouvement sans détection IA », choisi d'office, vide le bruit
+  (ombres, pluie) sans perdre les passages de personnes. Tout part en une fois, sans
+  limite de nombre, après un second clic ; ceux en cours et les vidéos
+  restent. Demande d'Anthony86 sur HACF.
+- **Ne garder que les vidéos où l'IA a reconnu quelque chose** (au choix,
+  par caméra) : onglet Détection, sous « Seulement si l'IA reconnaît un
+  objet », la case « Effacer aussi la vidéo de ces mouvements » efface, pour
+  une caméra qui enregistre sur mouvement, la vidéo des mouvements où l'IA
+  n'a vu ni personne, ni véhicule, ni animal. Une vidéo partagée avec un
+  autre événement ou dans une période protégée reste. Demande du forum
+  HACF.
+- **Supprimer plusieurs images d'un coup** : page Images, « Supprimer des
+  images… » ouvre la même fenêtre (caméra, période, type, objets) avec le
+  nombre d'images et la place qu'elles prennent. Le type « Sans détection
+  IA », choisi d'office, efface les images où l'IA n'a rien retenu ; les
+  événements et les vidéos restent.
+- **Interface traduisible dans d'autres langues** : le code ne contient plus
+  de mots, chaque texte a une clé et les langues sont des fichiers
+  `web/src/locales/<code>.json` : `en.json` sert de référence et de secours,
+  seul compilé dans l'interface ; `fr.json`, complet, et les autres sont
+  installés comme de simples fichiers dans le dossier `lang` de l'interface,
+  et chacun donne le nom de sa langue. Sans choix, le navigateur prend sa
+  propre langue si elle existe, l'anglais sinon. Une langue peut aussi venir de
+  `<dossier de config.toml>/lang/<code>.json`, lu par RustNVR : pour
+  essayer une traduction sans attendre une version, ou changer quelques
+  mots du français ou de l'anglais. Paramètres → Général → Langue liste les
+  langues avec leur part traduite ; un texte non traduit reste en anglais.
+  Un traducteur n'a qu'à remplir un fichier, depuis son navigateur sur
+  GitHub (guide dans `web/src/locales/README.md`). Les messages du serveur
+  et les noms des entités Home Assistant restent en français. Proposition
+  de SirBlondieDK, qui offre une traduction en danois (issue #38).
+
+### Améliorations
+- **Page Caméras : le nom de chaque caméra se voit comme un lien** (en
+  couleur, avec « › ») vers sa page (réglages, détection, time-lapses,
+  enregistrements) ; sur téléphone, toute la carte de la caméra l'ouvre
+  (gogui63 sur Discord). Le mot « aucun » (pas de sous-flux) y est aussi
+  traduit maintenant.
+- **Cocher des événements pour les supprimer ensemble** : page Événements,
+  « Sélectionner » (administrateur) met une case sur chaque événement ; un
+  clic coche au lieu d'ouvrir, un trajet se coche en entier, « Tout
+  sélectionner » prend ceux affichés. « Supprimer la sélection » les
+  supprime en une fois après confirmation (1000 au plus) ; ceux en cours ne
+  se cochent pas, les vidéos restent. Demandé par le mainteneur.
+- **L'IA voit les petits animaux de loin** : quand ce qui bouge est petit
+  (un chat au fond du jardin, une dizaine de pixels une fois l'image
+  réduite pour le modèle) et qu'aucun objet reconnu sur l'image entière ne
+  le recouvre, elle regarde à nouveau un carré autour de ce mouvement, pris
+  dans le flux principal en pleine définition. Les cadres trouvés sont
+  replacés sur l'image entière ; une voiture garée ailleurs dans l'image
+  n'empêche plus ce second regard. La zone du mouvement ne tient compte que
+  des groupes de pixels changés : les points isolés (bruit de l'image,
+  feuilles) et l'horloge de la caméra sont laissés de côté. Activé par défaut (Paramètres → Intelligence
+  artificielle, « Regarder de plus près ce qui bouge peu », `ai.zoom`) ;
+  une analyse de plus seulement dans ce cas. Signalé par gogui63 pendant la
+  bêta.
+- **Page Événements : le nom de l'objet reconnu en titre** : un événement
+  où l'IA a reconnu quelque chose s'appelle « Voiture », « Personne »…
+  au lieu de « Mouvement » (le score reste dessous). Et la page garde la
+  caméra, la période et les types cochés d'une visite à l'autre, dans ce
+  navigateur. Suggéré par gogui63 pendant la bêta.
+- **Direct sur iPhone** (iOS 17.1 et plus) : le direct utilise « Managed
+  Media Source », la variante d'Apple de Media Source Extensions, quand le
+  navigateur n'a pas la version classique, au lieu d'afficher « Direct
+  impossible ». Rien ne change côté serveur. Pas encore essayé sur un
+  iPhone, ni dans l'app Home Assistant. Signalé par Zeroth25 (issue #39).
+- **Clips des événements plus vite prêts** : quand la caméra n'enregistre
+  plus (caméra « sur mouvement » à la fin de l'événement, caméra en pause),
+  le clip est fait aussitôt au lieu d'attendre jusqu'à une minute.
+- **Un dossier de stockage refusé dit pourquoi** : en ajoutant un point de
+  stockage, le message dit si le dossier n'existe pas, si le compte de
+  RustNVR (son uid) n'a pas le droit d'y écrire (droits du dossier ou
+  options du partage réseau), si le disque est en lecture seule ou plein.
+- **IA plus lente sans ONNX Runtime signalée** : quand l'IA intégrée tourne
+  sur tract (ONNX Runtime introuvable, par exemple après une compilation
+  à la main),
+  Paramètres → IA le dit et indique comment l'installer.
+- **Liste des enregistrements d'une caméra plus courte** : l'onglet
+  Enregistrements montre les 10 plus récents du jour, « Afficher les N
+  autres » déplie le reste ; les time-lapses, juste en dessous, restent en
+  vue.
+- **Masques de confidentialité en polygone** : onglet Détection, bouton
+  « Polygone », cliquer les coins puis « Terminer » ; chaque coin se fait
+  ensuite glisser pour ajuster le masque (les coins des rectangles aussi,
+  pour les redimensionner). Le masque suit une
+  fenêtre en biais, un toit ou un bout de rue au lieu d'un grand rectangle.
+  Il est noirci partout comme les rectangles (direct, relecture, vignettes,
+  captures, clips, exports, time-lapse) par fines bandes qui le recouvrent
+  toujours entièrement ; la détection et l'IA suivent le vrai polygone. Les
+  masques rectangulaires existants ne changent pas.
+- **Une webcam USB qui ne démarre pas dit toujours pourquoi** : le message
+  « FFmpeg s'est arrêté » perdait parfois la raison donnée par FFmpeg
+  (périphérique absent, format refusé) quand celui-ci s'arrêtait aussitôt.
+
+### Corrections
+- **Caméra H.265 coupée par un paquet mal formé** : une source qui envoyait
+  de temps en temps un paquet à l'en-tête invalide (erreur
+  `zero temporal_id_plus1 in NAL header`) voyait sa connexion fermée, puis
+  attendait de plus en plus longtemps avant de revenir. Ce paquet est
+  maintenant ignoré comme un paquet perdu : l'image en cours est écartée,
+  l'enregistrement reprend à l'image clé suivante, la connexion reste
+  ouverte. Signalé par Zeroth25 (issue #39).
+- **Cases « Personne », « Véhicule », « Animal » grisées après avoir activé
+  l'IA** : la page Événements ne les rendait cochables qu'après un
+  rafraîchissement ; elles le deviennent dès l'enregistrement des réglages
+  de l'IA. Signalé par gogui63 pendant la bêta.
+- **Faux mouvements toutes les heures, au démarrage et à l'arrêt** (depuis
+  la 2026.12.01, caméras H.265) : chaque fois que RustNVR lançait le
+  programme de détection d'une caméra (toutes les heures, au démarrage, à
+  la reprise après une pause), la première image clé était perdue et les
+  images suivantes, jusqu'à la prochaine image clé, sortaient abîmées. De
+  jour, cela faisait un mouvement, donc un événement, un clip et une
+  notification. Corrigé : la première image est gardée. À l'arrêt, la
+  détection n'est plus relancée inutilement.
+- **Direct converti en H.264 sur la carte graphique** : pour les caméras
+  H.265, la conversion sur la puce graphique échouait pour la même raison
+  et repassait sur le processeur ; le direct converti pouvait commencer
+  par quelques secondes d'image abîmée (H.265) ou attendre l'image clé
+  suivante (H.264). La puce graphique décode à nouveau ces caméras.
+- **Google Coral refusé (« accès refusé ») dans une installation Debian ou
+  Proxmox sans carte graphique** : le service systemd cachait les
+  périphériques du Coral (`PrivateDevices=yes`). L'installation et les
+  mises à jour donnent maintenant l'accès au service quand un Coral est
+  branché (USB ou PCIe), ou quand le conteneur a reçu le bus USB par
+  `rustnvr-lxc.sh --coral`. Sur une installation existante, la mise à jour
+  vers cette version est encore faite par l'ancien script et ne le pose
+  pas : un second `rustnvr-update` juste après l'applique. Signalé par
+  nZAngel sur le forum HACF.
+- **Une mise à jour applique tout de suite les corrections de
+  l'installation** : `rustnvr-update` passe la main au `install.sh` de
+  l'archive téléchargée quand il est différent du sien. Avant, c'était le
+  script de la version précédente qui installait, et une correction de
+  l'installation (droits du service, périphériques…) n'arrivait qu'à la
+  mise à jour suivante. Vaut pour les mises à jour lancées depuis cette
+  version (ligne de commande ou interface).
+- **Fiche d'une caméra, onglet Configuration** : dans l'interface en
+  anglais, l'identifiant de la caméra (celui des adresses de republication
+  RTSP) était appelé « Username ». Il s'appelle maintenant « Identifiant
+  technique » / « Technical identifier », comme dans le formulaire de la
+  caméra. Signalé par l'issue #37.
+- **Supprimer un point de stockage** (Paramètres → Stockage) : la carte
+  affichait « Caméras : aucune », mais la suppression était refusée
+  (« utilisé par … ») quand une caméra qui n'enregistre pas le nommait
+  encore. Ces caméras perdent maintenant ce nom, et reprennent le point de
+  stockage par défaut quand leur enregistrement est réactivé ; les caméras
+  qui enregistrent dessus bloquent toujours la suppression.
+
+### Sécurité et maintenance
+- **Installation Debian / Proxmox : plus de passage vers root depuis le
+  compte `rustnvr`** (trouvé et corrigé par cddu33, PR GitHub #40).
+  `install.sh`, lancé en root aussi pour les mises à jour demandées depuis
+  l'interface, faisait confiance à des fichiers de `/etc/rustnvr`, un dossier
   que le compte `rustnvr` peut modifier. Quelqu'un capable d'exécuter du code
-  sous ce compte (une faille de RustNVR ou de FFmpeg) pouvait devenir root :
-  - `rustnvr.env` était exécuté comme du shell : il est maintenant lu comme
-    systemd le lit (`NOM=valeur`), sans rien exécuter ;
-  - le serveur des mises à jour venait de `/etc/rustnvr/update.conf` : il est
-    maintenant gardé dans `/var/lib/rustnvr-update/update.conf`, un dossier de
-    root (l'ancien fichier n'est repris que s'il appartient encore à root) ;
-  - `chown` et `install -d` suivaient un lien symbolique mis à la place d'un
-    dossier ou de `config.toml` : un dossier remplacé par un lien est refusé,
-    `chown -h` ne suit plus les liens, et les fichiers de départ sont écrits
-    dans un dossier de root puis renommés.
-- **`p521` 0.14.1** (RUSTSEC-2026-0662, stockage SFTP) : la 0.14.0 pouvait
-  laisser fuir une clé privée P-521. Et `ecdsa` 0.17.1, `serde` 1.0.230 à la
-  place de versions retirées.
+  sous ce compte (une faille de RustNVR ou de FFmpeg) pouvait devenir root.
+  Maintenant :
+  - `rustnvr.env` est lu comme systemd le lit (`NOM=valeur`), sans rien
+    exécuter ;
+  - le serveur des mises à jour est gardé dans
+    `/var/lib/rustnvr-update/update.conf`, un dossier de root (l'ancien
+    `/etc/rustnvr/update.conf` n'est repris que s'il appartient encore à
+    root) ;
+  - aucune opération de root ne suit plus un lien symbolique posé à la place
+    de `config.toml` ou d'un dossier, et la configuration est vérifiée sous
+    le compte `rustnvr`. Un dossier d'enregistrements qui est un lien (vers
+    un autre disque) reste accepté.
+
+  La mise à jour qui apporte cette correction passe encore une dernière fois
+  par l'ancien `rustnvr-update`.
+- Bibliothèques mises à jour (Rust et interface).
+- **Conteneur Docker durci** : `compose.yaml` retire au conteneur tous les
+  droits spéciaux de Linux (`cap_drop: ALL`) et lui interdit d'en gagner
+  (`no-new-privileges`) ; RustNVR n'en a pas besoin. Le système de l'image
+  est aussi en lecture seule (`read_only`, `/tmp` en mémoire) : RustNVR
+  n'écrit que dans `/config` et `/data`. Reprenez ces lignes si vous avez
+  votre propre fichier Compose.
+- **Mots de passe chiffrés sur le disque** (au choix) : avec une clé donnée
+  par la variable d'environnement `RUSTNVR_SECRET_KEY` (16 caractères au
+  moins) ou un fichier (`RUSTNVR_SECRET_KEY_FILE`, un secret Docker), les
+  mots de passe, jetons et phrases secrètes des fichiers écrits par
+  l'interface (`*.ui.toml`) sont chiffrés ; ceux déjà là le sont au
+  démarrage suivant. Une copie du dossier de configuration ne contient plus
+  aucun mot de passe en clair. Sans clé, rien ne change. Les sauvegardes
+  les gardent en clair dans leur propre chiffrement, pour se restaurer
+  partout.
+- Guide pour contribuer (`CONTRIBUTING.md`), code de conduite et formulaires
+  d'issue (bug, idée) sur GitHub.
 
 ## 2026.12.01 (2026-12-09)
 

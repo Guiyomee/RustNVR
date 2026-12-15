@@ -357,6 +357,32 @@ mot de passe est refusée.
   Avec YOLOX-m sur processeur (≈ 1,3 s par image), c'est ≈ 4 % d'un cœur par
   caméra concernée, seulement pendant ces mouvements. L'image où l'objet est
   reconnu devient la vignette de l'événement. Pas d'analyse en continu du flux.
+- **Regarder de plus près** (`zoom`, activé par défaut, *depuis la
+  2026.12.02*) : le modèle réduit l'image à sa taille d'entrée (416 ou
+  640 px selon le modèle) ; un chat de 70 px sur une image de 2304 px n'y
+  fait plus qu'une douzaine de pixels et n'est souvent pas vu. La détection
+  de mouvement donne la zone qui bouge : sur l'image analysée (320×180),
+  les cellules de 8×8 px qui ont au moins 3 pixels changés, regroupées
+  entre voisines, le plus gros groupe étant gardé ; les pixels isolés
+  (bruit, compression, feuilles) et les groupes tenus dans les 8 % du haut
+  ou du bas (l'horloge de la caméra) sont laissés de côté. Quand aucun
+  objet reconnu sur l'image entière ne recouvre cette zone et qu'elle est
+  petite, un carré de 416 px au moins, deux fois plus grand que
+  cette zone, est découpé dans le flux principal (masques de
+  confidentialité appliqués avant) et analysé à son tour (640 px au plus).
+  Rien de plus quand le mouvement est grand (le carré dépasserait l'image)
+  ou quand le gain serait inférieur à 1,5. Les cadres trouvés sont
+  replacés en fractions de l'image entière, puis filtrés par zones et
+  objets comme les autres, et ajoutés à ceux de l'image entière. Coût : une
+  analyse de plus par image où ce qui bouge est petit et n'est pas
+  expliqué. Image gardée avec
+  `keep_pictures` : le carré lui-même.
+  Limites, vues sur la vidéo de gogui63 (13/12) : le zoom ne regarde que
+  là où la détection voit du mouvement. Un chat assis qui tourne la tête
+  ne déclenche pas la détection (quelques pixels sur 320×180, même à la
+  sensibilité 95) ; une caméra qui tourne fait bouger toute l'image (pas de
+  zoom) ; et dès qu'un objet est reconnu (une voiture garée), l'IA cesse
+  d'analyser les images suivantes de l'événement.
 - Les objets retenus (confiance ≥ `min_score`, étiquette dans `labels`)
   sont enregistrés avec l'événement : API (`objects`), WebSocket, message
   MQTT `event`, capteur Home Assistant « Personne » (`binary_sensor`, allumé
@@ -631,6 +657,88 @@ NVIDIA.
 Vérifié : détection et mesures contre une arborescence `/sys` simulée (Intel
 i915, AMD, NVIDIA, carte virtuelle QEMU), affichage dans Edge. ⚠ Pas encore
 vérifié sur une vraie carte graphique.
+
+## Serveur MCP : RustNVR dans un assistant IA
+
+Rien à voir avec la reconnaissance d'objets : le **serveur MCP** (Model
+Context Protocol) permet à un assistant IA — Claude Desktop, Claude Code,
+Home Assistant, n8n, l'inspecteur MCP — de consulter et piloter RustNVR.
+Désactivé par défaut ; il faut des comptes (donc la base de données).
+
+**Activer** : Paramètres → Intelligence artificielle → onglet **MCP**,
+interrupteur, puis le **niveau maximal** :
+
+| Niveau | L'assistant peut |
+|---|---|
+| Lecture | lister les caméras, événements, enregistrements, signets, protections, time-lapses ; voir une capture ou la vignette d'un événement ; l'état du système et du stockage |
+| Action | en plus : mettre en pause la détection ou une caméra, aller à une position PTZ, ajouter un signet, protéger une période, exporter un extrait (lien de téléchargement), lancer un time-lapse, créer un événement manuel |
+| Administration | en plus : lire les journaux, régler la détection d'une caméra et l'IA, redémarrer une caméra, supprimer des événements (aperçu d'abord, puis confirmation) |
+
+Un assistant n'a jamais plus que le compte de son jeton : un lecteur ou un
+jeton en lecture seule reste en lecture, et ne voit que ses caméras. Chaque
+outil peut aussi être désactivé un par un. Comptes, mots de passe, jetons,
+sauvegardes, mises à jour, arrêt, ajout ou suppression de caméras et de
+stockages, et secrets ne sont **jamais** proposés. Les plaques
+d'immatriculation ne sont données qu'au niveau Administration. Les actions
+sont notées au journal d'activité (`mcp:<outil>`) et listées dans l'onglet.
+
+**Se connecter** : créez un jeton d'API (Paramètres → Utilisateurs → Jetons ;
+lecture seule conseillée), puis :
+
+```sh
+# Claude Code
+claude mcp add --transport http rustnvr https://nvr.local:8080/api/v1/mcp \
+  --header "Authorization: Bearer rnvr_…"
+```
+
+Claude Desktop (et tout client qui ne parle que stdio) passe par la commande
+`rustnvr mcp`, qui relaie vers le serveur ; le jeton est lu dans une variable
+d'environnement, jamais en argument :
+
+```json
+{ "mcpServers": { "rustnvr": {
+    "command": "rustnvr",
+    "args": ["mcp", "--url", "https://nvr.local:8080"],
+    "env": { "RUSTNVR_TOKEN": "rnvr_…" } } } }
+```
+
+Cette forme suppose RustNVR installé sur le poste de Claude Desktop. Le plus
+souvent RustNVR tourne sur un serveur Linux et Claude sous Windows ou Mac :
+le pont se lance alors sur le serveur par SSH (client OpenSSH, intégré à
+Windows 10 et macOS, avec une clé SSH). Le jeton reste dans un fichier du
+serveur (`~/.rustnvr-token`, `chmod 600`), ni dans la configuration ni sur
+une ligne de commande ; sur la boucle locale, `--insecure` ne fait rien
+courir de risque. Avec Docker, lancer la commande dans le conteneur
+(`docker exec -i`).
+
+```json
+{ "mcpServers": { "rustnvr": {
+    "command": "ssh",
+    "args": ["utilisateur@nvr.local",
+      "RUSTNVR_TOKEN=$(cat ~/.rustnvr-token) rustnvr mcp --url https://127.0.0.1:8080 --insecure"] } } }
+```
+
+L'onglet MCP donne ces deux configurations, remplies avec l'adresse de la
+page. Certificat auto-signé : `--ca-file <certificat.pem>` (ou `--insecure`
+sur un réseau de confiance). En `http://` vers une autre machine, le jeton
+circule en clair : `rustnvr mcp` le signale. Tester avec l'inspecteur : `npx @modelcontextprotocol/inspector`,
+transport « Streamable HTTP », adresse `…/api/v1/mcp`, en-tête
+`Authorization: Bearer rnvr_…`.
+
+**Limites** : pas d'OAuth, donc pas de connecteur distant claude.ai ; prévu
+pour le réseau local ou un VPN, jamais ouvert sur Internet. Les captures sont
+réduites à « Taille des images » (1280 px par défaut), deux à la fois. Les
+vidéos ne passent jamais par MCP : `export_clip` renvoie un lien qui demande
+le jeton. `list_cameras` et `get_camera` ne donnent jamais l'adresse, les
+URL ni l'utilisateur d'une caméra. `update_camera_motion` demande
+`confirm: true` pour toucher aux masques de confidentialité, couper les
+notifications ou activer la suppression des événements et vidéos sans objet
+reconnu. **Prudence au niveau Administration** : les noms de caméras, de
+zones et de lignes et les lignes du journal arrivent à l'assistant ; qui
+peut les écrire pourrait y glisser des consignes. Ne connectez qu'un
+assistant de confiance et relisez ce qu'il propose avant de confirmer.
+Détails du protocole : API_CONTRACT.md et
+[ADR 0002](adr/0002-mcp.md).
 
 ## Limites
 

@@ -52,6 +52,9 @@ pub struct Config {
     /// Addresses called on detection events (`[[webhooks]]`).
     #[serde(default)]
     pub webhooks: Vec<WebhookConfig>,
+    /// Built-in MCP server for AI assistants (disabled by default).
+    #[serde(default)]
+    pub mcp: McpConfig,
     /// Cameras, declared as `[[cameras]]` tables (plus those added from the
     /// web interface, see [`MANAGED_CAMERAS_FILE`]).
     #[serde(default)]
@@ -75,6 +78,9 @@ pub struct Config {
     /// File holding the webhooks changed from the web interface.
     #[serde(skip)]
     pub managed_webhooks_file: Option<PathBuf>,
+    /// File holding the MCP settings changed from the web interface.
+    #[serde(skip)]
+    pub managed_mcp_file: Option<PathBuf>,
     /// File holding the general settings changed from the web interface.
     #[serde(skip)]
     pub managed_settings_file: Option<PathBuf>,
@@ -997,6 +1003,103 @@ struct ManagedAiFile {
 /// settings entered in the web interface; it replaces `[updates]`.
 pub const MANAGED_UPDATES_FILE: &str = "updates.ui.toml";
 
+/// Name of the file, next to the configuration file, holding the MCP
+/// settings entered in the web interface; it replaces `[mcp]`.
+pub const MANAGED_MCP_FILE: &str = "mcp.ui.toml";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManagedMcpFile {
+    mcp: McpConfig,
+}
+
+/// Most tools that can be turned off one by one.
+pub const MCP_MAX_DISABLED_TOOLS: usize = 64;
+/// Smallest and largest side of the pictures the MCP server returns.
+pub const MCP_IMAGE_PX: std::ops::RangeInclusive<u32> = 256..=1920;
+
+/// What an MCP client may do at most, whatever its account allows.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, serde::Serialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum McpLevel {
+    /// Look only: cameras, events, pictures, recordings.
+    #[default]
+    Read,
+    /// Also act: pause, move a camera, bookmark, protect, export.
+    Act,
+    /// Also administer: logs, detection and recognition settings, deletions.
+    Admin,
+}
+
+/// The built-in MCP server (Model Context Protocol) for AI assistants
+/// (`[mcp]`, or `mcp.ui.toml`). Off by default.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpConfig {
+    /// Answer on `/api/v1/mcp`.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Highest level of the tools offered.
+    #[serde(default)]
+    pub level: McpLevel,
+    /// Tools turned off by name.
+    #[serde(default)]
+    pub disabled_tools: Vec<String>,
+    /// Largest side of the pictures returned, in pixels.
+    #[serde(default = "default_mcp_image_px")]
+    pub max_image_px: u32,
+}
+
+fn default_mcp_image_px() -> u32 {
+    1280
+}
+
+impl Default for McpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            level: McpLevel::Read,
+            disabled_tools: Vec::new(),
+            max_image_px: default_mcp_image_px(),
+        }
+    }
+}
+
+impl McpConfig {
+    /// What is wrong with these settings (French, for the interface).
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if !MCP_IMAGE_PX.contains(&self.max_image_px) {
+            out.push(format!(
+                "mcp.max_image_px : de {} à {} pixels",
+                MCP_IMAGE_PX.start(),
+                MCP_IMAGE_PX.end()
+            ));
+        }
+        if self.disabled_tools.len() > MCP_MAX_DISABLED_TOOLS {
+            out.push(format!(
+                "mcp.disabled_tools : {MCP_MAX_DISABLED_TOOLS} outils au plus"
+            ));
+        }
+        let mut seen = HashSet::new();
+        for name in &self.disabled_tools {
+            let valid = !name.is_empty()
+                && name.len() <= 64
+                && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+            if !valid {
+                out.push(format!(
+                    "mcp.disabled_tools : nom d'outil invalide {name:?}"
+                ));
+            } else if !seen.insert(name.as_str()) {
+                out.push(format!("mcp.disabled_tools : {name:?} figure deux fois"));
+            }
+        }
+        out
+    }
+}
+
 /// Name of the file, next to the configuration file, holding the automatic
 /// backups chosen in the web interface ([`AutoBackupConfig`]). Read by the
 /// application only: it is not a section of `config.toml`.
@@ -1127,6 +1230,13 @@ pub enum WebhookEvent {
     /// answering, model unreadable), then worked again. Not limited by
     /// cameras nor objects.
     Ai,
+    /// The video clip of an ended event is ready (`[mqtt.clips]`), with its
+    /// address. JSON webhooks only (Discord, ntfy and Telegram send their
+    /// own clip). Limited by cameras and objects.
+    Clip,
+    /// A video of a time-lapse rule is ready, with its address. JSON
+    /// webhooks only. Limited by cameras, not by objects.
+    Timelapse,
 }
 
 fn default_webhook_events() -> Vec<WebhookEvent> {
@@ -1529,6 +1639,111 @@ pub struct MqttConfig {
     pub discovery: bool,
     /// Home Assistant discovery prefix.
     pub discovery_prefix: String,
+    /// Video clips of the ended events, for Home Assistant and the JSON
+    /// webhooks.
+    pub clips: EventClipConfig,
+}
+
+/// Height choices of an event clip (lines); `0` keeps the camera's.
+pub const EVENT_CLIP_HEIGHTS: [u32; 5] = [0, 360, 480, 720, 1080];
+
+/// Video clips of the ended events (`[mqtt.clips]`): an H.264 MP4 file made
+/// from the recordings once an event ends, given to Home Assistant (MQTT
+/// `clip` topic) and to the JSON webhooks (`clip` call) by an address that
+/// needs no account, hard to guess, deleted after `retention_days`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct EventClipConfig {
+    /// Make a clip of each ended event.
+    pub enabled: bool,
+    /// Seconds kept before the start of the event (0 to 30).
+    pub before_s: u32,
+    /// Seconds kept after its end (0 to 60).
+    pub after_s: u32,
+    /// Longest clip, seconds (5 to 300): a longer event is cut.
+    pub max_s: u32,
+    /// Height of the picture, lines (one of [`EVENT_CLIP_HEIGHTS`]; `0`:
+    /// the camera's).
+    pub height: u32,
+    /// Largest clip, MB (1 to 500): a larger one is not kept.
+    pub max_mb: u32,
+    /// Days a clip is kept (1 to 90).
+    pub retention_days: u32,
+    /// Address of RustNVR as Home Assistant reaches it
+    /// (`http://192.168.1.20:8080`); without it, the clip address is a path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+}
+
+impl Default for EventClipConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            before_s: 3,
+            after_s: 3,
+            max_s: 30,
+            height: 720,
+            max_mb: 25,
+            retention_days: 7,
+            base_url: None,
+        }
+    }
+}
+
+impl EventClipConfig {
+    /// Every problem of these settings.
+    pub fn problems(&self) -> Vec<String> {
+        let mut p = Vec::new();
+        if self.before_s > 30 {
+            p.push("mqtt.clips.before_s must be 0 to 30".to_owned());
+        }
+        if self.after_s > 60 {
+            p.push("mqtt.clips.after_s must be 0 to 60".to_owned());
+        }
+        if !(5..=300).contains(&self.max_s) {
+            p.push("mqtt.clips.max_s must be 5 to 300".to_owned());
+        }
+        if !EVENT_CLIP_HEIGHTS.contains(&self.height) {
+            p.push("mqtt.clips.height must be 0, 360, 480, 720 or 1080".to_owned());
+        }
+        if !(1..=500).contains(&self.max_mb) {
+            p.push("mqtt.clips.max_mb must be 1 to 500".to_owned());
+        }
+        if !(1..=90).contains(&self.retention_days) {
+            p.push("mqtt.clips.retention_days must be 1 to 90".to_owned());
+        }
+        if let Some(url) = &self.base_url
+            && !valid_base_url(url)
+        {
+            p.push(
+                "mqtt.clips.base_url must be an http:// or https:// address without user, query nor spaces"
+                    .to_owned(),
+            );
+        }
+        p
+    }
+
+    /// The address of the clip served at `path` (`/api/v1/clips/…`).
+    pub fn url(&self, path: &str) -> String {
+        match &self.base_url {
+            Some(base) => format!("{}{path}", base.trim_end_matches('/')),
+            None => path.to_owned(),
+        }
+    }
+}
+
+/// An `http(s)://host[:port][/path]` address, without user, query, fragment
+/// nor spaces.
+fn valid_base_url(url: &str) -> bool {
+    url.strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+        .is_some_and(|rest| {
+            !rest.is_empty()
+                && !rest.starts_with('/')
+                && url.len() <= 200
+                && !rest.contains(['?', '#', ' ', '@', '"', '\''])
+                && !rest.chars().any(char::is_control)
+        })
 }
 
 impl Default for MqttConfig {
@@ -1546,6 +1761,7 @@ impl Default for MqttConfig {
             topic_prefix: "rustnvr".to_owned(),
             discovery: true,
             discovery_prefix: "homeassistant".to_owned(),
+            clips: EventClipConfig::default(),
         }
     }
 }
@@ -1577,12 +1793,13 @@ impl MqttConfig {
         }
     }
 
-    /// Every problem of these settings (none when disabled, except syntax).
+    /// Every problem of these settings (none when disabled, except syntax
+    /// and the clips, also used by the webhooks).
     pub fn problems(&self, env: impl Fn(&str) -> Option<String>) -> Vec<String> {
+        let mut p = self.clips.problems();
         if !self.enabled {
-            return Vec::new();
+            return p;
         }
-        let mut p = Vec::new();
         if self.host.trim().is_empty() {
             p.push("mqtt.host must not be empty".to_owned());
         }
@@ -1652,6 +1869,12 @@ pub struct AiConfig {
     /// plate models (downloaded in Paramètres → Intelligence artificielle,
     /// run in process whatever the recognition service).
     pub plates: bool,
+    /// When what moves is small and none of the objects recognized on the
+    /// whole picture covers it, look again at a square around it taken from
+    /// the main stream (a cat across a garden is a dozen pixels once the
+    /// whole picture is shrunk for the model). One more analysis per
+    /// picture in that case.
+    pub zoom: bool,
     /// A higher confidence at night (insects, headlights, rain in the
     /// infrared light fool the models more often).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1763,6 +1986,7 @@ impl Default for AiConfig {
             watch_seconds: 30,
             keep_pictures: false,
             plates: false,
+            zoom: true,
             night: None,
             known_plates: Vec::new(),
         }
@@ -2673,6 +2897,11 @@ impl Config {
                 source,
             })
         };
+        // The files written by the interface may hold encrypted passwords.
+        let read_managed = |p: &Path, name: &str| -> Result<String, ConfigError> {
+            crate::sealed::open_text(&read(p)?, crate::sealed::current())
+                .map_err(|m| ConfigError::Invalid(vec![format!("{name} : {m}")]))
+        };
         let text = read(path)?;
         let mut config: Config = parse_toml(&text, None)?;
         // A container stack sets the listening address without editing
@@ -2685,8 +2914,10 @@ impl Config {
         }
         let managed_path = path.with_file_name(MANAGED_CAMERAS_FILE);
         if managed_path.is_file() {
-            let managed: ManagedCamerasFile =
-                parse_toml(&read(&managed_path)?, Some(MANAGED_CAMERAS_FILE))?;
+            let managed: ManagedCamerasFile = parse_toml(
+                &read_managed(&managed_path, MANAGED_CAMERAS_FILE)?,
+                Some(MANAGED_CAMERAS_FILE),
+            )?;
             config
                 .cameras
                 .extend(managed.cameras.into_iter().map(|mut c| {
@@ -2698,8 +2929,10 @@ impl Config {
         config.config_file = Some(path.to_owned());
         let storage_path = path.with_file_name(MANAGED_STORAGE_FILE);
         if storage_path.is_file() {
-            let managed: ManagedStorageFile =
-                parse_toml(&read(&storage_path)?, Some(MANAGED_STORAGE_FILE))?;
+            let managed: ManagedStorageFile = parse_toml(
+                &read_managed(&storage_path, MANAGED_STORAGE_FILE)?,
+                Some(MANAGED_STORAGE_FILE),
+            )?;
             if let Some(local) = managed.local {
                 config.storage.retention_days = local.retention_days;
                 config.storage.max_size_gb = local.max_size_gb;
@@ -2716,34 +2949,55 @@ impl Config {
         config.managed_storage_file = Some(storage_path);
         let mqtt_path = path.with_file_name(MANAGED_MQTT_FILE);
         if mqtt_path.is_file() {
-            let managed: ManagedMqttFile = parse_toml(&read(&mqtt_path)?, Some(MANAGED_MQTT_FILE))?;
+            let managed: ManagedMqttFile = parse_toml(
+                &read_managed(&mqtt_path, MANAGED_MQTT_FILE)?,
+                Some(MANAGED_MQTT_FILE),
+            )?;
             config.mqtt = managed.mqtt;
         }
         config.managed_mqtt_file = Some(mqtt_path);
         let ai_path = path.with_file_name(MANAGED_AI_FILE);
         if ai_path.is_file() {
-            let managed: ManagedAiFile = parse_toml(&read(&ai_path)?, Some(MANAGED_AI_FILE))?;
+            let managed: ManagedAiFile = parse_toml(
+                &read_managed(&ai_path, MANAGED_AI_FILE)?,
+                Some(MANAGED_AI_FILE),
+            )?;
             config.ai = managed.ai;
         }
         config.managed_ai_file = Some(ai_path);
         let updates_path = path.with_file_name(MANAGED_UPDATES_FILE);
         if updates_path.is_file() {
-            let managed: ManagedUpdatesFile =
-                parse_toml(&read(&updates_path)?, Some(MANAGED_UPDATES_FILE))?;
+            let managed: ManagedUpdatesFile = parse_toml(
+                &read_managed(&updates_path, MANAGED_UPDATES_FILE)?,
+                Some(MANAGED_UPDATES_FILE),
+            )?;
             config.updates = managed.updates;
         }
         config.managed_updates_file = Some(updates_path);
         let webhooks_path = path.with_file_name(MANAGED_WEBHOOKS_FILE);
         if webhooks_path.is_file() {
-            let managed: ManagedWebhooksFile =
-                parse_toml(&read(&webhooks_path)?, Some(MANAGED_WEBHOOKS_FILE))?;
+            let managed: ManagedWebhooksFile = parse_toml(
+                &read_managed(&webhooks_path, MANAGED_WEBHOOKS_FILE)?,
+                Some(MANAGED_WEBHOOKS_FILE),
+            )?;
             config.webhooks = managed.webhooks;
         }
         config.managed_webhooks_file = Some(webhooks_path);
+        let mcp_path = path.with_file_name(MANAGED_MCP_FILE);
+        if mcp_path.is_file() {
+            let managed: ManagedMcpFile = parse_toml(
+                &read_managed(&mcp_path, MANAGED_MCP_FILE)?,
+                Some(MANAGED_MCP_FILE),
+            )?;
+            config.mcp = managed.mcp;
+        }
+        config.managed_mcp_file = Some(mcp_path);
         let settings_path = path.with_file_name(MANAGED_SETTINGS_FILE);
         if settings_path.is_file() {
-            let managed: ManagedSettings =
-                parse_toml(&read(&settings_path)?, Some(MANAGED_SETTINGS_FILE))?;
+            let managed: ManagedSettings = parse_toml(
+                &read_managed(&settings_path, MANAGED_SETTINGS_FILE)?,
+                Some(MANAGED_SETTINGS_FILE),
+            )?;
             managed.apply(&mut config);
         }
         config.managed_settings_file = Some(settings_path);
@@ -2849,6 +3103,7 @@ impl Config {
         problems.extend(self.mqtt.problems(&env));
         problems.extend(self.ai.problems(&env));
         problems.extend(self.updates.problems());
+        problems.extend(self.mcp.problems());
         for w in &self.webhooks {
             problems.extend(w.problems());
         }
@@ -2932,6 +3187,30 @@ mod tests {
             panic!("expected Invalid, got {err:?}");
         };
         assert!(problems.len() >= 5, "{problems:#?}");
+    }
+
+    #[test]
+    fn mcp_is_off_by_default_and_checked() {
+        let c = Config::from_toml_with_env("", no_env).expect("empty");
+        assert_eq!(c.mcp, McpConfig::default());
+        assert!(!c.mcp.enabled);
+        assert_eq!(c.mcp.level, McpLevel::Read);
+        let c = Config::from_toml_with_env(
+            "[mcp]\nenabled = true\nlevel = \"act\"\ndisabled_tools = [\"get_logs\"]\n",
+            no_env,
+        )
+        .expect("valid");
+        assert_eq!(c.mcp.level, McpLevel::Act);
+        assert!(McpLevel::Read < McpLevel::Act && McpLevel::Act < McpLevel::Admin);
+        let err = Config::from_toml_with_env(
+            "[mcp]\nmax_image_px = 10\ndisabled_tools = [\"Bad-Name\", \"a\", \"a\"]\n",
+            no_env,
+        )
+        .expect_err("invalid");
+        let ConfigError::Invalid(problems) = err else {
+            panic!("expected Invalid, got {err:?}");
+        };
+        assert_eq!(problems.len(), 3, "{problems:#?}");
     }
 
     #[test]
@@ -3614,6 +3893,55 @@ mod webhook_tests {
             toml::from_str("[[webhooks]]\nname = \"a\"\nurl = \"http://h/x\"\n").expect("toml");
         assert_eq!(parsed.webhooks[0].events, default_webhook_events());
         assert!(parsed.webhooks[0].enabled && parsed.webhooks[0].image);
+    }
+
+    #[test]
+    fn checks_the_event_clips() {
+        let c = Config::from_toml_with_env(
+            r#"
+            [[cameras]]
+            id = "garage"
+            main = { url = "rtsp://10.0.0.2/stream1" }
+
+            [mqtt.clips]
+            enabled = true
+            before_s = 5
+            height = 480
+            base_url = "http://192.168.1.20:8080/"
+            "#,
+            |_| None,
+        )
+        .expect("valid");
+        assert!(c.mqtt.clips.enabled);
+        assert_eq!((c.mqtt.clips.before_s, c.mqtt.clips.after_s), (5, 3));
+        assert_eq!(
+            c.mqtt.clips.url("/api/v1/clips/ab.mp4"),
+            "http://192.168.1.20:8080/api/v1/clips/ab.mp4"
+        );
+        let path_only = EventClipConfig::default();
+        assert_eq!(
+            path_only.url("/api/v1/clips/ab.mp4"),
+            "/api/v1/clips/ab.mp4"
+        );
+        // Checked even with MQTT off (the webhooks use them too).
+        for bad in [
+            "[mqtt.clips]
+height = 600",
+            "[mqtt.clips]
+max_s = 2",
+            "[mqtt.clips]
+retention_days = 0",
+            "[mqtt.clips]
+base_url = \"ftp://nas\"",
+            "[mqtt.clips]
+base_url = \"http://u:p@nas\"",
+            "[mqtt.clips]
+base_url = \"http://nas/?x=1\"",
+            "[mqtt.clips]
+length = 3",
+        ] {
+            assert!(Config::from_toml_with_env(bad, |_| None).is_err(), "{bad}");
+        }
     }
 
     #[test]

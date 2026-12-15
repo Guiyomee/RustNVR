@@ -4,6 +4,10 @@
 
 import { API_BASE, apiGet, apiGetFile, apiSend, apiSendForFile } from './client'
 import type {
+  CaptureSelection,
+  CapturesSelected,
+  EventSelection,
+  EventsDeleted,
   UsageView,
   WallSettings,
   AutoBackupInput,
@@ -23,6 +27,8 @@ import type {
   Camera,
   LogEntry,
   LogLevel,
+  McpSettings,
+  McpSettingsInput,
   CameraInput,
   PtzMove,
   PtzPreset,
@@ -51,6 +57,7 @@ import type {
   SystemInfo,
   PowerInfo,
   Timelapse,
+  TimelapseRule,
   UpdateStatus,
   Webhook,
   WebhookTestResult,
@@ -123,6 +130,16 @@ export const getEvents = (q: { camera: string | null; fromMs: number; toMs: numb
   return apiGet<NvrEvent[]>(`/events?${p.toString()}`, 20_000, signal)
 }
 
+/** How many kept pictures a bulk deletion takes (deletes nothing; administrators). */
+export const previewCapturesDeletion = (s: CaptureSelection) => apiSend<CapturesSelected>('POST', '/ai/captures/delete/preview', s, 30_000)
+/** Deletes the kept pictures of the selection (administrators). */
+export const deleteCaptures = (s: CaptureSelection) => apiSend<CapturesSelected>('POST', '/ai/captures/delete', s, 120_000)
+
+/** How many events a bulk deletion takes (deletes nothing; administrators). */
+export const previewEventsDeletion = (s: EventSelection) => apiSend<EventsDeleted>('POST', '/events/delete/preview', s)
+/** Deletes the finished events of the selection with their pictures, in one go (administrators). */
+export const deleteEvents = (s: EventSelection) => apiSend<EventsDeleted>('POST', '/events/delete', s, 60_000)
+
 // Motion detection settings (capabilities.motion_detection).
 export const getMotion = (id: string) => apiGet<MotionSettings>(`/cameras/${encodeURIComponent(id)}/motion`)
 export const setMotion = (id: string, settings: MotionSettings) =>
@@ -142,6 +159,20 @@ export const deleteTimelapse = (id: string, day: string) =>
   apiSend<null>('DELETE', `/cameras/${encodeURIComponent(id)}/timelapses/${encodeURIComponent(day)}`, undefined, 20_000)
 export const makeTimelapse = (id: string, day: string) =>
   apiSend<null>('POST', `/cameras/${encodeURIComponent(id)}/timelapses/${encodeURIComponent(day)}`, undefined, 20_000)
+
+// Videos of the time-lapse rules (motion settings `timelapses`), named by period.
+const rulePath = (id: string, rule: string) => `/cameras/${encodeURIComponent(id)}/timelapse-rules/${encodeURIComponent(rule)}`
+export const getTimelapseRuleVideos = (id: string, rule: string) => apiGet<Timelapse[]>(rulePath(id, rule), 20_000)
+export const timelapseRuleUrl = (id: string, rule: string, name: string) => `${API_BASE}${rulePath(id, rule)}/${encodeURIComponent(name)}`
+/** Stops that video if it is on its way, else removes it. */
+export const deleteTimelapseRuleVideo = (id: string, rule: string, name: string) =>
+  apiSend<null>('DELETE', `${rulePath(id, rule)}/${encodeURIComponent(name)}`, undefined, 20_000)
+/** Makes a video once with settings of its own (listed as the rule `demande`). */
+export const makeTimelapseOnce = (id: string, name: string, rule: TimelapseRule) =>
+  apiSend<null>('POST', `/cameras/${encodeURIComponent(id)}/timelapse-once/${encodeURIComponent(name)}`, rule, 20_000)
+/** Makes that video now from the days of its period up to yesterday. */
+export const makeTimelapseRuleVideo = (id: string, rule: string, name: string) =>
+  apiSend<null>('POST', `${rulePath(id, rule)}/${encodeURIComponent(name)}`, undefined, 20_000)
 
 /** Current picture of a camera as a JPEG (capabilities.snapshots); `t` defeats caching. */
 export const snapshotUrl = (id: string, t = Date.now()) => `${API_BASE}/cameras/${encodeURIComponent(id)}/snapshot?t=${t}`
@@ -211,7 +242,7 @@ export interface AuditEntry {
   username: string | null
   /** Address of the client. */
   client: string
-  /** `login`, `login_failed`, or `METHOD /path` of a request. */
+  /** `login`, `login_failed`, `METHOD /path` of a request, or `mcp:<tool>` for an MCP tool that acted. */
   action: string
   /** HTTP status of the answer. */
   status: number
@@ -228,10 +259,11 @@ export const createUser = (username: string, password: string, role: 'admin' | '
 export const updateUser = (name: string, change: { password?: string; role?: 'admin' | 'viewer'; cameras?: string[] | null }) =>
   apiSend<null>('PUT', `/users/${encodeURIComponent(name)}`, change, 30_000)
 /** Activity log, newest first; `before`: the id of the last line received, for the next page. */
-export const getAudit = (q: { before?: number; limit?: number } = {}) => {
+export const getAudit = (q: { before?: number; limit?: number; action?: string } = {}) => {
   const p = new URLSearchParams()
   if (q.before != null) p.set('before', String(q.before))
   if (q.limit != null) p.set('limit', String(q.limit))
+  if (q.action) p.set('action', q.action)
   const query = p.toString()
   return apiGet<AuditEntry[]>(`/audit${query ? `?${query}` : ''}`)
 }
@@ -318,6 +350,8 @@ export const protectRange = (q: { camera: string; startMs: number; endMs: number
 export const unprotectRange = (id: number) => apiSend<null>('DELETE', `/protected/${id}`)
 
 // Webhooks (administrators only: addresses may carry tokens).
+export const getMcpSettings = () => apiGet<McpSettings>('/mcp/settings')
+export const setMcpSettings = (settings: McpSettingsInput) => apiSend<McpSettings>('PUT', '/mcp/settings', settings)
 export const getWebhooks = () => apiGet<Webhook[]>('/webhooks')
 export const setWebhooks = (hooks: Webhook[]) => apiSend<Webhook[]>('PUT', '/webhooks', hooks)
 export const testWebhook = (hook: Webhook) => apiSend<WebhookTestResult>('POST', '/webhooks/test', hook, 30_000)

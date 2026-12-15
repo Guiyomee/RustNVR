@@ -53,6 +53,29 @@ export function useStoredFlag(key: string, initial: boolean): [boolean, (v: bool
   ]
 }
 
+/**
+ * A value kept in the browser between visits, as JSON. `parse` checks what
+ * was stored (an older or edited value) and returns `null` to fall back to
+ * `initial`.
+ */
+export function useStoredValue<T>(key: string, initial: T, parse: (stored: unknown) => T | null): [T, (v: T) => void] {
+  const [v, setV] = useState<T>(() => {
+    try {
+      const s = window.localStorage.getItem(key)
+      return s === null ? initial : (parse(JSON.parse(s)) ?? initial)
+    } catch {
+      return initial
+    }
+  })
+  return [
+    v,
+    (next) => {
+      window.localStorage.setItem(key, JSON.stringify(next))
+      setV(next)
+    },
+  ]
+}
+
 /** Whether the CSS media `query` matches, following its changes. */
 export function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(() => typeof window !== 'undefined' && window.matchMedia(query).matches)

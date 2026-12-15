@@ -25,7 +25,7 @@ export function Sidebar({ collapsed, onToggleCollapsed, mobileOpen, onCloseMobil
   const nav = (compact: boolean, onNavigate?: () => void) => {
     const item = (i: (typeof all)[number]) => <NavLink key={i.to} item={i} path={path} compact={compact} onNavigate={onNavigate} />
     return (
-      <nav aria-label={t('Navigation principale', 'Main navigation')} className="flex h-full flex-col gap-1.5 px-3">
+      <nav aria-label={t('sidebar.mainNavigation')} className="flex h-full flex-col gap-1.5 px-3">
         {all.filter((i) => !bottom.has(i.to)).map(item)}
         <div className="flex-1" />
         {all.filter((i) => bottom.has(i.to)).map(item)}
@@ -42,13 +42,13 @@ export function Sidebar({ collapsed, onToggleCollapsed, mobileOpen, onCloseMobil
         </div>
         {demo && !collapsed && (
           <div className="px-5 pb-3">
-            <Badge tone="demo">{t('Mode démo', 'Demo mode')}</Badge>
+            <Badge tone="demo">{t('sidebar.demoMode')}</Badge>
           </div>
         )}
         <div className="flex-1 overflow-y-auto pt-2 pb-2">{nav(collapsed)}</div>
         <div className={`border-t border-line p-2 ${collapsed ? 'flex justify-center' : ''}`}>
           <IconButton
-            label={collapsed ? t('Déplier la barre latérale', 'Expand the sidebar') : t('Réduire la barre latérale', 'Collapse the sidebar')}
+            label={collapsed ? t('sidebar.expandTheSidebar') : t('sidebar.collapseTheSidebar')}
             icon={collapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
             onClick={onToggleCollapsed}
           />
@@ -57,16 +57,16 @@ export function Sidebar({ collapsed, onToggleCollapsed, mobileOpen, onCloseMobil
 
       {/* Mobile drawer */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true" aria-label={t('Menu', 'Menu')}>
-          <button type="button" aria-label={t('Fermer le menu', 'Close the menu')} className="absolute inset-0 bg-black/60" onClick={onCloseMobile} />
+        <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true" aria-label={t('sidebar.menu')}>
+          <button type="button" aria-label={t('sidebar.closeTheMenu')} className="absolute inset-0 bg-black/60" onClick={onCloseMobile} />
           <aside className="relative flex h-full w-72 max-w-[85vw] flex-col border-r border-line bg-bg-2">
             <div className="flex h-16 items-center justify-between px-5">
               <Logo />
-              <IconButton label={t('Fermer le menu', 'Close the menu')} icon={<X className="size-4" />} onClick={onCloseMobile} />
+              <IconButton label={t('sidebar.closeTheMenu')} icon={<X className="size-4" />} onClick={onCloseMobile} />
             </div>
             {demo && (
               <div className="px-5 pb-3">
-                <Badge tone="demo">{t('Mode démo', 'Demo mode')}</Badge>
+                <Badge tone="demo">{t('sidebar.demoMode')}</Badge>
               </div>
             )}
             <div className="flex-1 overflow-y-auto pt-2">{nav(false, onCloseMobile)}</div>

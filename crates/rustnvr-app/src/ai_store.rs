@@ -19,6 +19,7 @@ struct StoredFile<'a> {
 /// Writes `settings` to `path`.
 pub fn save(path: &Path, settings: &AiConfig) -> io::Result<()> {
     let body = toml::to_string(&StoredFile { ai: settings }).map_err(io::Error::other)?;
+    let body = rustnvr_core::sealed::seal_current(body).map_err(io::Error::other)?;
     let tmp = path.with_file_name(format!("{MANAGED_AI_FILE}.tmp"));
     let mut opts = OpenOptions::new();
     opts.write(true).create(true).truncate(true);

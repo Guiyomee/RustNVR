@@ -18,6 +18,35 @@ if grep -q "cannot open the database" /tmp/run.log; then echo "ÉCHEC : base ref
 echo "# kept" >> /etc/rustnvr/config.toml
 bash /usr/local/bin/rustnvr-update --archive "$ARCHIVE" --no-start | tail -n 1
 tail -n 1 /etc/rustnvr/config.toml | grep -q "# kept" || { echo "ÉCHEC : configuration perdue à la mise à jour"; exit 1; }
+# The rustnvr account (code run by RustNVR or FFmpeg) cannot become root
+# through the update, which runs as root (GitHub PR #40).
+as_rustnvr() { runuser -u rustnvr -- sh -c "$1"; }
+[ -f /var/lib/rustnvr-update/update.conf ] && [ ! -e /etc/rustnvr/update.conf ] \
+    || { echo "ÉCHEC : update.conf pas dans /var/lib/rustnvr-update"; exit 1; }
+cp /var/lib/rustnvr-update/update.conf /tmp/update.conf.before
+# A rustnvr.env holding commands, a server of its own, the recordings moved
+# to a folder of root (as on another disk) through a link.
+as_rustnvr 'rm -f /etc/rustnvr/rustnvr.env; printf "%s\n" "RUSTNVR_WEB_PASSWORD=essai-local-1234" \
+    "RUSTNVR_A=\$(touch /tmp/pwned-a)" "RUSTNVR_B=\"\`touch /tmp/pwned-b\`\"" "touch /tmp/pwned-c" \
+    "export RUSTNVR_C=\"x\"; touch /tmp/pwned-d" > /etc/rustnvr/rustnvr.env
+    printf "RUSTNVR_SOURCE=http://autre.invalid\nRUSTNVR_REPO=x/y\n" > /etc/rustnvr/update.conf'
+mkdir -m 0700 /opt/disk /opt/conf.d
+as_rustnvr 'mv /var/lib/rustnvr/recordings /var/lib/rustnvr/recordings.old && ln -s /opt/disk /var/lib/rustnvr/recordings'
+bash /usr/local/bin/rustnvr-update --archive "$ARCHIVE" --no-start >/tmp/up.log 2>&1 \
+    || { tail -n 5 /tmp/up.log; echo "ÉCHEC : mise à jour refusée (rustnvr.env piégé ou enregistrements par un lien)"; exit 1; }
+ls /tmp/pwned-* 2>/dev/null && { echo "ÉCHEC : rustnvr.env exécuté en root"; exit 1; }
+cmp -s /tmp/update.conf.before /var/lib/rustnvr-update/update.conf \
+    || { echo "ÉCHEC : serveur des mises à jour pris dans /etc/rustnvr"; exit 1; }
+[ "$(stat -c %U:%a /opt/disk)" = root:700 ] || { echo "ÉCHEC : chown à travers un lien"; exit 1; }
+# config.toml replaced by a link to a folder of root, then to /etc/shadow.
+as_rustnvr 'mv /etc/rustnvr/config.toml /etc/rustnvr/config.keep && ln -s /opt/conf.d /etc/rustnvr/config.toml'
+bash /usr/local/bin/rustnvr-update --archive "$ARCHIVE" --no-start >/tmp/up.log 2>&1 || true
+[ ! -e /opt/conf.d/config.toml ] || { echo "ÉCHEC : fichier écrit dans le dossier visé par un lien"; exit 1; }
+SHADOW=$(stat -c %U:%G:%a /etc/shadow)
+as_rustnvr 'rm -f /etc/rustnvr/config.toml && ln -s /etc/shadow /etc/rustnvr/config.toml'
+bash /usr/local/bin/rustnvr-update --archive "$ARCHIVE" --no-start >/tmp/up.log 2>&1 || true
+[ "$(stat -c %U:%G:%a /etc/shadow)" = "$SHADOW" ] || { echo "ÉCHEC : /etc/shadow donné au compte rustnvr"; exit 1; }
+as_rustnvr 'rm -f /etc/rustnvr/config.toml && mv /etc/rustnvr/config.keep /etc/rustnvr/config.toml'
 # Updates asked from the interface: the root units are installed, and a
 # request that is not a version (or a link) is refused without installing.
 for unit in rustnvr-update.path rustnvr-update.service; do

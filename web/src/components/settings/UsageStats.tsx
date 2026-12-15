@@ -15,12 +15,12 @@ type Measure = 'cpu' | 'host_cpu' | 'mem' | 'host_mem' | 'gpu' | 'kbps'
 
 /** How each measure of the server is named and written. */
 const MEASURES: { key: Measure; label: string; unit: (v: number) => string; help: string }[] = [
-  { key: 'cpu', label: t('Processeur de RustNVR', 'RustNVR processor'), unit: (v) => `${formatPercent(v)}`, help: t('RustNVR et ses FFmpeg, en % d’un cœur (200 % : deux cœurs pleins).', 'RustNVR and its FFmpeg, in % of one core (200 %: two full cores).') },
-  { key: 'host_cpu', label: t('Processeur de la machine', 'Machine processor'), unit: (v) => `${formatPercent(v)}`, help: t('Toute la machine (ou le conteneur), en % de tous ses cœurs.', 'The whole machine (or container), in % of all its cores.') },
-  { key: 'mem', label: t('Mémoire de RustNVR', 'RustNVR memory'), unit: (v) => formatBytes(v), help: t('RustNVR et ses FFmpeg.', 'RustNVR and its FFmpeg.') },
-  { key: 'host_mem', label: t('Mémoire de la machine', 'Machine memory'), unit: (v) => formatBytes(v), help: t('Mémoire utilisée par toute la machine.', 'Memory in use on the whole machine.') },
-  { key: 'gpu', label: t('Puce graphique', 'Graphics chip'), unit: (v) => `${formatPercent(v)}`, help: t('Occupation de toute la carte, tous programmes confondus (Intel, AMD ; inconnue pour NVIDIA).', 'Busy share of the whole card, all programs together (Intel, AMD; unknown for NVIDIA).') },
-  { key: 'kbps', label: t('Débit des caméras', 'Camera bit rate'), unit: (v) => formatBitrate(v), help: t('Ce que les caméras envoient, tous flux confondus : à peu près ce qui s’écrit sur le disque.', 'What the cameras send, all streams together: about what is written to disk.') },
+  { key: 'cpu', label: t('usageStats.rustNVRProcessor'), unit: (v) => `${formatPercent(v)}`, help: t('usageStats.rustNVRAndItsFFmpegIn') },
+  { key: 'host_cpu', label: t('usageStats.machineProcessor'), unit: (v) => `${formatPercent(v)}`, help: t('usageStats.theWholeMachineOrContainer') },
+  { key: 'mem', label: t('usageStats.rustNVRMemory'), unit: (v) => formatBytes(v), help: t('usageStats.rustNVRAndItsFFmpeg') },
+  { key: 'host_mem', label: t('usageStats.machineMemory'), unit: (v) => formatBytes(v), help: t('usageStats.memoryInUseOnThe') },
+  { key: 'gpu', label: t('usageStats.graphicsChip'), unit: (v) => `${formatPercent(v)}`, help: t('usageStats.busyShareOfTheWhole') },
+  { key: 'kbps', label: t('usageStats.cameraBitRate'), unit: (v) => formatBitrate(v), help: t('usageStats.whatTheCamerasSendAll') },
 ]
 
 /** Mean over the period and highest peak, with its time. */
@@ -75,16 +75,16 @@ export function UsageStats() {
   const name = (id: string) => cameras.find((c) => c.id === id)?.name ?? id
   const cameraSeries = useMemo(() => (view?.series ?? []).filter((s) => s.camera !== null), [view])
 
-  if (demo) return <p className="text-sm text-muted">{t('Pas de statistiques dans la démonstration.', 'No statistics in the demo.')}</p>
+  if (demo) return <p className="text-sm text-muted">{t('usageStats.noStatisticsInTheDemo')}</p>
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         <Segmented
-          label={t('Période', 'Period')}
+          label={t('common.period')}
           options={[
-            { value: '1h' as const, label: t('1 heure', '1 hour') },
-            { value: '24h' as const, label: t('24 heures', '24 hours') },
-            { value: '7d' as const, label: t('7 jours', '7 days') },
+            { value: '1h' as const, label: t('usageStats.t1Hour') },
+            { value: '24h' as const, label: t('usageStats.t24Hours') },
+            { value: '7d' as const, label: t('usageStats.t7Days') },
           ]}
           value={period}
           onChange={(p) => {
@@ -96,13 +96,13 @@ export function UsageStats() {
           }}
         />
         <Button size="sm" variant="ghost" icon={<RefreshCw className="size-3.5" />} onClick={load}>
-          {t('Actualiser', 'Refresh')}
+          {t('usageStats.refresh')}
         </Button>
-        <span className="text-xs text-muted">{t('Une moyenne et un pic par minute, gardés 7 jours ; mis à jour chaque minute.', 'A mean and a peak per minute, kept 7 days; updated every minute.')}</span>
+        <span className="text-xs text-muted">{t('usageStats.aMeanAndAPeak')}</span>
       </div>
       {error && <p className="text-sm text-err">{error}</p>}
       {!view && !error && <LoadingState />}
-      {view && server.length === 0 && <p className="text-sm text-muted">{t('Pas encore de mesures : la première minute arrive bientôt.', 'No measures yet: the first minute is coming soon.')}</p>}
+      {view && server.length === 0 && <p className="text-sm text-muted">{t('usageStats.noMeasuresYetTheFirst')}</p>}
       {view && server.length > 0 && (
         <>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
@@ -122,7 +122,7 @@ export function UsageStats() {
                   <span className="block text-muted">{m.label}</span>
                   <span className="block text-base font-medium text-fg">{s ? m.unit(s.mean) : '—'}</span>
                   <span className="block text-muted">
-                    {s ? t(`pic ${m.unit(s.peak)} · ${when(s.at, view.period)}`, `peak ${m.unit(s.peak)} · ${when(s.at, view.period)}`) : t('non mesuré', 'not measured')}
+                    {s ? t('usageStats.peakMAt', { m: m.unit(s.peak), at: when(s.at, view.period) }) : t('usageStats.notMeasured')}
                   </span>
                 </button>
               )
@@ -156,7 +156,7 @@ const PAD = { left: 56, right: 8, top: 10, bottom: 22 }
 function Chart({ points, pick, view, unit, ceiling, label }: { points: UsagePoint[]; pick: (p: UsagePoint) => MeanPeak | undefined; view: UsageView; unit: (v: number) => string; ceiling?: number; label: string }) {
   const [hover, setHover] = useState<UsagePoint | null>(null)
   const values = points.map((p) => ({ t: p.t, v: pick(p) })).filter((p): p is { t: number; v: MeanPeak } => p.v !== undefined)
-  if (values.length === 0) return <p className="text-sm text-muted">{t('Pas de mesure pour ce choix sur la période.', 'No measure for this choice over the period.')}</p>
+  if (values.length === 0) return <p className="text-sm text-muted">{t('usageStats.noMeasureForThisChoice')}</p>
   const top = Math.max(ceiling ?? 0, ...values.map((p) => p.v[1])) || 1
   const x = (ms: number) => PAD.left + ((ms - view.from_ms) / Math.max(1, view.to_ms - view.from_ms)) * (W - PAD.left - PAD.right)
   const y = (v: number) => PAD.top + (1 - v / top) * (H - PAD.top - PAD.bottom)
@@ -178,11 +178,11 @@ function Chart({ points, pick, view, unit, ceiling, label }: { points: UsagePoin
     <figure className="rounded-md border border-line bg-bg-2 p-2">
       <figcaption className="mb-1 flex flex-wrap items-baseline justify-between gap-2 text-xs text-muted">
         <span>
-          {label} · <span className="text-fg">{t('moyenne', 'mean')}</span> {t('(trait) et', '(line) and')} <span className="text-accent">{t('pic', 'peak')}</span> {t('(zone) par', '(area) per')} {formatNumber(step / 60_000)} min
+          {label} · <span className="text-fg">{t('usageStats.mean')}</span> {t('usageStats.lineAnd')} <span className="text-accent">{t('usageStats.peak')}</span> {t('usageStats.areaPer')} {formatNumber(step / 60_000)} min
         </span>
         {hover && hovered && (
           <span className="text-fg">
-            {when(hover.t, view.period)} · {t('moy.', 'mean')} {unit(hovered[0])} · {t('pic', 'peak')} {unit(hovered[1])}
+            {when(hover.t, view.period)} · {t('usageStats.mean2')} {unit(hovered[0])} · {t('usageStats.peak')} {unit(hovered[1])}
           </span>
         )}
       </figcaption>
@@ -255,7 +255,7 @@ function CameraTable({ view, server, series, name }: { view: UsageView; server: 
       <>
         <span className="text-fg">{unit(s.mean)}</span>
         <span className="block text-muted">
-          {t('pic', 'peak')} {unit(s.peak)} · {when(s.at, view.period)}
+          {t('usageStats.peak')} {unit(s.peak)} · {when(s.at, view.period)}
         </span>
       </>
     ) : (
@@ -263,16 +263,16 @@ function CameraTable({ view, server, series, name }: { view: UsageView; server: 
     )
   return (
     <div className="space-y-1">
-      <h3 className="text-sm font-medium">{t('Par caméra', 'Per camera')}</h3>
+      <h3 className="text-sm font-medium">{t('usageStats.perCamera')}</h3>
       <div className="overflow-x-auto rounded-md border border-line">
         <table className="w-full text-left text-xs">
           <thead className="bg-bg-2 text-muted">
             <tr>
-              <th className="p-2 font-normal">{t('Caméra', 'Camera')}</th>
-              <th className="p-2 font-normal">{t('Processeur', 'Processor')}</th>
-              <th className="p-2 font-normal">{t('Mémoire (FFmpeg)', 'Memory (FFmpeg)')}</th>
-              <th className="p-2 font-normal">{t('Débit reçu', 'Bit rate received')}</th>
-              <th className="p-2 font-normal">{t('Reconnaissance', 'Recognition')}</th>
+              <th className="p-2 font-normal">{t('common.camera')}</th>
+              <th className="p-2 font-normal">{t('usageStats.processor')}</th>
+              <th className="p-2 font-normal">{t('usageStats.memoryFFmpeg')}</th>
+              <th className="p-2 font-normal">{t('usageStats.bitRateReceived')}</th>
+              <th className="p-2 font-normal">{t('usageStats.recognition')}</th>
             </tr>
           </thead>
           <tbody>
@@ -290,31 +290,31 @@ function CameraTable({ view, server, series, name }: { view: UsageView; server: 
                 <td className="p-2">
                   {r.ai.n ? (
                     <>
-                      <span className="text-fg">{t(`${formatNumber(r.ai.n)} analyses`, `${formatNumber(r.ai.n)} analyses`)}</span>
+                      <span className="text-fg">{t('usageStats.nAnalyses', { n: formatNumber(r.ai.n) })}</span>
                       <span className="block text-muted">
-                        {t(`${formatNumber(r.ai.ms / r.ai.n)} ms chacune · ${formatPercent((100 * r.ai.ms) / span)} d’un cœur`, `${formatNumber(r.ai.ms / r.ai.n)} ms each · ${formatPercent((100 * r.ai.ms) / span)} of a core`)}
+                        {t('usageStats.msMsEachShareOf', { ms: formatNumber(r.ai.ms / r.ai.n), share: formatPercent((100 * r.ai.ms) / span) })}
                       </span>
                     </>
                   ) : (
-                    <span className="text-muted">{t('aucune', 'none')}</span>
+                    <span className="text-muted">{t('usageStats.none')}</span>
                   )}
                 </td>
               </tr>
             ))}
             <tr className="border-t border-line align-top">
-              <td className="p-2 text-sm text-fg" title={t('Réception des flux, serveur web, base, IA et le reste, que RustNVR ne peut pas attribuer à une caméra.', 'Stream reception, web server, database, AI and the rest, which RustNVR cannot charge to one camera.')}>
-                {t('RustNVR (commun)', 'RustNVR (shared)')}
+              <td className="p-2 text-sm text-fg" title={t('usageStats.streamReceptionWebServerDatabase')}>
+                {t('usageStats.rustNVRShared')}
               </td>
               <td className="p-2 text-fg">{shared.cpu == null ? '—' : formatPercent(shared.cpu)}</td>
               <td className="p-2 text-fg">{shared.mem == null ? '—' : formatBytes(shared.mem)}</td>
               <td className="p-2 text-muted">—</td>
-              <td className="p-2 text-muted">{t('comprise dans le processeur', 'included in the processor')}</td>
+              <td className="p-2 text-muted">{t('usageStats.includedInTheProcessor')}</td>
             </tr>
           </tbody>
         </table>
       </div>
       <p className="text-xs text-muted">
-        {t('Processeur en % d’un cœur : les FFmpeg de la caméra (détection, conversion du direct, webcam USB) et son fil d’enregistrement. La réception RTSP et l’IA tournent dans le fond commun de RustNVR ; le temps de l’IA est donné à part, par caméra.', 'Processor in % of one core: the camera’s FFmpeg (detection, live conversion, USB webcam) and its recording thread. RTSP reception and AI run in RustNVR’s shared pool; AI time is given apart, per camera.')}
+        {t('usageStats.processorInOfOneCore')}
       </p>
     </div>
   )

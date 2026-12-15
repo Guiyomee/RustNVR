@@ -31,7 +31,7 @@ export function useAuth(): AuthContextValue {
 /** Why the signed-in account cannot change anything (viewer role), or null. */
 export function useReadOnly(): string | null {
   const { user } = useAuth()
-  return user?.role === 'viewer' ? t('Compte en lecture seule (rôle lecteur) : seuls les administrateurs peuvent modifier.', 'Read-only account (viewer role): only administrators can make changes.') : null
+  return user?.role === 'viewer' ? t('authGate.readOnlyAccountViewerRole') : null
 }
 
 /**
@@ -57,7 +57,7 @@ function AuthForm({ setup, onDone }: { setup: boolean; onDone: () => void }) {
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     if (setup && password !== confirm) {
-      setError(t('Les deux mots de passe diffèrent.', 'The two passwords differ.'))
+      setError(t('authGate.theTwoPasswordsDiffer'))
       return
     }
     setBusy(true)
@@ -82,29 +82,29 @@ function AuthForm({ setup, onDone }: { setup: boolean; onDone: () => void }) {
           <Logo />
         </div>
         <div>
-          <h1 className="text-lg font-semibold">{setup ? t('Créer le compte administrateur', 'Create the administrator account') : t('Connexion', 'Sign in')}</h1>
-          {setup && <p className="mt-1 text-sm text-muted">{t("Premier démarrage : ce compte pourra ensuite créer d'autres comptes (Paramètres → Utilisateurs).", "First start: this account will then be able to create other accounts (Settings → Users).")}</p>}
+          <h1 className="text-lg font-semibold">{setup ? t('common.createTheAdministratorAccount') : t('common.signIn')}</h1>
+          {setup && <p className="mt-1 text-sm text-muted">{t('authGate.firstStartThisAccountWill')}</p>}
         </div>
         <label className="block text-xs font-medium text-muted">
-          {t('Identifiant', 'Username')}
+          {t('common.username')}
           <input className={inputCls} value={username} autoComplete="username" autoFocus={!setup} onChange={(e) => setUsername(e.target.value)} />
         </label>
         <label className="block text-xs font-medium text-muted">
-          {t('Mot de passe', 'Password')}
+          {t('common.password')}
           <input className={inputCls} type="password" value={password} autoComplete={setup ? 'new-password' : 'current-password'} autoFocus={setup} onChange={(e) => setPassword(e.target.value)} />
         </label>
         {needCode && (
           <label className="block text-xs font-medium text-muted">
-            {t('Code de vérification', 'Verification code')}
+            {t('authGate.verificationCode')}
             <input className={inputCls} value={code} inputMode="numeric" autoComplete="one-time-code" autoFocus onChange={(e) => setCode(e.target.value)} />
-            <span className="mt-1 block font-normal">{t("Le code à 6 chiffres de votre application d'authentification, ou un code de secours.", 'The 6-digit code of your authenticator app, or a recovery code.')}</span>
+            <span className="mt-1 block font-normal">{t('authGate.the6DigitCodeOf')}</span>
           </label>
         )}
         {setup && (
           <label className="block text-xs font-medium text-muted">
-            {t('Confirmation', 'Confirmation')}
+            {t('authGate.confirmation')}
             <input className={inputCls} type="password" value={confirm} autoComplete="new-password" onChange={(e) => setConfirm(e.target.value)} />
-            <span className="mt-1 block font-normal">{t('8 caractères au moins.', 'At least 8 characters.')}</span>
+            <span className="mt-1 block font-normal">{t('authGate.atLeast8Characters')}</span>
           </label>
         )}
         {error && <p className="rounded-md border border-err/40 bg-err/10 px-3 py-2 text-sm text-err">{error}</p>}
@@ -113,9 +113,9 @@ function AuthForm({ setup, onDone }: { setup: boolean; onDone: () => void }) {
           type="submit"
           className="w-full justify-center"
           icon={setup ? <ShieldCheck className="size-4" /> : <LogIn className="size-4" />}
-          disabledReason={!username.trim() || !password ? t('Identifiant et mot de passe requis.', 'Username and password required.') : needCode && !code.trim() ? t('Code de vérification requis.', 'Verification code required.') : busy ? t('Vérification…', 'Checking…') : null}
+          disabledReason={!username.trim() || !password ? t('authGate.usernameAndPasswordRequired') : needCode && !code.trim() ? t('authGate.verificationCodeRequired') : busy ? t('common.checking') : null}
         >
-          {setup ? t('Créer et se connecter', 'Create and sign in') : t('Se connecter', 'Sign in')}
+          {setup ? t('authGate.createAndSignIn') : t('authGate.signIn')}
         </Button>
       </form>
     </div>

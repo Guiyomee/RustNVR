@@ -43,17 +43,17 @@ fn internal(e: impl std::fmt::Display) -> ApiError {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EventsQuery {
-    camera: Option<String>,
-    from: Option<i64>,
-    to: Option<i64>,
-    limit: Option<u32>,
+    pub(crate) camera: Option<String>,
+    pub(crate) from: Option<i64>,
+    pub(crate) to: Option<i64>,
+    pub(crate) limit: Option<u32>,
     /// Comma-separated object labels: events where one was recognized.
-    objects: Option<String>,
+    pub(crate) objects: Option<String>,
     /// Comma-separated zone names: events in one of them.
-    zones: Option<String>,
+    pub(crate) zones: Option<String>,
     /// Part of a plate read (`AB-123`, `ab123`: separators and case do not
     /// matter).
-    plate: Option<String>,
+    pub(crate) plate: Option<String>,
 }
 
 /// The plate searched: letters and digits in capitals, separators
@@ -95,7 +95,19 @@ pub(crate) async fn events(
     principal: Option<axum::Extension<crate::auth::Principal>>,
     Query(q): Query<EventsQuery>,
 ) -> Result<Json<Vec<EventDto>>, ApiError> {
-    let db = database(&state)?;
+    Ok(Json(
+        find_events(&state, crate::auth::scope(principal.as_ref()), q).await?,
+    ))
+}
+
+/// The events of `q` on the cameras of `scope` (`None`: all of them), newest
+/// first (`GET /events` and the MCP server).
+pub(crate) async fn find_events(
+    state: &ApiState,
+    scope: Option<Vec<String>>,
+    q: EventsQuery,
+) -> Result<Vec<EventDto>, ApiError> {
+    let db = database(state)?;
     let to = q.to.unwrap_or_else(|| unix_ms(SystemTime::now()));
     let from = q.from.unwrap_or(to - DEFAULT_PERIOD_MS);
     if to <= from || to - from > MAX_PERIOD_MS {
@@ -111,7 +123,7 @@ pub(crate) async fn events(
     let list = db
         .events(&EventFilter {
             camera,
-            cameras: crate::auth::scope(principal.as_ref()),
+            cameras: scope,
             from_ms: from,
             to_ms: to,
             limit: q.limit.unwrap_or(200).min(MAX_EVENTS_PER_QUERY),
@@ -121,10 +133,10 @@ pub(crate) async fn events(
         })
         .await
         .map_err(internal)?;
-    Ok(Json(list.iter().map(EventDto::from).collect()))
+    Ok(list.iter().map(EventDto::from).collect())
 }
 
-fn event_id(id: &str) -> Result<i64, ApiError> {
+pub(crate) fn event_id(id: &str) -> Result<i64, ApiError> {
     id.parse()
         .map_err(|_| ApiError::bad_request("invalid event identifier"))
 }
@@ -135,15 +147,25 @@ pub(crate) async fn event(
     principal: Option<axum::Extension<crate::auth::Principal>>,
     Path(id): Path<String>,
 ) -> Result<Json<EventDto>, ApiError> {
-    let db = database(&state)?;
-    let e = db
-        .event(event_id(&id)?)
+    Ok(Json(
+        find_event(&state, principal.as_deref(), event_id(&id)?).await?,
+    ))
+}
+
+/// Event `id`, if `principal` (`None`: open access) sees its camera.
+pub(crate) async fn find_event(
+    state: &ApiState,
+    principal: Option<&crate::auth::Principal>,
+    id: i64,
+) -> Result<EventDto, ApiError> {
+    let e = database(state)?
+        .event(id)
         .await
         .map_err(internal)?
         // An event of a camera this account does not see does not exist for it.
-        .filter(|e| crate::auth::sees(principal.as_ref(), e.camera.as_str()))
+        .filter(|e| principal.is_none_or(|p| p.sees(e.camera.as_str())))
         .ok_or_else(|| ApiError::not_found(format!("no event {id}")))?;
-    Ok(Json(EventDto::from(&e)))
+    Ok(EventDto::from(&e))
 }
 
 fn jpeg(body: Vec<u8>, cache: &'static str) -> Response {
@@ -163,24 +185,33 @@ pub(crate) async fn thumbnail(
     principal: Option<axum::Extension<crate::auth::Principal>>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
-    let db = database(&state)?;
-    if crate::auth::scope(principal.as_ref()).is_some() {
-        db.event(event_id(&id)?)
+    let body = thumbnail_jpeg(&state, principal.as_deref(), event_id(&id)?).await?;
+    // Thumbnails never change once written.
+    Ok(jpeg(body, "private, max-age=86400, immutable"))
+}
+
+/// The JPEG thumbnail of event `id`, if `principal` sees its camera.
+pub(crate) async fn thumbnail_jpeg(
+    state: &ApiState,
+    principal: Option<&crate::auth::Principal>,
+    id: i64,
+) -> Result<Vec<u8>, ApiError> {
+    let db = database(state)?;
+    if principal.is_some_and(|p| p.cameras.is_some()) {
+        db.event(id)
             .await
             .map_err(internal)?
-            .filter(|e| crate::auth::sees(principal.as_ref(), e.camera.as_str()))
+            .filter(|e| principal.is_none_or(|p| p.sees(e.camera.as_str())))
             .ok_or_else(|| ApiError::not_found(format!("no thumbnail for event {id}")))?;
     }
     let path = db
-        .thumbnail_path(event_id(&id)?)
+        .thumbnail_path(id)
         .await
         .map_err(internal)?
         .ok_or_else(|| ApiError::not_found(format!("no thumbnail for event {id}")))?;
-    let body = tokio::fs::read(&path)
+    tokio::fs::read(&path)
         .await
-        .map_err(|_| ApiError::not_found(format!("no thumbnail for event {id}")))?;
-    // Thumbnails never change once written.
-    Ok(jpeg(body, "private, max-age=86400, immutable"))
+        .map_err(|_| ApiError::not_found(format!("no thumbnail for event {id}")))
 }
 
 /// Other parameters are ignored: browsers add one to bypass their cache.
@@ -195,15 +226,27 @@ pub(crate) async fn snapshot(
     Path(id): Path<String>,
     Query(q): Query<SnapshotQuery>,
 ) -> Result<Response, ApiError> {
+    let picture = snapshot_jpeg(&state, &id, q.stream.as_deref(), SNAPSHOT_MAX_WIDTH).await?;
+    Ok(jpeg(picture, "no-store"))
+}
+
+/// The current picture of camera `id` (stream `main` or `sub`), at most
+/// `max_width` wide. The caller checks the account sees the camera.
+pub(crate) async fn snapshot_jpeg(
+    state: &ApiState,
+    id: &str,
+    stream: Option<&str>,
+    max_width: u32,
+) -> Result<Vec<u8>, ApiError> {
     if !state.ffmpeg_ok() {
         return Err(ApiError::unavailable(
             "snapshots need FFmpeg, which could not be started (see live.ffmpeg)",
         ));
     }
     let c = state
-        .camera(&id)
+        .camera(id)
         .ok_or_else(|| ApiError::not_found(format!("no camera {id:?}")))?;
-    let tap = match q.stream.as_deref() {
+    let tap = match stream {
         Some("sub") => c.live_sub.or(c.live),
         Some("main") | None => c.live.or(c.live_sub),
         Some(other) => return Err(ApiError::bad_request(format!("unknown stream {other:?}"))),
@@ -212,12 +255,12 @@ pub(crate) async fn snapshot(
     let picture = rustnvr_motion::snapshot_jpeg(
         &state.live_settings().ffmpeg,
         &tap,
-        SNAPSHOT_MAX_WIDTH,
+        max_width,
         &c.privacy_masks,
     )
     .await
     .map_err(ApiError::unavailable)?;
-    Ok(jpeg(picture.to_vec(), "no-store"))
+    Ok(picture.to_vec())
 }
 
 /// `GET /cameras/{id}/motion`.
@@ -234,6 +277,16 @@ pub(crate) async fn set_motion(
     Path(id): Path<String>,
     Json(settings): Json<MotionSettings>,
 ) -> Result<Json<MotionSettings>, ApiError> {
+    Ok(Json(apply_motion(&state, id, settings).await?))
+}
+
+/// Checks, stores and applies the motion detection settings of camera `id`;
+/// the settings in effect after.
+pub(crate) async fn apply_motion(
+    state: &ApiState,
+    id: String,
+    settings: MotionSettings,
+) -> Result<MotionSettings, ApiError> {
     let problems = settings.problems();
     if !problems.is_empty() {
         return Err(ApiError::bad_request(problems.join("; ")));
@@ -243,9 +296,9 @@ pub(crate) async fn set_motion(
             "la détection de mouvement nécessite FFmpeg, qui n'a pas pu être lancé (voir live.ffmpeg)",
         ));
     }
-    let control = control(&state)?;
+    let control = control(state)?;
     control.set_motion(id.clone(), settings).await?;
-    Ok(Json(control.motion(id).await?))
+    Ok(control.motion(id).await?)
 }
 
 /// Body of `PUT /cameras/{id}/audio`.
@@ -291,6 +344,46 @@ pub(crate) async fn set_camera_paused(
         .camera(&id)
         .ok_or_else(|| ApiError::not_found(format!("no camera {id:?}")))?;
     Ok(Json(state.camera_dto(&camera)))
+}
+
+/// Body of `POST /cameras/{id}/events`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ManualEventInput {
+    /// Length of the event (1 to 3600 seconds; 30 by default).
+    #[serde(default = "default_manual_seconds")]
+    seconds: u32,
+}
+
+fn default_manual_seconds() -> u32 {
+    30
+}
+
+/// `POST /cameras/{id}/events` (administrators): starts a manual event, as
+/// the MQTT command `<prefix>/<camera>/event/create` does.
+pub(crate) async fn create_manual_event(
+    State(state): State<Arc<ApiState>>,
+    Path(id): Path<String>,
+    Json(input): Json<ManualEventInput>,
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
+    let event = start_manual_event(&state, id, input.seconds).await?;
+    Ok((
+        axum::http::StatusCode::CREATED,
+        Json(serde_json::json!({ "id": event.to_string() })),
+    ))
+}
+
+/// Starts an event of `seconds` on camera `id` (the caller checks the
+/// account sees it); its identifier.
+pub(crate) async fn start_manual_event(
+    state: &ApiState,
+    id: String,
+    seconds: u32,
+) -> Result<i64, ApiError> {
+    if state.camera(&id).is_none() {
+        return Err(ApiError::not_found(format!("no camera {id:?}")));
+    }
+    Ok(control(state)?.manual_event(id, seconds).await?)
 }
 
 /// Body of `PUT /detection/pause`.
@@ -371,13 +464,18 @@ pub(crate) async fn set_ai(
     State(state): State<Arc<ApiState>>,
     Json(settings): Json<AiConfig>,
 ) -> Result<Json<AiView>, ApiError> {
+    Ok(Json(apply_ai(&state, settings).await?))
+}
+
+/// Checks, stores and applies object recognition settings; the view after.
+pub(crate) async fn apply_ai(state: &ApiState, settings: AiConfig) -> Result<AiView, ApiError> {
     let problems = settings.problems(|n| std::env::var(n).ok());
     if !problems.is_empty() {
         return Err(ApiError::bad_request(problems.join("; ")));
     }
-    let control = control(&state)?;
+    let control = control(state)?;
     control.set_ai(settings).await?;
-    Ok(Json(control.ai().await))
+    Ok(control.ai().await)
 }
 
 /// Query of `POST /ai/test`.
@@ -576,19 +674,19 @@ pub(crate) async fn set_updates(
 #[derive(Deserialize)]
 pub(crate) struct LogsQuery {
     /// Only messages after this `seq` (incremental reading).
-    since: Option<u64>,
+    pub(crate) since: Option<u64>,
     /// Least severe level shown (`info` by default).
-    level: Option<String>,
-    camera: Option<String>,
-    limit: Option<usize>,
+    pub(crate) level: Option<String>,
+    pub(crate) camera: Option<String>,
+    pub(crate) limit: Option<usize>,
 }
 
 /// Body of `GET /logs`.
 #[derive(serde::Serialize)]
 pub(crate) struct LogsDto {
-    entries: Vec<crate::logs::LogEntry>,
+    pub(crate) entries: Vec<crate::logs::LogEntry>,
     /// Last message written, to pass as `since` next time.
-    last_seq: u64,
+    pub(crate) last_seq: u64,
 }
 
 /// `GET /logs`: recent log messages (administrators only).
@@ -604,6 +702,11 @@ pub(crate) async fn logs(
             "le journal est réservé aux administrateurs",
         ));
     }
+    Ok(Json(read_logs(&state, q)?))
+}
+
+/// Recent log messages (administrators only: the caller checks).
+pub(crate) fn read_logs(state: &ApiState, q: LogsQuery) -> Result<LogsDto, ApiError> {
     let buffer = state
         .logs
         .get()
@@ -619,7 +722,7 @@ pub(crate) async fn logs(
         q.camera.as_deref().filter(|c| !c.is_empty()),
         q.limit.unwrap_or(500).min(2000),
     );
-    Ok(Json(LogsDto { entries, last_seq }))
+    Ok(LogsDto { entries, last_seq })
 }
 
 /// `GET /wall`: the settings of the video wall, the same on every device.
