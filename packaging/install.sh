@@ -16,7 +16,8 @@
 set -euo pipefail
 
 # Where the releases are (GitHub, or a Gitea / Forgejo server) and the
-# repository: given, else as at the installation (update.conf), else GitHub.
+# repository: given, else as at the installation (/var/lib/rustnvr-update/
+# update.conf), else GitHub.
 REPO=${RUSTNVR_REPO:-}
 SOURCE=${RUSTNVR_SOURCE:-}
 VERSION=""
@@ -69,7 +70,7 @@ done
 # RustNVR runs without root rights: it only writes the wanted version in
 # REQUEST, and rustnvr-update.path starts this script as root with
 # --from-request. Only a version tag is taken from the request: the server of
-# the releases stays the one of update.conf. The state and the output go to
+# the releases stays the one of /var/lib/rustnvr-update/update.conf (root's). The state and the output go to
 # STATE_DIR, a folder of root that RustNVR reads but cannot write.
 REQUEST=/var/lib/rustnvr/update-request
 STATE_DIR=/var/lib/rustnvr-update
@@ -131,17 +132,40 @@ SHARE=$ROOT/usr/local/share/rustnvr
 ETC=$ROOT/etc/rustnvr
 VAR=$ROOT/var/lib/rustnvr
 UNIT=$ROOT/etc/systemd/system/rustnvr.service
-if { [ -z "$SOURCE" ] || [ -z "$REPO" ]; } && [ -f "$ETC/update.conf" ]; then
-    SOURCE=${SOURCE:-$(sed -n 's/^RUSTNVR_SOURCE=//p' "$ETC/update.conf")}
-    REPO=${REPO:-$(sed -n 's/^RUSTNVR_REPO=//p' "$ETC/update.conf")}
+# Where the releases come from, for the next updates: in a folder of root.
+# /etc/rustnvr and /var/lib/rustnvr belong to the rustnvr account (the
+# interface saves its settings there), which may replace any file in them:
+# root takes nothing from them that it would trust (a server, a script).
+UPDATE_CONF=$ROOT/var/lib/rustnvr-update/update.conf
+OLD_UPDATE_CONF=$ETC/update.conf
+# A file of root only: not a link, not a file the rustnvr account put there.
+root_file() {
+    [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %u "$1")" = 0 ]
+}
+CONF=""
+if [ -f "$UPDATE_CONF" ]; then
+    CONF=$UPDATE_CONF
+elif root_file "$OLD_UPDATE_CONF"; then
+    # Installations before 2026.12: the file written by install.sh, if it
+    # is still the one of root.
+    CONF=$OLD_UPDATE_CONF
+fi
+if { [ -z "$SOURCE" ] || [ -z "$REPO" ]; } && [ -n "$CONF" ]; then
+    SOURCE=${SOURCE:-$(sed -n 's/^RUSTNVR_SOURCE=//p' "$CONF")}
+    REPO=${REPO:-$(sed -n 's/^RUSTNVR_REPO=//p' "$CONF")}
 fi
 SOURCE=${SOURCE:-https://github.com}
 SOURCE=${SOURCE%/}
 REPO=${REPO:-Guiyomee/RustNVR}
 WORK=$(mktemp -d)
+# Files written for /etc/rustnvr are prepared in a folder of root on the same
+# file system, then renamed into place: a rename never follows a link the
+# rustnvr account may have put in their place.
+install -d -m 0755 "$ROOT/etc"
+STAGE=$(mktemp -d "$ROOT/etc/.rustnvr-install.XXXXXX")
 finish() {
     local code=$?
-    rm -rf "$WORK"
+    rm -rf "$WORK" "$STAGE"
     if [ -n "$RUN_REQUEST" ]; then
         if [ "$code" = 0 ]; then write_state done "$VERSION"; else write_state failed "$VERSION"; fi
     fi
@@ -199,9 +223,16 @@ if [ "$ROOT" = / ] && ! id rustnvr >/dev/null 2>&1; then
     useradd --system --home-dir /var/lib/rustnvr --shell /usr/sbin/nologin rustnvr
 fi
 install -d -m 0755 "$BIN" "$SHARE"
-install -d -m 0750 "$ETC" "$VAR" "$VAR/recordings" "$VAR/data"
+# The folders of the rustnvr account, made if missing. Never through a
+# symbolic link: `install -d` or `chown` would change the folder it points
+# to (anywhere on the system) instead.
+install -d -m 0755 "$(dirname "$ETC")" "$(dirname "$VAR")"
+for dir in "$ETC" "$VAR" "$VAR/recordings" "$VAR/data"; do
+    [ -L "$dir" ] && die "$dir est un lien symbolique : refusé (il doit être un dossier)"
+    [ -d "$dir" ] || mkdir -m 0750 "$dir"
+done
 if [ "$ROOT" = / ]; then
-    chown rustnvr:rustnvr "$ETC" "$VAR" "$VAR/recordings" "$VAR/data"
+    chown -h rustnvr:rustnvr "$ETC" "$VAR" "$VAR/recordings" "$VAR/data"
     # The graphics card (H.264 conversions on VAAPI), when the machine has
     # one; a Google Coral (plugdev: USB, by the udev rule below; apex: PCIe).
     for group in render video plugdev apex; do
@@ -279,8 +310,11 @@ if [ "$ROOT" = / ]; then
         fi
     done
 fi
-# Where it came from, for the next `rustnvr-update`.
-printf 'RUSTNVR_SOURCE=%s\nRUSTNVR_REPO=%s\n' "$SOURCE" "$REPO" > "$ETC/update.conf"
+# Where it came from, for the next `rustnvr-update` (see UPDATE_CONF).
+install -d -m 0755 "$(dirname "$UPDATE_CONF")"
+printf 'RUSTNVR_SOURCE=%s\nRUSTNVR_REPO=%s\n' "$SOURCE" "$REPO" > "$UPDATE_CONF.new"
+mv -f "$UPDATE_CONF.new" "$UPDATE_CONF"
+rm -f "$OLD_UPDATE_CONF"
 install -d -m 0755 "$(dirname "$UNIT")"
 install -m 0644 "$SRC/rustnvr.service" "$UNIT"
 # Updates asked from the interface (archives from 2026.11.10 on carry them).
@@ -305,7 +339,7 @@ fi
 PASSWORD=""
 if [ ! -f "$ETC/config.toml" ]; then
     say "Configuration de départ dans /etc/rustnvr"
-    cat > "$ETC/config.toml" <<EOF
+    cat > "$STAGE/config.toml" <<EOF
 # RustNVR configuration (all options: /usr/local/share/rustnvr/config.example.toml).
 # Cameras, storage destinations, MQTT and AI are set in the web interface:
 # they are saved next to this file (*.ui.toml).
@@ -324,18 +358,41 @@ password_env = "RUSTNVR_WEB_PASSWORD"
 # HTTPS with a certificate made for this machine (the browser warns once).
 tls_self_signed = true
 EOF
-    chmod 0640 "$ETC/config.toml"
+    chmod 0640 "$STAGE/config.toml"
+    mv -f "$STAGE/config.toml" "$ETC/config.toml"
 fi
 if [ ! -f "$ETC/rustnvr.env" ]; then
     PASSWORD=${RUSTNVR_WEB_PASSWORD:-$(tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 20 || true)}
-    install -m 0600 /dev/null "$ETC/rustnvr.env"
-    printf 'RUSTNVR_WEB_PASSWORD=%s\n' "$PASSWORD" > "$ETC/rustnvr.env"
+    install -m 0600 /dev/null "$STAGE/rustnvr.env"
+    printf 'RUSTNVR_WEB_PASSWORD=%s\n' "$PASSWORD" > "$STAGE/rustnvr.env"
+    mv -f "$STAGE/rustnvr.env" "$ETC/rustnvr.env"
 fi
+# The variables of rustnvr.env (NAME=value lines, quotes as systemd reads an
+# EnvironmentFile), NUL-separated, without running anything: the file is in
+# a folder the rustnvr account may write, and this script runs as root.
+env_file() {
+    local line key value
+    [ -f "$1" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line#"${line%%[![:space:]]*}"}
+        case "$line" in '' | '#'* | ';'*) continue ;; esac
+        line=${line#export }
+        key=${line%%=*}
+        [ "$key" != "$line" ] || continue
+        case "$key" in '' | [0-9]* | *[!A-Za-z0-9_]*) continue ;; esac
+        value=${line#*=}
+        case "$value" in
+            \"*\") value=${value#\"}; value=${value%\"} ;;
+            \'*\') value=${value#\'}; value=${value%\'} ;;
+        esac
+        printf '%s=%s\0' "$key" "$value"
+    done < "$1"
+}
 if [ "$ROOT" = / ]; then
-    chown rustnvr:rustnvr "$ETC/config.toml"
+    chown -h rustnvr:rustnvr "$ETC/config.toml"
     say "Vérification de la configuration"
-    # shellcheck disable=SC1091  # written above, read as systemd does
-    (set -a; . "$ETC/rustnvr.env"; "$BIN/rustnvr" check-config -c "$ETC/config.toml") >/dev/null \
+    mapfile -d '' -t ENV_VARS < <(env_file "$ETC/rustnvr.env")
+    env "${ENV_VARS[@]}" "$BIN/rustnvr" check-config -c "$ETC/config.toml" >/dev/null \
         || die "configuration refusée : /usr/local/bin/rustnvr check-config -c /etc/rustnvr/config.toml"
 fi
 
