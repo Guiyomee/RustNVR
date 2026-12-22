@@ -9,6 +9,8 @@ pub const MAX_ZONES: usize = 8;
 pub const MAX_ZONE_POINTS: usize = 32;
 /// Most privacy masks per camera.
 pub const MAX_MASKS: usize = 8;
+/// Most detections of the camera itself (ONVIF topics) used per camera.
+pub const MAX_ONVIF_DETECTIONS: usize = 32;
 
 /// A rectangle of the picture hidden from view (privacy): blacked out in
 /// the live view, playback, thumbnails, snapshots and exports, and ignored by
@@ -193,6 +195,84 @@ pub struct MotionSettings {
     /// protected period, stay). Written only when set.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub drop_video_without_objects: bool,
+    /// Detections of the camera itself that make events: topics of its
+    /// ONVIF events, without prefixes
+    /// (`RuleEngine/MyRuleDetector/PeopleDetect`). Used whether the
+    /// detection of RustNVR (`enabled`) is on or not. Written only when
+    /// there are some.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub onvif_detections: Vec<String>,
+    /// What opens the events of this camera while `enabled`: RustNVR's own
+    /// motion detection, the detections of the camera
+    /// (`onvif_detections`), or both. The other one stays set but unused.
+    /// Written only when not the default.
+    #[serde(default, skip_serializing_if = "DetectedBy::is_default")]
+    pub detected_by: DetectedBy,
+    /// No object recognition (AI) on the pictures of this camera: only the
+    /// objects the camera reports itself count. Written only when set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_ai: bool,
+    /// The counts of recognized objects sent to Home Assistant (MQTT, by
+    /// object and by zone) keep their last value when the motion ends
+    /// instead of going back to 0 (a parked car stays counted); they change
+    /// with the next picture in which objects are recognized. Written only
+    /// when set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_counts: bool,
+    /// A small person recognized on a picture (far from the camera) is
+    /// looked at again on a square of the main stream around it, and kept
+    /// only if the recognition finds a person there too: a post or a dark
+    /// shape taken for someone far away rarely passes a closer look. One
+    /// more analysis per small person. Written only when set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirm_people: bool,
+    /// A vehicle recognized at the same place as in an earlier event (a car
+    /// parked in the picture) is marked « parked »: shown in the event, but
+    /// it neither keeps a motion as an event nor turns on the sensors and
+    /// webhooks, and the recognition goes on looking for something else.
+    /// Written only when set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ignore_parked: bool,
+    /// The motion seen by RustNVR counts while the camera turns (ONVIF PTZ)
+    /// and in the seconds after. By default it does not: the whole picture
+    /// changes when a motorised camera turns. Written only when set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub motion_while_turning: bool,
+    /// The best picture of an event (the first one where objects are
+    /// recognized) is sent to the vision language model of `[ai.vision]`:
+    /// a sentence describing it is stored with the event. Written only
+    /// when set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vision: bool,
+    /// Objects that send the picture to the vision model (`person`, `car`…);
+    /// empty: any object recognized. Written only when not empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vision_objects: Vec<String>,
+    /// Second opinion: a person recognized but not seen by the vision model
+    /// is left out (the event is not announced for it). The person sensor
+    /// then waits for the answer of the model. Written only when set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vision_check: bool,
+}
+
+/// What opens the events of a camera ([`MotionSettings::detected_by`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DetectedBy {
+    /// RustNVR's own motion detection on the picture.
+    #[default]
+    Rustnvr,
+    /// The detections of the camera itself (ONVIF events).
+    Camera,
+    /// Either: the first one opens the event, the other one joins it.
+    Both,
+}
+
+impl DetectedBy {
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Widths offered for the camera photo (0: the camera's own size).
@@ -266,6 +346,16 @@ impl Default for MotionSettings {
             ignore_specks: false,
             objects_required: false,
             drop_video_without_objects: false,
+            onvif_detections: Vec::new(),
+            detected_by: DetectedBy::Rustnvr,
+            no_ai: false,
+            keep_counts: false,
+            confirm_people: false,
+            ignore_parked: false,
+            motion_while_turning: false,
+            vision: false,
+            vision_objects: Vec::new(),
+            vision_check: false,
         }
     }
 }
@@ -296,6 +386,45 @@ impl MotionZone {
 }
 
 impl MotionSettings {
+    /// Whether RustNVR analyses the picture of this camera (its own motion
+    /// detection): on, and chosen in [`Self::detected_by`].
+    pub fn motion_analysed(&self) -> bool {
+        self.enabled && self.detected_by != DetectedBy::Camera
+    }
+
+    /// The detections of the camera that open events now: those ticked, when
+    /// the detection is on and the camera is chosen in
+    /// [`Self::detected_by`]; empty otherwise.
+    pub fn camera_detections(&self) -> &[String] {
+        if self.enabled && self.detected_by != DetectedBy::Rustnvr {
+            &self.onvif_detections
+        } else {
+            &[]
+        }
+    }
+
+    /// The counts of recognized objects this camera offers (Home Assistant):
+    /// one per object to recognize (no zone), then one per zone and object
+    /// that [`Self::locate`] can place in it. None when it recognizes no
+    /// object ([`Self::no_ai`]) or looks for all of them ([`Self::objects`]
+    /// empty: eighty counts).
+    pub fn counters(&self) -> Vec<(Option<String>, String)> {
+        if self.no_ai {
+            return Vec::new();
+        }
+        let mut out: Vec<(Option<String>, String)> =
+            self.objects.iter().map(|l| (None, l.clone())).collect();
+        for zone in &self.zones {
+            for label in &self.objects {
+                let restricted = self.zones.iter().any(|z| z.objects.contains(label));
+                if !restricted || zone.objects.contains(label) {
+                    out.push((Some(zone.name.clone()), label.clone()));
+                }
+            }
+        }
+        out
+    }
+
     /// Whether a recognized object counts for this camera, with the zone it
     /// is in: `None` when it does not count. An object is placed at the
     /// bottom middle of its box (where a person stands). Without zones it
@@ -414,6 +543,36 @@ impl MotionSettings {
             p.push("deux lignes de passage portent le même nom".to_owned());
         }
         p.extend(crate::timelapse::problems(&self.timelapses));
+        if self.onvif_detections.len() > MAX_ONVIF_DETECTIONS {
+            p.push(format!(
+                "{MAX_ONVIF_DETECTIONS} détections de la caméra au maximum"
+            ));
+        }
+        if self
+            .onvif_detections
+            .iter()
+            .any(|t| t.trim().is_empty() || t.len() > 256)
+        {
+            p.push(
+                "détection de la caméra invalide (sujet ONVIF de 1 à 256 caractères)".to_owned(),
+            );
+        }
+        let mut topics: Vec<&str> = self.onvif_detections.iter().map(String::as_str).collect();
+        topics.sort_unstable();
+        if topics.windows(2).any(|w| w[0] == w[1]) {
+            p.push("une détection de la caméra est cochée deux fois".to_owned());
+        }
+        if self.vision_objects.len() > 40
+            || self
+                .vision_objects
+                .iter()
+                .any(|l| l.trim().is_empty() || l.len() > 40)
+        {
+            p.push(
+                "objets du modèle de vision invalides (40 au plus, de 1 à 40 caractères)"
+                    .to_owned(),
+            );
+        }
         p
     }
 
@@ -448,6 +607,9 @@ pub enum EventKind {
     Motion,
     /// Asked for (Home Assistant button, MQTT command), for a set time.
     Manual,
+    /// Detected by the camera itself (its ONVIF events: person, animal,
+    /// doorbell…), one of the detections chosen for it.
+    Camera,
 }
 
 impl EventKind {
@@ -456,6 +618,7 @@ impl EventKind {
         match self {
             EventKind::Motion => "motion",
             EventKind::Manual => "manual",
+            EventKind::Camera => "camera",
         }
     }
 
@@ -463,6 +626,7 @@ impl EventKind {
     pub fn from_name(name: &str) -> Self {
         match name {
             "manual" => EventKind::Manual,
+            "camera" => EventKind::Camera,
             _ => EventKind::Motion,
         }
     }
@@ -488,6 +652,23 @@ pub struct DetectedObject {
     /// Owner of that plate, when it is one of `ai.known_plates`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plate_owner: Option<String>,
+    /// Detected by the camera itself (ONVIF), not by the AI: no box, and
+    /// its score is not a confidence.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_camera: bool,
+    /// A vehicle at the same place as in an earlier event of the camera
+    /// (`ignore_parked`): shown, but it does not count as something
+    /// arriving.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parked: bool,
+}
+
+impl DetectedObject {
+    /// Whether the object counts as something there to report: not a
+    /// parked vehicle.
+    pub fn counts(&self) -> bool {
+        !self.parked
+    }
 }
 
 /// A detection event, ongoing (`end_ms` is `None`) or finished.
@@ -514,6 +695,9 @@ pub struct DetectionEvent {
     /// Journey between cameras it belongs to: the identifier of the first
     /// event of the journey (see [`crate::journey`]).
     pub journey: Option<i64>,
+    /// A sentence describing the event, written by the vision language
+    /// model (`[ai.vision]`), if the camera asks for it.
+    pub description: Option<String>,
 }
 
 #[cfg(test)]
@@ -545,6 +729,16 @@ mod tests {
             ignore_specks: false,
             objects_required: false,
             drop_video_without_objects: false,
+            onvif_detections: Vec::new(),
+            detected_by: DetectedBy::Rustnvr,
+            no_ai: false,
+            keep_counts: false,
+            confirm_people: false,
+            ignore_parked: false,
+            motion_while_turning: false,
+            vision: false,
+            vision_objects: Vec::new(),
+            vision_check: false,
         };
         let object = |label: &str, bbox: [f32; 4]| DetectedObject {
             label: label.into(),
@@ -553,6 +747,8 @@ mod tests {
             zone: None,
             plate: None,
             plate_owner: None,
+            by_camera: false,
+            parked: false,
         };
         // Feet in the path: counts, in « Allée ».
         assert_eq!(
@@ -596,6 +792,44 @@ mod tests {
             persons_only.locate(&object("car", [0.1, 0.6, 0.3, 0.9])),
             None
         );
+    }
+
+    #[test]
+    fn offers_counts_by_object_and_zone() {
+        let zone = |name: &str, objects: &[&str]| MotionZone {
+            name: name.into(),
+            points: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+            sensitivity: 50,
+            objects: objects.iter().map(|o| (*o).to_owned()).collect(),
+        };
+        let mut s = MotionSettings {
+            objects: vec!["person".into(), "car".into()],
+            zones: vec![zone("Allée", &["car"]), zone("Terrasse", &[])],
+            ..MotionSettings::default()
+        };
+        let named = |s: &MotionSettings| -> Vec<String> {
+            s.counters()
+                .into_iter()
+                .map(|(z, l)| format!("{}:{l}", z.unwrap_or_default()))
+                .collect()
+        };
+        // Cars only in the zone that lists them; persons, listed by none,
+        // in every zone.
+        assert_eq!(
+            named(&s),
+            [
+                ":person",
+                ":car",
+                "Allée:person",
+                "Allée:car",
+                "Terrasse:person"
+            ]
+        );
+        s.objects.clear();
+        assert!(s.counters().is_empty(), "every object: no count");
+        s.objects = vec!["dog".into()];
+        s.no_ai = true;
+        assert!(s.counters().is_empty(), "no AI: no count");
     }
 
     #[test]
@@ -768,7 +1002,70 @@ camera_photo = true",
             ignore_specks: false,
             objects_required: false,
             drop_video_without_objects: false,
+            onvif_detections: Vec::new(),
+            detected_by: DetectedBy::Rustnvr,
+            no_ai: false,
+            keep_counts: false,
+            confirm_people: false,
+            ignore_parked: false,
+            motion_while_turning: false,
+            vision: false,
+            vision_objects: Vec::new(),
+            vision_check: false,
         };
         assert_eq!(bad.problems().len(), 5, "{:?}", bad.problems());
+        let camera = |topics: &[&str]| MotionSettings {
+            onvif_detections: topics.iter().map(|t| (*t).to_owned()).collect(),
+            ..MotionSettings::default()
+        };
+        assert!(
+            camera(&["RuleEngine/MyRuleDetector/PeopleDetect"])
+                .problems()
+                .is_empty()
+        );
+        assert_eq!(camera(&["a", "a"]).problems().len(), 1);
+        assert_eq!(camera(&[" "]).problems().len(), 1);
+        let many: Vec<String> = (0..=MAX_ONVIF_DETECTIONS)
+            .map(|i| format!("t{i}"))
+            .collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert_eq!(camera(&many).problems().len(), 1);
+        // Not written when empty: an older version still reads the settings.
+        let written = toml::to_string(&MotionSettings::default()).expect("toml");
+        assert!(!written.contains("onvif_detections"));
+    }
+
+    #[test]
+    fn detected_by_chooses_what_opens_events() {
+        let topics = vec!["RuleEngine/MyRuleDetector/PeopleDetect".to_owned()];
+        let s = |enabled, detected_by| MotionSettings {
+            enabled,
+            detected_by,
+            onvif_detections: topics.clone(),
+            ..MotionSettings::default()
+        };
+        let rustnvr = s(true, DetectedBy::Rustnvr);
+        assert!(rustnvr.motion_analysed());
+        assert!(rustnvr.camera_detections().is_empty());
+        let camera = s(true, DetectedBy::Camera);
+        assert!(!camera.motion_analysed());
+        assert_eq!(camera.camera_detections(), topics.as_slice());
+        let both = s(true, DetectedBy::Both);
+        assert!(both.motion_analysed());
+        assert_eq!(both.camera_detections(), topics.as_slice());
+        // Off: nothing at all, the choices stay.
+        let off = s(false, DetectedBy::Both);
+        assert!(!off.motion_analysed());
+        assert!(off.camera_detections().is_empty());
+        // Older settings (no `detected_by`) are RustNVR's detection.
+        let old: MotionSettings =
+            toml::from_str("enabled = true\nsensitivity = 50\nzones = []").expect("toml");
+        assert_eq!(old.detected_by, DetectedBy::Rustnvr);
+        assert!(!old.no_ai);
+        // Written only when not the default.
+        let written = toml::to_string(&MotionSettings::default()).expect("toml");
+        assert!(!written.contains("detected_by") && !written.contains("no_ai"));
+        let written = toml::to_string(&s(true, DetectedBy::Camera)).expect("toml");
+        assert!(written.contains("detected_by = \"camera\""), "{written}");
     }
 }

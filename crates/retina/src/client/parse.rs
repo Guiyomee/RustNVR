@@ -183,6 +183,61 @@ static STATIC_PAYLOAD_TYPES: [Option<StaticPayloadType>; 35] = [
     }),
 ];
 
+// RustNVR patch: messages (logs, errors) never show the path of an RTSP
+// address, which may hold a camera's stream name or token: only
+// `scheme://host:port`, and the part after the session's base for a stream.
+
+/// `scheme://host[:port]` of `url` (RustNVR patch).
+pub(crate) fn origin(url: &Url) -> String {
+    let host = url.host_str().unwrap_or("?");
+    match url.port() {
+        Some(port) => format!("{}://{host}:{port}", url.scheme()),
+        None => format!("{}://{host}", url.scheme()),
+    }
+}
+
+/// `url` as shown in a message: its origin, and what follows `base` when it
+/// is below it (`track3`) (RustNVR patch).
+fn below(base: &Url, url: &Url) -> String {
+    match url.as_str().strip_prefix(base.as_str()) {
+        Some(rest) if !rest.trim_start_matches('/').is_empty() => {
+            format!("{} …/{}", origin(url), rest.trim_start_matches('/'))
+        }
+        _ => origin(url),
+    }
+}
+
+/// `text` with each `rtsp://` or `rtsps://` address cut to its host and
+/// port, without user name or path (RustNVR patch): for an SDP or a header
+/// quoted in a message.
+pub(crate) fn hide_urls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("rtsp") {
+        let (before, from) = rest.split_at(i);
+        out.push_str(before);
+        let scheme = if from.starts_with("rtsps://") {
+            "rtsps://"
+        } else if from.starts_with("rtsp://") {
+            "rtsp://"
+        } else {
+            out.push_str("rtsp");
+            rest = &from[4..];
+            continue;
+        };
+        let after = &from[scheme.len()..];
+        let end = after
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '>' | '<' | '\\'))
+            .unwrap_or(after.len());
+        let authority = after[..end].split(['/', '?', '#']).next().unwrap_or("");
+        out.push_str(scheme);
+        out.push_str(authority.rsplit('@').next().unwrap_or(""));
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Joins a control URL to a base URL in a non-RFC-compliant but common way.
 /// This matches what live555 and ffmpeg do.
 ///
@@ -205,7 +260,12 @@ fn join_control(base_url: &Url, control: &str) -> Result<Url, String> {
         },
         control
     ))
-    .map_err(|e| format!("unable to join base url {base_url} with control url {control:?}: {e}"))
+    .map_err(|e| {
+        format!(
+            "unable to join base url {} with a control url: {e}",
+            origin(base_url)
+        )
+    })
 }
 
 /// Returns the `CSeq` from an RTSP response as a `u32`, or `None` if missing/unparseable.
@@ -399,20 +459,24 @@ pub(crate) fn parse_describe(
         Some(v) => {
             return Err(format!(
                 "DESCRIBE response at {} has unexpected content type {}",
-                request_url.as_str(),
+                origin(&request_url),
                 v,
             ));
         }
         None => {
             warn!(
                 "DESCRIBE response at {} has no content type; trying sdp anyway",
-                request_url.as_str()
+                origin(&request_url)
             );
         }
     }
     let raw_sdp = MostlyAscii::new(&body[..]);
-    let sdp = sdp_types::Session::parse(raw_sdp.bytes)
-        .map_err(|e| format!("Unable to parse SDP: {e}\n\n{raw_sdp:#?}",))?;
+    let sdp = sdp_types::Session::parse(raw_sdp.bytes).map_err(|e| {
+        format!(
+            "Unable to parse SDP: {e}\n\n{}",
+            hide_urls(&format!("{raw_sdp:#?}"))
+        )
+    })?;
 
     // https://tools.ietf.org/html/rfc2326#appendix-C.1.1
     let base_url = response
@@ -431,8 +495,8 @@ pub(crate) fn parse_describe(
                 // scheme prefix. Try prepending the request URL's scheme.
                 // See <https://github.com/scottlamb/moonfire-nvr/issues/356>.
                 let fixed = format!("{}://{v}", request_url.scheme());
-                let url = Url::parse(&fixed).map_err(|e| format!("bad {h} {v:?}: {e}"))?;
-                warn!("repaired schemeless {h} {v:?} to {url}");
+                let url = Url::parse(&fixed).map_err(|e| format!("bad {h} header: {e}"))?;
+                warn!("repaired schemeless {h} to {}", origin(&url));
                 Ok::<_, String>(url)
             })
         })
@@ -461,8 +525,10 @@ pub(crate) fn parse_describe(
             parse_media(&base_url, m).map_or_else(
                 |e| {
                     warn!(
-                        "Ignoring unparseable stream {}: {}\nraw SDP: {:#?}",
-                        i, e, raw_sdp
+                        "Ignoring unparseable stream {}: {}\nraw SDP: {}",
+                        i,
+                        e,
+                        hide_urls(&format!("{raw_sdp:#?}"))
                     );
                     None
                 },
@@ -651,7 +717,10 @@ pub(crate) fn parse_play(
         let stream = match stream {
             Some(s) => s,
             None => {
-                log::warn!("RTP-Info contains unknown stream {}", url);
+                log::warn!(
+                    "RTP-Info contains unknown stream {}",
+                    below(&presentation.base_url, &url)
+                );
                 continue;
             }
         };
@@ -662,7 +731,10 @@ pub(crate) fn parse_play(
                 // here simply because I didn't include all the SETUP steps.
                 debug!(
                     "PLAY response described stream {} in Uninit state",
-                    stream.control.as_ref().unwrap_or(&presentation.control)
+                    below(
+                        &presentation.base_url,
+                        stream.control.as_ref().unwrap_or(&presentation.control)
+                    )
                 );
                 continue;
             }
@@ -746,6 +818,27 @@ mod tests {
     use super::super::StreamState;
     use super::*;
     use crate::testutil::{init_logging, response};
+
+    /// RustNVR patch: no RTSP path in messages.
+    #[test]
+    fn messages_show_no_rtsp_path() {
+        let base = Url::parse("rtsp://192.0.2.7/Preview_01_main/").unwrap();
+        let track = Url::parse("rtsp://192.0.2.7/Preview_01_main/track3").unwrap();
+        assert_eq!(origin(&track), "rtsp://192.0.2.7");
+        assert_eq!(
+            origin(&Url::parse("rtsp://192.0.2.7:8554/live?token=x").unwrap()),
+            "rtsp://192.0.2.7:8554"
+        );
+        assert_eq!(below(&base, &track), "rtsp://192.0.2.7 …/track3");
+        let other = Url::parse("rtsp://192.0.2.7/Preview_01_sub/track3").unwrap();
+        assert_eq!(below(&base, &other), "rtsp://192.0.2.7");
+        assert_eq!(below(&base, &base), "rtsp://192.0.2.7");
+        let sdp = "o=- 1 1 IN IP4 192.0.2.7\r\na=control:rtsp://user:pw@192.0.2.7:554/h264/ch1/main/av_stream\r\nrtspish a=control:rtsps://cam/x\\r\n";
+        assert_eq!(
+            hide_urls(sdp),
+            "o=- 1 1 IN IP4 192.0.2.7\r\na=control:rtsp://192.0.2.7:554\r\nrtspish a=control:rtsps://cam\\r\n"
+        );
+    }
 
     fn parse_describe(
         raw_url: &str,

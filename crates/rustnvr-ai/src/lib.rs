@@ -27,6 +27,7 @@ mod picture;
 pub use ort_engine::{Accelerator, Provider, loaded_library, set_accelerator};
 #[cfg(feature = "onnx")]
 pub mod plates;
+pub mod vision;
 #[cfg(any(feature = "onnx", feature = "edgetpu"))]
 mod worker;
 
@@ -500,6 +501,8 @@ impl DeepStackHttp {
                 zone: None,
                 plate: None,
                 plate_owner: None,
+                by_camera: false,
+                parked: false,
             })
             .collect())
     }
@@ -711,6 +714,8 @@ mod tests {
             zone: None,
             plate: None,
             plate_owner: None,
+            by_camera: false,
+            parked: false,
         }];
         let late = 23 * 60 + 38;
         // Live at 23:38, the camera filming in colour: the day threshold.
@@ -746,6 +751,8 @@ mod tests {
             zone: None,
             plate: None,
             plate_owner: None,
+            by_camera: false,
+            parked: false,
         };
         let at = |h: u16, m: u16| h * 60 + m;
         // Day: 0.6 is enough; night (across midnight): it is not.
@@ -861,6 +868,7 @@ mod tests {
             zoom: true,
             night: None,
             known_plates: Vec::new(),
+            vision: None,
         };
         let analyzer = Analyzer::from_config(&config, |_| Some("s3cret".into()))
             .expect("config")

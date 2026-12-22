@@ -82,6 +82,15 @@ pub struct CameraInput {
     /// Its password; absent keeps the stored one.
     #[serde(default)]
     pub restream_password: Option<Secret>,
+    /// Creation only: the camera this one is a copy of. The new camera takes
+    /// its detection settings and the viewer accounts that see it; its
+    /// passwords are never copied.
+    #[serde(default)]
+    pub copy_from: Option<String>,
+    /// With `copy_from`: also take its zones, privacy masks and crossing
+    /// lines (drawn on its picture, so left out by default).
+    #[serde(default)]
+    pub copy_zones: bool,
 }
 
 /// A storage destination as entered in the interface. For `local`, only the
@@ -202,6 +211,9 @@ pub trait NvrControl: Send + Sync {
     fn set_mqtt(&self, input: MqttInput) -> BoxFuture<'_, Result<(), ControlError>>;
     /// General settings in effect.
     fn settings(&self) -> BoxFuture<'_, SettingsView>;
+    /// Stores (`settings.ui.toml`) and applies the language of RustNVR
+    /// itself (`None`: not chosen): Home Assistant names are announced again.
+    fn set_language(&self, language: Option<String>) -> BoxFuture<'_, Result<(), ControlError>>;
     /// Stores and applies general settings (cameras restart if recording
     /// settings changed, detections if detection settings changed).
     fn set_settings(&self, input: SettingsInput) -> BoxFuture<'_, Result<(), ControlError>>;
@@ -212,6 +224,29 @@ pub trait NvrControl: Send + Sync {
     fn set_ai(&self, settings: AiConfig) -> BoxFuture<'_, Result<(), ControlError>>;
     /// Analyses a current picture of `camera` with the running provider.
     fn ai_test(&self, camera: String) -> BoxFuture<'_, Result<AiTestResult, ControlError>>;
+    /// Asks the vision model of `[ai.vision]` to describe event `id` now,
+    /// from its picture; stores the sentence and returns it.
+    fn describe_event(&self, id: i64) -> BoxFuture<'_, Result<String, ControlError>> {
+        let _ = id;
+        Box::pin(async {
+            Err(ControlError::Invalid(
+                "no vision model in this build".into(),
+            ))
+        })
+    }
+    /// The models a vision service offers (`POST /ai/vision/models`), for
+    /// the settings to choose from.
+    fn vision_models(
+        &self,
+        input: VisionModelsInput,
+    ) -> BoxFuture<'_, Result<Vec<String>, ControlError>> {
+        let _ = input;
+        Box::pin(async {
+            Err(ControlError::Invalid(
+                "no vision model in this build".into(),
+            ))
+        })
+    }
     /// Checks a CodeProject.AI / DeepStack server (not stored) with a test
     /// pattern.
     fn ai_probe(&self, input: AiProbeInput) -> BoxFuture<'_, AiProbeResult>;
@@ -230,6 +265,20 @@ pub trait NvrControl: Send + Sync {
         &self,
         hook: rustnvr_core::config::WebhookConfig,
     ) -> BoxFuture<'_, WebhookTestResult>;
+    /// Starts an event of `seconds` (1 to 3600) on `camera`, as the MQTT
+    /// command does; its identifier.
+    fn manual_event(
+        &self,
+        camera: String,
+        seconds: u32,
+    ) -> BoxFuture<'_, Result<i64, ControlError>>;
+    /// Settings of the MCP server in effect.
+    fn mcp(&self) -> BoxFuture<'_, rustnvr_core::config::McpConfig>;
+    /// Checks and stores (`mcp.ui.toml`) the settings of the MCP server.
+    fn set_mcp(
+        &self,
+        settings: rustnvr_core::config::McpConfig,
+    ) -> BoxFuture<'_, Result<(), ControlError>>;
     /// Checks the watched repository for a newer version now.
     fn check_updates(&self) -> BoxFuture<'_, crate::dto::UpdateStatus>;
     /// Makes the time-lapse of `camera` for the local `day` (`YYYY-MM-DD`)
@@ -350,6 +399,13 @@ pub trait NvrControl: Send + Sync {
         camera: String,
         fresh: bool,
     ) -> BoxFuture<'_, Result<CameraDevice, ControlError>>;
+    /// What a camera detects itself, read from its ONVIF events (its port
+    /// must be set), kept from the last reading unless `fresh`.
+    fn onvif_detections(
+        &self,
+        camera: String,
+        fresh: bool,
+    ) -> BoxFuture<'_, Result<OnvifDetections, ControlError>>;
     /// Restarts a camera through ONVIF (its port must be set); the message
     /// the camera gives.
     fn reboot_camera(&self, camera: String) -> BoxFuture<'_, Result<String, ControlError>>;
@@ -367,6 +423,81 @@ pub trait NvrControl: Send + Sync {
         camera: String,
         command: PtzCommand,
     ) -> BoxFuture<'_, Result<(), ControlError>>;
+    /// State of the text to speech, for the language of RustNVR.
+    fn speech(&self) -> BoxFuture<'_, SpeechStatus>;
+    /// Starts downloading the text to speech (engine and voice of the
+    /// language of RustNVR) in the background; refused while one runs.
+    fn install_speech(&self) -> BoxFuture<'_, Result<(), ControlError>>;
+    /// Says `text` (one line) in the language of RustNVR: the sample rate
+    /// and the sound (mono, 16 bits).
+    fn synthesize(&self, text: String) -> BoxFuture<'_, Result<(u32, Vec<i16>), ControlError>>;
+}
+
+/// The text to speech (`GET /speech`): Piper and one voice, downloaded on
+/// demand.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct SpeechStatus {
+    /// It can run on this machine (Linux x86-64 or ARM 64 bits).
+    pub supported: bool,
+    /// The engine and the voice of the language of RustNVR are there.
+    pub installed: bool,
+    /// Being downloaded.
+    pub installing: bool,
+    /// Name of the voice for the language of RustNVR.
+    pub voice: String,
+    /// Language of that voice (`fr`, `en`, `da`; English for the others).
+    pub voice_language: String,
+    /// Licences of the engine and of the voice.
+    pub license: String,
+    /// What installing downloads now, in bytes (0 when installed).
+    pub download_bytes: u64,
+    /// Why the last installation failed.
+    pub error: Option<String>,
+}
+
+/// What a camera detects itself, read from its ONVIF events (`GET
+/// /cameras/{id}/onvif/detections`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct OnvifDetections {
+    /// When it was read, in milliseconds since the Unix epoch.
+    pub read_ms: i64,
+    /// The detection topics: those the camera lists, in its order, then
+    /// those it sends without listing them.
+    pub detections: Vec<OnvifDetection>,
+    /// How many other topics it lists or sends (settings changed, storage,
+    /// processor load…), not shown.
+    pub other_topics: usize,
+    /// The subscription that turns the chosen detections into events;
+    /// `None` while none is chosen (or the camera is paused).
+    pub listening: Option<OnvifListening>,
+}
+
+/// The subscription of RustNVR to the events of a camera, for the
+/// detections chosen on it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct OnvifListening {
+    /// Subscribed, receiving the events.
+    pub connected: bool,
+    /// Since when it is in this state (milliseconds since the Unix epoch).
+    pub since_ms: i64,
+    /// Why it is not connected (it tries again).
+    pub error: Option<String>,
+    /// The chosen detections active now (topics).
+    pub active: Vec<String>,
+}
+
+/// A detection topic of a camera.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct OnvifDetection {
+    /// Topic, without prefixes (`RuleEngine/MyRuleDetector/PeopleDetect`).
+    pub topic: String,
+    /// `motion`, `motion_alarm`, `person`, `vehicle`, `animal`, `face`,
+    /// `visitor`, `package` or `other`.
+    pub kind: String,
+    /// Listed by the camera; `false`: sent without being listed.
+    pub announced: bool,
+    /// The state the camera sent when read (`None`: none sent).
+    pub state: Option<bool>,
 }
 
 /// The record of a camera, as it gives it through ONVIF (`GET
@@ -487,6 +618,13 @@ pub struct AiView {
     pub edgetpu_runtime_error: Option<String>,
     /// Corals plugged in, as this process sees them.
     pub corals: Vec<CoralView>,
+    /// An API key of the vision model (`settings.vision`) is stored (it is
+    /// never sent back: a `PUT` without `api_key` keeps it, `""` removes it).
+    pub vision_key_set: bool,
+    /// The vision model is set up and ready.
+    pub vision_active: bool,
+    /// Why the vision model set up is not ready.
+    pub vision_error: Option<String>,
 }
 
 /// A Google Coral seen by RustNVR (`GET /api/v1/ai`).
@@ -578,6 +716,32 @@ pub struct AiProbeInput {
     /// Environment variable holding the API key, if any.
     #[serde(default)]
     pub api_key_env: Option<String>,
+}
+
+/// Vision service asked for its models by `POST /api/v1/ai/vision/models`
+/// (not stored).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisionModelsInput {
+    /// Kind of service.
+    pub provider: rustnvr_core::config::VisionProvider,
+    /// Base address; absent: the usual one of the service.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// API key typed in (not stored); absent: the stored one, for the same
+    /// service and address.
+    #[serde(default)]
+    pub api_key: Option<rustnvr_core::Secret>,
+    /// Environment variable holding the key.
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+}
+
+/// Answer of `POST /api/v1/ai/vision/models`.
+#[derive(Clone, Debug, Serialize)]
+pub struct VisionModelsView {
+    /// Model names; for Ollama, those that see pictures.
+    pub models: Vec<String>,
 }
 
 /// Answer of `POST /api/v1/ai/probe`.

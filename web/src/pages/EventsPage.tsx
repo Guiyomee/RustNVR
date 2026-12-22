@@ -1,4 +1,4 @@
-import { BarChart3, LayoutGrid, List, SquareCheck, Trash2 } from 'lucide-react'
+import { BarChart3, Eye, LayoutGrid, List, SquareCheck, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { describeError, UnavailableError } from '../api/client'
 import { ActivityStats } from '../components/events/ActivityStats'
@@ -8,7 +8,7 @@ import { Card, PageHeader } from '../components/ui/Card'
 import { EmptyState, ErrorState, LoadingState, Unavailable } from '../components/ui/States'
 import { Segmented } from '../components/ui/Tabs'
 import { useCapability, useIsDemo, useLive } from '../data/DataContext'
-import { deleteEvent, deleteEvents, getMotion } from '../api/endpoints'
+import { deleteEvent, deleteEvents, describeEvent, getAi, getMotion } from '../api/endpoints'
 import { useAuth, useReadOnly } from '../auth/AuthGate'
 import { ConfirmDialog } from '../components/ui/Modal'
 import { DeleteEventsDialog, type DeletePeriod } from '../components/events/DeleteEventsDialog'
@@ -39,6 +39,11 @@ const KINDS: { kind: EventKind; needsAi: boolean }[] = [
   { kind: 'animal', needsAi: true },
 ]
 
+/** A plate as events keep it: letters and digits only, in capitals (`AB123CD`). */
+function plateKey(plate: string): string {
+  return plate.toUpperCase().replace(/[^A-Z0-9]/g, '')
+}
+
 export function EventsPage() {
   const cameras = useLive((s) => s.cameras)
   const ai = useCapability('ai')
@@ -66,9 +71,20 @@ export function EventsPage() {
   const [plateInput, setPlateInput] = useState('')
   const [plate, setPlate] = useState('')
   useEffect(() => {
-    const id = setTimeout(() => (setPlate(plateInput.toUpperCase().replace(/[^A-Z0-9]/g, '')), setLimit(PAGE)), 400)
+    const id = setTimeout(() => (setPlate(plateKey(plateInput)), setLimit(PAGE)), 400)
     return () => clearTimeout(id)
   }, [plateInput])
+  // Plates known by their owner (`ai.known_plates`), to pick one by its
+  // name instead of typing it: the search is the same, on the plate.
+  // The vision model being ready offers « Décrire » on each event.
+  const aiView = useAsync(() => (ai && !demo ? getAi().catch(() => null) : Promise.resolve(null)), [ai, demo])
+  const knownList = useMemo(() => (aiView.data?.settings.plates ? (aiView.data.settings.known_plates ?? []) : []), [aiView.data])
+  const visionReady = aiView.data?.vision_active === true
+  const knownPlates = useMemo(() => {
+    const list = knownList.map((k) => ({ name: k.name, plate: plateKey(k.plate), shown: k.plate }))
+    return list.sort((a, b) => a.name.localeCompare(b.name) || a.plate.localeCompare(b.plate))
+  }, [knownList])
+  const knownPlate = knownPlates.some((k) => k.plate === plateKey(plateInput)) ? plateKey(plateInput) : ''
   // Zones of the chosen camera, to search its events by zone.
   const motion = useAsync(() => (camera && !demo ? getMotion(camera).catch(() => null) : Promise.resolve(null)), [camera, demo])
   const zoneNames = motion.data?.zones.map((z) => z.name) ?? []
@@ -79,6 +95,8 @@ export function EventsPage() {
   const admin = !readOnly && !demo && (!user || user.role === 'admin')
   const [toDelete, setToDelete] = useState<NvrEvent | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
+  // The event the vision model is describing.
+  const [describing, setDescribing] = useState<string | null>(null)
   // Deleting many events at once, in a dialog opened with the page's filters.
   const [bulkOpen, setBulkOpen] = useState(false)
   const [bulkDone, setBulkDone] = useState<number | null>(null)
@@ -128,6 +146,32 @@ export function EventsPage() {
       setDeleteError(describeError(err))
     }
   }
+  const describe = async (e: NvrEvent) => {
+    setDeleteError(null)
+    setDescribing(e.id)
+    try {
+      await describeEvent(e.id)
+      events.reload()
+    } catch (err) {
+      setDeleteError(describeError(err))
+    } finally {
+      setDescribing(null)
+    }
+  }
+  /** « Décrire » with the vision model (administrators, model ready). */
+  const describeButton = (e: NvrEvent, className: string) =>
+    admin && visionReady && !selecting && (
+      <button
+        type="button"
+        disabled={describing !== null}
+        aria-label={t('events.describeTheEvent', { start_ms: formatTime(e.start_ms) })}
+        title={describing === e.id ? t('events.describing') : e.description ? t('events.describeAgain') : t('events.describeWithTheVisionModel')}
+        onClick={() => void describe(e)}
+        className={`z-10 flex size-8 items-center justify-center rounded-md bg-black/60 text-white transition-opacity hover:bg-accent focus-visible:opacity-100 disabled:cursor-wait ${describing === e.id ? 'animate-pulse opacity-100' : 'opacity-0 group-hover:opacity-100'} ${className}`}
+      >
+        <Eye className="size-4" aria-hidden />
+      </button>
+    )
   /** The trash of an event (administrators; not while it is going on). */
   const trash = (e: NvrEvent, className: string) =>
     admin && !selecting && (
@@ -252,6 +296,19 @@ export function EventsPage() {
             />
           </label>
         )}
+        {ai && knownPlates.length > 0 && (
+          <label className="flex items-center gap-2 text-sm">
+            <span className="text-muted">{t('events.knownPlate')}</span>
+            <select className="h-8 rounded-md border border-line bg-bg-2 px-2 text-sm" value={knownPlate} onChange={(e) => setPlateInput(e.target.value)}>
+              <option value="">{t('common.all')}</option>
+              {knownPlates.map((k) => (
+                <option key={k.plate} value={k.plate}>
+                  {knownPlates.some((o) => o.name === k.name && o.plate !== k.plate) ? `${k.name} (${k.shown})` : k.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <div className="flex items-center gap-2 text-sm">
           <span className="text-muted">{t('common.period')}</span>
           <Segmented label={t('common.period')} options={[...PERIODS]} value={hours} onChange={(h) => (setHours(h), setLimit(PAGE))} />
@@ -345,6 +402,7 @@ export function EventsPage() {
                   {tick(i, 'top-1/2 left-2 -translate-y-1/2')}
                   <EventRow event={i.event} cameraName={name(i.event.camera)} onClick={onItem(i, () => open(i.event.camera, i.event.start_ms))} />
                   {trash(i.event, 'absolute top-1/2 right-3 -translate-y-1/2')}
+                  {describeButton(i.event, 'absolute top-1/2 right-12 -translate-y-1/2')}
                 </li>
               ),
             )}
@@ -363,6 +421,7 @@ export function EventsPage() {
                 {tick(i, 'top-2 left-2')}
                 <EventCard event={i.event} cameraName={name(i.event.camera)} onClick={onItem(i, () => open(i.event.camera, i.event.start_ms))} />
                 {trash(i.event, 'absolute top-2 right-2')}
+                {describeButton(i.event, 'absolute top-2 right-11')}
               </div>
             ),
           )}

@@ -19,6 +19,19 @@ OR Apache-2.0), from crates.io, used by the root `Cargo.toml` through
   unit reports the loss. A source behind a bridge on port 8554 sent header
   `0x0600` every few seconds and the camera stayed offline (issue #39, 13/12);
   FFmpeg skips such a NAL too. Test `invalid_nal_header_dropped_as_loss`.
+- `src/client/parse.rs`, `src/client/mod.rs`, `src/client/teardown.rs`:
+  log lines and error messages never show the path of an RTSP address
+  (stream name, sometimes a token), only `scheme://host:port` (`origin`),
+  the part after the session's base for a stream (`below`: « unknown
+  stream rtsp://host …/track3 »), and SDPs or headers quoted with their
+  addresses cut to the host (`hide_urls`). RustNVR's rule for its own logs;
+  a Reolink doorbell's « RTP-Info contains unknown stream » showed its full
+  address in the log (18/12). Test `messages_show_no_rtsp_path`.
+- `src/client/testdata/`, `src/rtsp/testdata/`: unchanged, but they must
+  keep their CRLF line endings (RTSP messages): `.gitattributes` marks them
+  `-text`. Committed from Windows they had lost them, and 30 tests failed
+  until 18/12 (restored from the crates.io package). The CR check of
+  `scripts/release.sh` leaves `testdata` out.
 - `src/testutil.rs`: `init_logging` does nothing (the `mylog` git
   dev-dependency is not in the crates.io package, so the tests did not
   build).

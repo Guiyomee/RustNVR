@@ -12,13 +12,17 @@ pub use detection::restart_with_intel_driver;
 mod index;
 mod journeys;
 mod night;
+mod onvif_events;
+mod parked;
 mod photo;
 mod plates;
 mod ptz;
 mod replay;
 mod restream;
+mod speech;
 mod timelapse;
 mod timelapse_rules;
+mod turning;
 mod unrecognized;
 mod updates;
 mod usb;
@@ -277,7 +281,7 @@ impl Engine {
 
     /// Starts detection on a running camera if its settings enable it.
     fn start_motion(&self, rt: &mut CameraRuntime, settings: Option<&MotionSettings>) {
-        let Some(settings) = settings.filter(|s| s.enabled) else {
+        let Some(settings) = settings.filter(|s| s.motion_analysed()) else {
             return;
         };
         if self.detection_paused.load(Ordering::Relaxed) {
@@ -513,6 +517,10 @@ impl State {
                         Vec::new()
                     },
                     motion_enabled: self.motion.get(&cam.id).is_some_and(|m| m.enabled),
+                    motion_camera_only: self
+                        .motion
+                        .get(&cam.id)
+                        .is_some_and(|m| m.enabled && !m.motion_analysed()),
                     motion_off_schedule: self
                         .motion
                         .get(&cam.id)
@@ -570,6 +578,9 @@ struct Shared {
     /// Optional object recognition on event pictures, replaced when the
     /// settings change from the interface.
     ai: std::sync::RwLock<Option<rustnvr_ai::Analyzer>>,
+    /// The vision language model of `[ai.vision]`, if set and ready, or why
+    /// it is not; replaced with the settings.
+    vision: std::sync::RwLock<(Option<Arc<rustnvr_ai::vision::Vision>>, Option<String>)>,
     /// `[ai]` settings in effect, and why the provider is not running.
     ai_settings: std::sync::Mutex<(rustnvr_core::config::AiConfig, Option<String>)>,
     managed_ai_file: Option<PathBuf>,
@@ -581,6 +592,9 @@ struct Shared {
     /// Webhooks in effect (`[[webhooks]]` or `webhooks.ui.toml`).
     webhooks: std::sync::RwLock<Vec<rustnvr_core::config::WebhookConfig>>,
     managed_webhooks_file: Option<PathBuf>,
+    /// MCP server settings in effect (`[mcp]` or `mcp.ui.toml`).
+    mcp: std::sync::RwLock<rustnvr_core::config::McpConfig>,
+    managed_mcp_file: Option<PathBuf>,
     /// The configuration file (backups).
     config_file: Option<PathBuf>,
     /// Automatic backups of the configuration.
@@ -607,14 +621,27 @@ struct Shared {
     /// Manual events (Home Assistant button), written with the detections;
     /// `None` without database.
     manual: Option<mpsc::Sender<detection::Manual>>,
+    /// What cameras detect themselves (their chosen ONVIF detections),
+    /// written with the detections; `None` without database.
+    camera_detections: Option<mpsc::Sender<onvif_events::CameraDetection>>,
     /// One uploader per S3 / SFTP destination.
     uploaders: tokio::sync::Mutex<HashMap<String, UploaderHandle>>,
     /// Their states, for the API.
     upload_status: std::sync::Mutex<HashMap<String, watch::Receiver<UploadStatus>>>,
     /// ONVIF PTZ sessions of motorised cameras, opened on first use.
     ptz: ptz::Sessions,
+    /// What cameras detect themselves (ONVIF events), as last read.
+    onvif: onvif_events::Catalogs,
+    /// Subscriptions to the events of cameras with chosen detections.
+    listeners: onvif_events::Listeners,
     /// Plate models (`ai.plates`), loaded on first use.
     plates: plates::Plates,
+    /// Where vehicles stand in the picture of each camera (`ignore_parked`).
+    parked: parked::Parked,
+    /// Motorised cameras turning, or that turned a moment ago.
+    turning: turning::Turning,
+    /// Text to speech through the loudspeakers, downloaded on demand.
+    speech: speech::Speech,
 }
 
 impl Shared {
@@ -623,6 +650,40 @@ impl Shared {
     /// The object recognition in effect, if any.
     fn ai(&self) -> Option<rustnvr_ai::Analyzer> {
         self.ai.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The vision language model in effect, if any.
+    fn vision(&self) -> Option<Arc<rustnvr_ai::vision::Vision>> {
+        self.vision
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+            .clone()
+    }
+
+    /// Folder of the translation files added by the user
+    /// (`<config folder>/lang`).
+    fn lang_dir(&self) -> Option<PathBuf> {
+        self.config_file
+            .as_deref()
+            .and_then(|f| f.parent())
+            .map(|d| d.join("lang"))
+    }
+
+    /// Folder of the sounds played through the cameras
+    /// (`<config folder>/sounds`).
+    fn sounds_dir(&self) -> Option<PathBuf> {
+        self.config_file
+            .as_deref()
+            .and_then(|f| f.parent())
+            .map(|d| d.join("sounds"))
+    }
+
+    /// Language of RustNVR, for the voice of the text to speech.
+    fn language(&self) -> String {
+        self.general()
+            .language
+            .unwrap_or_else(|| crate::texts::DEFAULT_LANGUAGE.to_owned())
     }
 
     fn general(&self) -> detection::GeneralSettings {
@@ -649,6 +710,9 @@ impl Shared {
             api.set_destinations(self.destination_infos(state));
         }
         let _ = self.engine.events.send(NvrEvent::CamerasChanged);
+        // Cameras, their settings or the pause changed: the subscriptions
+        // to their own detections follow.
+        self.listeners.check();
     }
 
     fn save_cameras(&self, cameras: &[CameraConfig]) -> Result<(), ControlError> {
@@ -837,6 +901,7 @@ impl Nvr {
         };
         let (motion_tx, motion_rx) = mpsc::channel(256);
         let (manual_tx, manual_rx) = mpsc::channel(16);
+        let (camera_tx, camera_rx) = mpsc::channel(64);
         let detection_paused = data_dir.join(detection::PAUSED_FILE).exists();
         if detection_paused {
             warn!(
@@ -845,6 +910,7 @@ impl Nvr {
         }
         let detection_ready = database.is_some() && ffmpeg_ok;
         let (ai, ai_error) = detection::start_ai(&config.ai, detection_ready, &data_dir);
+        let vision = detection::start_vision(&config.ai);
 
         let engine = Engine {
             events: events.clone(),
@@ -887,6 +953,7 @@ impl Nvr {
             ffmpeg: config.live.ffmpeg.clone(),
             ffmpeg_ok,
             ai: std::sync::RwLock::new(ai),
+            vision: std::sync::RwLock::new(vision),
             ai_settings: std::sync::Mutex::new((config.ai.clone(), ai_error)),
             managed_ai_file: config.managed_ai_file.clone(),
             updates: std::sync::Mutex::new(config.updates.clone()),
@@ -894,6 +961,8 @@ impl Nvr {
             update_lock: tokio::sync::Mutex::new(()),
             webhooks: std::sync::RwLock::new(config.webhooks.clone()),
             managed_webhooks_file: config.managed_webhooks_file.clone(),
+            mcp: std::sync::RwLock::new(config.mcp.clone()),
+            managed_mcp_file: config.managed_mcp_file.clone(),
             config_file: config.config_file.clone(),
             auto_backup: autobackup::AutoBackups::load(config.config_file.as_deref()),
             general: std::sync::Mutex::new(detection::GeneralSettings::from_config(config)),
@@ -905,10 +974,16 @@ impl Nvr {
             restream_error: std::sync::Mutex::new(None),
             data_dir: data_dir.clone(),
             manual: database.is_some().then_some(manual_tx),
+            camera_detections: database.is_some().then_some(camera_tx),
             uploaders: tokio::sync::Mutex::new(HashMap::new()),
             upload_status: std::sync::Mutex::new(HashMap::new()),
             ptz: ptz::Sessions::default(),
+            onvif: onvif_events::Catalogs::default(),
+            listeners: onvif_events::Listeners::default(),
             plates: plates::Plates::default(),
+            parked: parked::Parked::default(),
+            turning: turning::Turning::default(),
+            speech: speech::Speech::new(&data_dir),
             mqtt: tokio::sync::Mutex::new(MqttRuntime {
                 managed: config
                     .managed_mqtt_file
@@ -931,6 +1006,8 @@ impl Nvr {
                 cancel.child_token(),
             )),
             tokio::spawn(ptz::read_all(shared.clone())),
+            tokio::spawn(turning::run(shared.clone(), cancel.child_token())),
+            tokio::spawn(onvif_events::run(shared.clone(), cancel.child_token())),
             tokio::spawn(night::run(shared.clone(), cancel.child_token())),
             tokio::spawn(detection::run_schedules(
                 shared.clone(),
@@ -957,6 +1034,7 @@ impl Nvr {
                 db,
                 motion_rx,
                 manual_rx,
+                camera_rx,
             ))
         });
         detection::restart_mqtt(&shared).await;
@@ -2001,6 +2079,10 @@ impl NvrControl for Controller {
         Box::pin(async move { detection::set_settings(&self.0, input).await })
     }
 
+    fn set_language(&self, language: Option<String>) -> BoxFuture<'_, Result<(), ControlError>> {
+        Box::pin(async move { detection::set_language(&self.0, language).await })
+    }
+
     fn ai(&self) -> BoxFuture<'_, rustnvr_api::AiView> {
         Box::pin(async move { detection::ai_view(&self.0) })
     }
@@ -2017,6 +2099,17 @@ impl NvrControl for Controller {
         camera: String,
     ) -> BoxFuture<'_, Result<rustnvr_api::AiTestResult, ControlError>> {
         Box::pin(async move { detection::ai_test(&self.0, &camera).await })
+    }
+
+    fn describe_event(&self, id: i64) -> BoxFuture<'_, Result<String, ControlError>> {
+        Box::pin(async move { detection::describe_event(&self.0, id).await })
+    }
+
+    fn vision_models(
+        &self,
+        input: rustnvr_api::VisionModelsInput,
+    ) -> BoxFuture<'_, Result<Vec<String>, ControlError>> {
+        Box::pin(async move { detection::vision_models(&self.0, input).await })
     }
 
     fn ai_probe(
@@ -2273,6 +2366,14 @@ impl NvrControl for Controller {
         Box::pin(async move { ptz::device(&self.0, &camera, fresh).await })
     }
 
+    fn onvif_detections(
+        &self,
+        camera: String,
+        fresh: bool,
+    ) -> BoxFuture<'_, Result<rustnvr_api::control::OnvifDetections, ControlError>> {
+        Box::pin(async move { onvif_events::detections(&self.0, &camera, fresh).await })
+    }
+
     fn reboot_camera(&self, camera: String) -> BoxFuture<'_, Result<String, ControlError>> {
         Box::pin(async move { ptz::reboot(&self.0, &camera).await })
     }
@@ -2314,6 +2415,44 @@ impl NvrControl for Controller {
         Box::pin(async move { ptz::command(&self.0, &camera, command).await })
     }
 
+    fn speech(&self) -> BoxFuture<'_, rustnvr_api::SpeechStatus> {
+        Box::pin(async move { self.0.speech.status(&self.0.language()).await })
+    }
+
+    fn install_speech(&self) -> BoxFuture<'_, Result<(), ControlError>> {
+        Box::pin(async move {
+            if !self.0.speech.begin_install() {
+                return Err(ControlError::Conflict(
+                    "la synthèse vocale est déjà en cours d'installation".into(),
+                ));
+            }
+            let shared = self.0.clone();
+            tokio::spawn(async move {
+                let language = shared.language();
+                let started = std::time::Instant::now();
+                match shared.speech.install(&language).await {
+                    Ok(()) => {
+                        info!(%language, ms = started.elapsed().as_millis() as u64, "text to speech ready");
+                        // Home Assistant gets the text to say.
+                        let _ = shared.engine.events.send(NvrEvent::CamerasChanged);
+                    }
+                    Err(e) => warn!(%language, error = %e, "text to speech download failed"),
+                }
+            });
+            Ok(())
+        })
+    }
+
+    fn synthesize(&self, text: String) -> BoxFuture<'_, Result<(u32, Vec<i16>), ControlError>> {
+        Box::pin(async move {
+            self.0
+                .speech
+                .synthesize(&self.0.language(), &text)
+                .await
+                .map_err(ControlError::Invalid)
+        })
+    }
+
     fn webhooks(&self) -> BoxFuture<'_, Vec<rustnvr_core::config::WebhookConfig>> {
         Box::pin(async move {
             // The form written out: the interface shows the type of each.
@@ -2340,6 +2479,61 @@ impl NvrControl for Controller {
         hook: rustnvr_core::config::WebhookConfig,
     ) -> BoxFuture<'_, rustnvr_api::WebhookTestResult> {
         Box::pin(async move { webhooks::test(&hook).await })
+    }
+
+    fn manual_event(
+        &self,
+        camera: String,
+        seconds: u32,
+    ) -> BoxFuture<'_, Result<i64, ControlError>> {
+        Box::pin(async move {
+            if !(1..=detection::MAX_MANUAL_EVENT_SECONDS).contains(&seconds) {
+                return Err(ControlError::Invalid(format!(
+                    "durée : de 1 à {} secondes",
+                    detection::MAX_MANUAL_EVENT_SECONDS
+                )));
+            }
+            let id = CameraId::new(camera.clone())
+                .map_err(|_| ControlError::NotFound(format!("aucune caméra {camera:?}")))?;
+            detection::manual_event(&self.0, id, seconds)
+                .await
+                .map_err(ControlError::Invalid)
+        })
+    }
+
+    fn mcp(&self) -> BoxFuture<'_, rustnvr_core::config::McpConfig> {
+        Box::pin(async move { self.0.mcp.read().unwrap_or_else(|e| e.into_inner()).clone() })
+    }
+
+    fn set_mcp(
+        &self,
+        settings: rustnvr_core::config::McpConfig,
+    ) -> BoxFuture<'_, Result<(), ControlError>> {
+        Box::pin(async move {
+            let problems = settings.problems();
+            if !problems.is_empty() {
+                return Err(ControlError::Invalid(problems.join("; ")));
+            }
+            let path = self.0.managed_mcp_file.clone().ok_or_else(|| {
+                ControlError::Internal("no configuration file to store settings next to".into())
+            })?;
+            let stored = settings.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::mcp_store::save(&path, &stored).map_err(|e| (path, e))
+            })
+            .await
+            .map_err(|e| ControlError::Internal(e.to_string()))?
+            .map_err(|(path, e)| {
+                ControlError::Internal(format!("cannot write {}: {e}", path.display()))
+            })?;
+            info!(
+                enabled = settings.enabled,
+                level = ?settings.level,
+                "MCP settings changed"
+            );
+            *self.0.mcp.write().unwrap_or_else(|e| e.into_inner()) = settings;
+            Ok(())
+        })
     }
 }
 
@@ -2400,9 +2594,19 @@ async fn start_web(
     }
     state.set_ffmpeg_available(shared.ffmpeg_ok);
     state.set_trusted_proxies(web.proxies().map_err(anyhow::Error::msg)?);
-    if let Some(dir) = shared.config_file.as_deref().and_then(|f| f.parent()) {
-        state.set_lang_dir(dir.join("lang"));
+    if let Some(dir) = shared.lang_dir() {
+        state.set_lang_dir(dir);
     }
+    if let Some(dir) = shared.sounds_dir() {
+        state.set_sounds_dir(dir);
+    }
+    let lang_dir = shared.lang_dir();
+    let names = move || crate::texts::builtin_sound_names(lang_dir.as_deref());
+    match tokio::task::spawn_blocking(names).await {
+        Ok(names) => state.set_builtin_sound_names(names),
+        Err(e) => warn!(error = %e, "names of the built-in sounds not read"),
+    }
+    state.set_server_language(shared.general().language);
     // Test conversion on the graphics card (live.hwaccel), in the background.
     tokio::spawn(
         state
@@ -2415,6 +2619,7 @@ async fn start_web(
     state.set_playback_cache_dir(shared.data_dir.join("h264-cache"));
     state.set_ai_provider(shared.ai().map(|a| a.provider().to_owned()));
     state.set_low_space_percent(shared.general().low_space_percent);
+    state.set_mcp(shared.mcp.read().unwrap_or_else(|e| e.into_inner()).clone());
     state.set_default_destination(shared.general().default_destination.clone());
     state.set_control(Arc::new(Controller(shared.clone())));
     let _ = shared.api.set(state.clone());
@@ -2541,7 +2746,8 @@ async fn log_events(mut rx: tokio::sync::broadcast::Receiver<NvrEvent>, cancel: 
                 | NvrEvent::PictureState { .. }
                 | NvrEvent::MotionSettingsChanged { .. }
                 | NvrEvent::EventClip { .. }
-                | NvrEvent::Timelapse(_),
+                | NvrEvent::Timelapse(_)
+                | NvrEvent::Described { .. },
             ) => {}
             Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                 warn!(skipped = n, "event logger lagging");
@@ -2855,6 +3061,10 @@ async fn bootstrap_accounts(
             Ok(Ok(hash)) => match db.create_user(user, &hash, "admin", unix_now_ms()).await {
                 Ok(_) => {
                     info!(user = %user, "administrator account created from web.username");
+                    // A new installation: no « Quoi de neuf » to tell.
+                    if let Err(e) = rustnvr_api::whats_new::mark_seen(db, user).await {
+                        warn!(error = %e, "cannot record the release seen by the administrator");
+                    }
                     has_users = true;
                 }
                 Err(e) => warn!(error = %e, "cannot create the administrator account"),

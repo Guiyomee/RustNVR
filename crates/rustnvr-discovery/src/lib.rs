@@ -8,11 +8,13 @@
 //!   and the RTSP address of each of its streams, and its photo address
 //!   (`GetSnapshotUri`, fetched with HTTP Digest or Basic);
 //! - [`paths`]: usual RTSP paths of common makers, for cameras without ONVIF;
-//! - [`ptz`]: moving a motorised camera and its presets (ONVIF PTZ).
+//! - [`ptz`]: moving a motorised camera and its presets (ONVIF PTZ);
+//! - [`events`]: what the camera detects itself (ONVIF events, `PullPoint`).
 //!
-//! Nothing here is stored: the interface prefills the camera form (PTZ apart,
-//! which acts on the camera).
+//! Nothing here is stored: the interface prefills the camera form (PTZ and
+//! events apart, which act on the camera or listen to it).
 
+pub mod events;
 mod http_auth;
 pub mod onvif;
 pub mod paths;

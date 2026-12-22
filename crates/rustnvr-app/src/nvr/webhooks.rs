@@ -187,8 +187,19 @@ fn when_vars(at_ms: i64) -> Vars {
 }
 
 /// An object for a message: `Voiture 92 %`, with its plate when read
-/// (`Voiture 92 % (AB123CD)`).
+/// (`Voiture 92 % (AB123CD)`); `Personne (caméra)` when the camera detected
+/// it itself; `Voiture (garée)`, `Camion (garé)` for a parked vehicle.
 fn object_text(o: &rustnvr_core::DetectedObject) -> String {
+    if o.by_camera {
+        return format!("{} (caméra)", object_name(&o.label));
+    }
+    if o.parked {
+        let parked = match o.label.as_str() {
+            "car" | "motorcycle" => "garée",
+            _ => "garé",
+        };
+        return format!("{} ({parked})", object_name(&o.label));
+    }
     let plate = match (o.plate.as_deref(), o.plate_owner.as_deref()) {
         (Some(p), Some(owner)) => format!(" ({p}, {owner})"),
         (Some(p), None) => format!(" ({p})"),
@@ -206,6 +217,9 @@ fn event_vars(event: &DetectionEvent, camera_name: &str) -> Vars {
     let objet = match event.objects.first() {
         Some(o) => object_name(&o.label).to_owned(),
         None if event.kind == rustnvr_core::EventKind::Manual => "Événement manuel".to_owned(),
+        None if event.kind == rustnvr_core::EventKind::Camera => {
+            "Détection de la caméra".to_owned()
+        }
         None => "Mouvement".to_owned(),
     };
     let objets = event
@@ -231,6 +245,7 @@ fn event_vars(event: &DetectionEvent, camera_name: &str) -> Vars {
         ("objets", objets),
         ("plaque", plaque),
         ("zones", event.zones.join(", ")),
+        ("description", event.description.clone().unwrap_or_default()),
         (
             "duree",
             event
@@ -632,7 +647,29 @@ async fn send_calls(mut rx: mpsc::Receiver<Call>, cancel: CancellationToken) {
 #[derive(Default)]
 struct Sent {
     motion: bool,
-    objects: bool,
+    /// Kinds of objects (labels) already announced: a new one (the person
+    /// found after the dog in a long event) makes another « objects » call.
+    objects: Vec<String>,
+}
+
+/// The kinds of `objects` not in `announced` yet (added there).
+fn new_kinds(announced: &mut Vec<String>, objects: &[rustnvr_core::DetectedObject]) -> Vec<String> {
+    let mut new = Vec::new();
+    // A parked vehicle is not news.
+    for o in objects.iter().filter(|o| o.counts()) {
+        if !announced.contains(&o.label) {
+            announced.push(o.label.clone());
+            new.push(o.label.clone());
+        }
+    }
+    new
+}
+
+/// Whether `hook` gets the « objects » call that announces the kinds
+/// `fresh`: with an object filter, only when one of them is in it (a hook
+/// for people is not called again because a dog joined).
+fn wants_kinds(hook: &WebhookConfig, fresh: &[String]) -> bool {
+    hook.objects.is_empty() || fresh.iter().any(|l| hook.objects.contains(l))
 }
 
 /// Whether the schedule of `hook` covers `at_ms` (local time of the
@@ -657,12 +694,13 @@ fn wanted(hook: &WebhookConfig, kind: WebhookEvent, event: &DetectionEvent) -> b
     if hook.objects.is_empty() {
         return true;
     }
-    // With an object filter: only calls about one of these objects.
+    // With an object filter: only calls about one of these objects (a
+    // parked vehicle is not one).
     kind != WebhookEvent::Motion
         && event
             .objects
             .iter()
-            .any(|o| hook.objects.contains(&o.label))
+            .any(|o| o.counts() && hook.objects.contains(&o.label))
 }
 
 /// JSON sent when a time-lapse video is ready.
@@ -692,12 +730,13 @@ fn kind_name(kind: WebhookEvent) -> &'static str {
         WebhookEvent::Ai => "ai",
         WebhookEvent::Clip => "clip",
         WebhookEvent::Timelapse => "timelapse",
+        WebhookEvent::Description => "description",
     }
 }
 
 /// JSON sent for `event`.
 fn body(kind: &str, event: &DetectionEvent, camera_name: &str, image: Option<&[u8]>) -> Value {
-    json!({
+    let mut v = json!({
         "type": kind,
         "camera": event.camera.as_str(),
         "camera_name": camera_name,
@@ -715,7 +754,12 @@ fn body(kind: &str, event: &DetectionEvent, camera_name: &str, image: Option<&[u
             base64::engine::general_purpose::STANDARD.encode(jpeg)
         )),
         "rustnvr": rustnvr_core::release_version(),
-    })
+    });
+    // The sentence of the vision model, when it is already there.
+    if let Some(d) = &event.description {
+        v["event"]["description"] = d.as_str().into();
+    }
+    v
 }
 
 /// JSON sent when the clip of `event` is ready: the event, then the clip.
@@ -752,6 +796,12 @@ fn object_name(label: &str) -> &str {
         "handbag" => "Sac à main",
         "suitcase" => "Valise",
         "umbrella" => "Parapluie",
+        // What cameras detect themselves.
+        "vehicle" => "Véhicule",
+        "animal" => "Animal",
+        "face" => "Visage",
+        "visitor" => "Visiteur",
+        "package" => "Colis",
         other => other,
     }
 }
@@ -786,6 +836,11 @@ fn discord_payload(
             0xF5_9E_0B,
             event.start_ms,
         ),
+        "motion" if event.kind == rustnvr_core::EventKind::Camera => (
+            format!("Détection de la caméra · {camera_name}"),
+            0xF5_9E_0B,
+            event.start_ms,
+        ),
         "motion" => (
             format!("Mouvement · {camera_name}"),
             0xF5_9E_0B,
@@ -794,7 +849,9 @@ fn discord_payload(
         "objects" => {
             let first = event
                 .objects
-                .first()
+                .iter()
+                .find(|o| o.counts())
+                .or(event.objects.first())
                 .map_or("Objet", |o| object_name(&o.label));
             (
                 format!("{first} · {camera_name}"),
@@ -807,11 +864,19 @@ fn discord_payload(
             0x6B_72_80,
             event.end_ms.unwrap_or(event.start_ms),
         ),
+        "description" => (
+            format!("Description · {camera_name}"),
+            0x8B_5C_F6,
+            event.start_ms,
+        ),
         _ => ("Essai RustNVR".to_owned(), 0x22_C5_5E, event.start_ms),
     };
     let mut lines = Vec::new();
     if kind == "test" {
         lines.push("Le webhook fonctionne : les événements arriveront ici.".to_owned());
+    }
+    if let Some(d) = &event.description {
+        lines.push(format!("*{d}*"));
     }
     if !objects.is_empty() {
         lines.push(objects);
@@ -864,6 +929,7 @@ fn request(
         let call = match kind {
             "objects" => WebhookEvent::Objects,
             "end" => WebhookEvent::End,
+            "description" => WebhookEvent::Description,
             _ => WebhookEvent::Motion,
         };
         message(
@@ -1716,6 +1782,7 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
                     | NvrEvent::PictureState { .. }
                     | NvrEvent::EventClip { state: EventClipState::Ready { .. }, .. }
                     | NvrEvent::Timelapse(_)
+                    | NvrEvent::Described { .. }
                     | NvrEvent::StreamState { role: StreamRole::Main, .. })) => Some(e),
                 Ok(_) => continue,
                 Err(RecvError::Lagged(n)) => {
@@ -1865,6 +1932,21 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
                 }
                 continue;
             }
+            NvrEvent::Described { event, picture } => {
+                if muted(&shared, &event.camera).await {
+                    continue;
+                }
+                let name = camera_name(&shared, &event.camera).await;
+                for hook in hooks
+                    .iter()
+                    .filter(|h| wanted(h, WebhookEvent::Description, &event))
+                {
+                    // The picture the model was given, as it saw it.
+                    let jpeg = hook.image.then_some(&picture);
+                    queues.push(hook, request(hook, "description", &event, &name, jpeg));
+                }
+                continue;
+            }
             NvrEvent::Timelapse(t) => {
                 if muted(&shared, &t.camera).await {
                     continue;
@@ -1978,8 +2060,15 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
             state.motion = true;
             kinds.push(WebhookEvent::Motion);
         }
-        if !event.objects.is_empty() && !state.objects {
-            state.objects = true;
+        // With the picture, after « motion »: what a camera detects itself
+        // is there before the thumbnail (the AI finds its objects after).
+        // Again when a new kind of object joins the event.
+        let fresh = if event.has_thumbnail {
+            new_kinds(&mut state.objects, &event.objects)
+        } else {
+            Vec::new()
+        };
+        if !fresh.is_empty() {
             kinds.push(WebhookEvent::Objects);
         }
         if event.end_ms.is_some() {
@@ -2025,7 +2114,12 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
         for kind in kinds {
             let targets: Vec<&WebhookConfig> = hooks
                 .iter()
-                .filter(|h| calls(h) && wanted(h, kind, &event) && cooldowns.event(h, &event, now))
+                .filter(|h| {
+                    calls(h)
+                        && wanted(h, kind, &event)
+                        && (kind != WebhookEvent::Objects || wants_kinds(h, &fresh))
+                        && cooldowns.event(h, &event, now)
+                })
                 .collect();
             if targets.is_empty() {
                 continue;
@@ -2401,6 +2495,7 @@ pub(super) async fn test(hook: &WebhookConfig) -> WebhookTestResult {
         has_thumbnail: false,
         objects: Vec::new(),
         journey: None,
+        description: None,
     };
     let started = Instant::now();
     let result = post(
@@ -2534,10 +2629,58 @@ mod tests {
                     zone: None,
                     plate: None,
                     plate_owner: None,
+                    by_camera: false,
+                    parked: false,
                 })
                 .collect(),
             journey: None,
+            description: None,
         }
+    }
+
+    #[test]
+    fn the_description_goes_with_the_picture_sent_to_the_model() {
+        let mut e = event("sonnette", &["person"]);
+        e.description = Some("Une personne dépose un colis.".into());
+        let picture = Bytes::from_static(b"\xff\xd8seen");
+        let described = WebhookConfig {
+            events: vec![WebhookEvent::Description],
+            objects: vec!["person".into()],
+            ..hook()
+        };
+        assert!(wanted(&described, WebhookEvent::Description, &e));
+        assert!(
+            !wanted(&hook(), WebhookEvent::Description, &e),
+            "not asked for"
+        );
+        assert!(!wanted(
+            &described,
+            WebhookEvent::Description,
+            &event("sonnette", &["dog"])
+        ));
+        let Body::Json(v) = request(&described, "description", &e, "Sonnette", Some(&picture))
+        else {
+            panic!("JSON expected");
+        };
+        assert_eq!(v["type"], "description");
+        assert_eq!(v["event"]["description"], "Une personne dépose un colis.");
+        assert_eq!(v["image"], "data:image/jpeg;base64,/9hzZWVu");
+        let discord = WebhookConfig {
+            url: "https://discord.com/api/webhooks/1/abc".into(),
+            ..described
+        };
+        let Body::Message { payload, jpeg, .. } =
+            request(&discord, "description", &e, "Sonnette", Some(&picture))
+        else {
+            panic!("message expected");
+        };
+        assert_eq!(payload["embeds"][0]["title"], "Description · Sonnette");
+        assert!(
+            payload["embeds"][0]["description"]
+                .as_str()
+                .is_some_and(|d| d.contains("*Une personne dépose un colis.*"))
+        );
+        assert_eq!(jpeg, Some(picture));
     }
 
     #[test]
@@ -2734,6 +2877,31 @@ mod tests {
         assert!(!wanted(&other_day, WebhookEvent::Motion, &e));
         assert!(!wanted(&other_day, WebhookEvent::End, &e));
         assert!(in_schedule(&hook(), e.start_ms), "no schedule: always");
+    }
+
+    #[test]
+    fn a_new_kind_of_object_is_announced_again() {
+        // A long event of the garden: the dog first, the person later.
+        let mut announced = Vec::new();
+        let dog = event("jardin", &["dog"]);
+        assert_eq!(new_kinds(&mut announced, &dog.objects), ["dog"]);
+        assert!(new_kinds(&mut announced, &dog.objects).is_empty());
+        let both = event("jardin", &["dog", "person"]);
+        let fresh = new_kinds(&mut announced, &both.objects);
+        assert_eq!(fresh, ["person"]);
+        // Who gets the second call: no filter, or a filter with the person.
+        assert!(wants_kinds(&hook(), &fresh));
+        let persons = WebhookConfig {
+            objects: vec!["person".into(), "car".into()],
+            ..hook()
+        };
+        assert!(wants_kinds(&persons, &fresh));
+        // A hook for dogs is not called again because a person joined.
+        let dogs = WebhookConfig {
+            objects: vec!["dog".into()],
+            ..hook()
+        };
+        assert!(!wants_kinds(&dogs, &fresh));
     }
 
     #[test]

@@ -308,7 +308,7 @@ lointains, à comparer sur ses propres images avec le rejeu (ci-dessous).
    sans redémarrage ; un modèle introuvable est refusé avec la raison. Le
    bouton **Analyser** montre ce que l'IA voit sur une capture d'une caméra
    (cadres verts : gardés ; en pointillés : écartés par les réglages).
-3. **Par caméra** (fiche de la caméra, onglet Détection) : cochez les objets
+3. **Par caméra** (page de la caméra, onglet Réglages → Objets à reconnaître) : cochez les objets
    qui comptent pour cette caméra (par exemple seulement « Personne » pour le
    jardin) ; rien de coché : tous ceux des réglages.
 4. **Zones par objet** (même onglet, zone sélectionnée) : cochez les objets
@@ -357,8 +357,8 @@ mot de passe est refusée.
   Avec YOLOX-m sur processeur (≈ 1,3 s par image), c'est ≈ 4 % d'un cœur par
   caméra concernée, seulement pendant ces mouvements. L'image où l'objet est
   reconnu devient la vignette de l'événement. Pas d'analyse en continu du flux.
-- **Regarder de plus près** (`zoom`, activé par défaut, *après la
-  2026.12.02-rc.2*) : le modèle réduit l'image à sa taille d'entrée (416 ou
+- **Regarder de plus près** (`zoom`, activé par défaut, *depuis la
+  2026.12.02*) : le modèle réduit l'image à sa taille d'entrée (416 ou
   640 px selon le modèle) ; un chat de 70 px sur une image de 2304 px n'y
   fait plus qu'une douzaine de pixels et n'est souvent pas vu. La détection
   de mouvement donne la zone qui bouge : sur l'image analysée (320×180),
@@ -658,6 +658,178 @@ Vérifié : détection et mesures contre une arborescence `/sys` simulée (Intel
 i915, AMD, NVIDIA, carte virtuelle QEMU), affichage dans Edge. ⚠ Pas encore
 vérifié sur une vraie carte graphique.
 
+## Modèle de vision : une phrase par événement et un second avis *(après la 2026.12.02, en test)*
+
+En plus de la reconnaissance d'objets, RustNVR peut envoyer **la meilleure
+image d'un événement** (la première où un objet voulu est reconnu) à un
+modèle de langage qui voit les images (VLM). Il en revient :
+
+- **une phrase** qui décrit l'événement, dans la langue de RustNVR
+  (« Un livreur dépose un colis devant la porte ») : gardée avec
+  l'événement (`description`), publiée sur MQTT et envoyée aux webhooks
+  (voir [MQTT.md](MQTT.md)) ;
+- **un second avis sur les personnes** (option par caméra) : une personne
+  reconnue par l'IA que le modèle ne voit pas est écartée, l'événement
+  n'est pas annoncé pour elle. Le capteur « Personne » attend alors la
+  réponse (1 à quelques secondes selon le service).
+
+Coupé par défaut ; réglage dans Paramètres → Intelligence artificielle →
+Modèle de vision, ou dans `config.toml`. Trois sortes de services, au choix
+de chacun :
+
+| `provider` | Services | Clé |
+|---|---|---|
+| `ollama` | [Ollama](https://ollama.com), sur le réseau local (`http://<machine>:11434`) ; modèles qui voient les images : `qwen2.5vl`, `gemma3`, `llava`, `llama3.2-vision`… | non |
+| `openai` | Tout service à l'API « chat completions » d'OpenAI : OpenAI, Mistral (`url = "https://api.mistral.ai/v1"`, modèles `pixtral` ou `mistral-small`), OpenRouter, LM Studio, vLLM, LocalAI | selon le service |
+| `anthropic` | Claude, par le SDK Rust officiel d'Anthropic (`claude-opus-5-5`, `claude-haiku-5-5`…) | oui |
+
+```toml
+[ai.vision]
+provider = "ollama"
+url = "http://192.168.1.50:11434"
+model = "qwen2.5vl:7b"
+# api_key_env = "VISION_API_KEY"   # services payants : clé dans l'environnement
+# timeout_seconds = 30
+# max_per_hour = 60                 # toutes caméras ensemble ; 0 : sans limite
+# keep_alive_minutes = 30           # Ollama : garder le modèle chargé (0 : 5 min)
+# prompt = "Une phrase : qui est là, ce qu'il fait, la couleur de ses vêtements."
+```
+
+Puis, par caméra (Réglages → Objets, ou `PUT /cameras/{id}/motion`) :
+`vision = true`, `vision_objects = ["person"]` (vide : tout objet reconnu),
+`vision_check = true` pour le second avis. La reconnaissance d'objets doit
+être active : c'est elle qui choisit l'image. Un bouton (ou
+`POST /api/v1/events/{id}/describe`, l'outil MCP `describe_event`) décrit
+aussi un événement à la demande.
+
+**Vie privée et coût.** Avec un service en ligne (OpenAI, Mistral, Claude),
+les images partent chez lui : n'activez la vision que sur les caméras
+voulues (pas celles de l'intérieur). Chaque image est facturée : environ
+1 000 jetons d'entrée pour une image de 1024×768 ; avec Claude, environ
+0,5 centime par image pour Claude Opus 5.5 et 0,01 centime pour Claude
+Haiku 5.5 (estimations, pas des mesures). `max_per_hour` borne la
+dépense. Ollama est gratuit et reste chez vous, mais demande une carte
+graphique pour répondre vite (1 à 3 s ; 10 à 60 s sur le processeur).
+
+**Le modèle choisi dans une liste.** « Charger la liste » demande au
+service ses modèles (`POST /api/v1/ai/vision/models`) ; pour Ollama, la
+liste est lue tout de suite et ne garde que les modèles qui voient les
+images. « Un autre modèle » permet d'en saisir un absent de la liste.
+
+**Ce que dit la phrase.** La question envoyée demande de ne décrire que
+ce qui se voit, sans deviner d'intention : le 20/12, avant cette règle,
+quelqu'un qui passait devant la sonnette avait été décrit comme « en train
+de se cacher derrière un buisson ».
+
+**Ollama : modèle chargé.** Le premier chargement de `qwen2.5vl:7b` sur une
+RTX 2080 Ti a pris 40 à 60 s, puis 6 s par image une fois chargé (mesures
+du 20/12, appel complet depuis RustNVR). Ollama le décharge après
+5 minutes sans demande : RustNVR lui demande de le garder
+`keep_alive_minutes` (30 par défaut), au prix de 6 Go de mémoire graphique
+occupés pendant ce temps.
+
+**Webhook « Description ».** Un webhook peut recevoir la phrase avec
+l'image envoyée au modèle (Paramètres → Webhooks, case « Description
+(modèle de vision) ») : utile pour une notification qui dit ce qui se
+passe, avec la photo que le modèle a vue.
+
+**Sûreté.** Une panne, un délai dépassé ou la limite horaire ne bloquent
+jamais l'événement : il continue sans description, et la personne reste
+(le second avis ne fait qu'écarter). La clé d'API n'est jamais renvoyée par
+l'API ni écrite dans les journaux ; elle ne suit jamais une nouvelle adresse
+(changer l'adresse demande de la saisir à nouveau), et l'outil MCP
+`set_ai_settings` ne peut pas changer le modèle de vision. La description
+est un texte écrit par un modèle d'après une image : elle est affichée comme
+du texte, jamais interprétée.
+
+Avec Claude, RustNVR demande une réponse au format imposé et un effort
+faible (modèles récents), et laisse un autre modèle répondre si le premier
+refuse (`fallbacks`, Claude Opus 5.5, Sonnet 5.5, Fable). Essayé le 20/12
+avec Ollama (`qwen2.5vl:7b`, RTX 2080 Ti) ; Claude, OpenAI et Mistral pas
+encore.
+
+## Serveur MCP : RustNVR dans un assistant IA
+
+Rien à voir avec la reconnaissance d'objets : le **serveur MCP** (Model
+Context Protocol) permet à un assistant IA — Claude Desktop, Claude Code,
+Home Assistant, n8n, l'inspecteur MCP — de consulter et piloter RustNVR.
+Désactivé par défaut ; il faut des comptes (donc la base de données).
+
+**Activer** : Paramètres → Intelligence artificielle → onglet **MCP**,
+interrupteur, puis le **niveau maximal** :
+
+| Niveau | L'assistant peut |
+|---|---|
+| Lecture | lister les caméras, événements, enregistrements, signets, protections, time-lapses ; voir une capture ou la vignette d'un événement ; l'état du système et du stockage |
+| Action | en plus : mettre en pause la détection ou une caméra, aller à une position PTZ, ajouter un signet, protéger une période, exporter un extrait (lien de téléchargement), lancer un time-lapse, créer un événement manuel |
+| Administration | en plus : lire les journaux, régler la détection d'une caméra et l'IA, redémarrer une caméra, supprimer des événements (aperçu d'abord, puis confirmation) |
+
+Un assistant n'a jamais plus que le compte de son jeton : un lecteur ou un
+jeton en lecture seule reste en lecture, et ne voit que ses caméras. Chaque
+outil peut aussi être désactivé un par un. Comptes, mots de passe, jetons,
+sauvegardes, mises à jour, arrêt, ajout ou suppression de caméras et de
+stockages, et secrets ne sont **jamais** proposés. Les plaques
+d'immatriculation ne sont données qu'au niveau Administration. Les actions
+sont notées au journal d'activité (`mcp:<outil>`) et listées dans l'onglet.
+
+**Se connecter** : créez un jeton d'API (Paramètres → Utilisateurs → Jetons ;
+lecture seule conseillée), puis :
+
+```sh
+# Claude Code
+claude mcp add --transport http rustnvr https://nvr.local:8080/api/v1/mcp \
+  --header "Authorization: Bearer rnvr_…"
+```
+
+Claude Desktop (et tout client qui ne parle que stdio) passe par la commande
+`rustnvr mcp`, qui relaie vers le serveur ; le jeton est lu dans une variable
+d'environnement, jamais en argument :
+
+```json
+{ "mcpServers": { "rustnvr": {
+    "command": "rustnvr",
+    "args": ["mcp", "--url", "https://nvr.local:8080"],
+    "env": { "RUSTNVR_TOKEN": "rnvr_…" } } } }
+```
+
+Cette forme suppose RustNVR installé sur le poste de Claude Desktop. Le plus
+souvent RustNVR tourne sur un serveur Linux et Claude sous Windows ou Mac :
+le pont se lance alors sur le serveur par SSH (client OpenSSH, intégré à
+Windows 10 et macOS, avec une clé SSH). Le jeton reste dans un fichier du
+serveur (`~/.rustnvr-token`, `chmod 600`), ni dans la configuration ni sur
+une ligne de commande ; sur la boucle locale, `--insecure` ne fait rien
+courir de risque. Avec Docker, lancer la commande dans le conteneur
+(`docker exec -i`).
+
+```json
+{ "mcpServers": { "rustnvr": {
+    "command": "ssh",
+    "args": ["utilisateur@nvr.local",
+      "RUSTNVR_TOKEN=$(cat ~/.rustnvr-token) rustnvr mcp --url https://127.0.0.1:8080 --insecure"] } } }
+```
+
+L'onglet MCP donne ces deux configurations, remplies avec l'adresse de la
+page. Certificat auto-signé : `--ca-file <certificat.pem>` (ou `--insecure`
+sur un réseau de confiance). En `http://` vers une autre machine, le jeton
+circule en clair : `rustnvr mcp` le signale. Tester avec l'inspecteur : `npx @modelcontextprotocol/inspector`,
+transport « Streamable HTTP », adresse `…/api/v1/mcp`, en-tête
+`Authorization: Bearer rnvr_…`.
+
+**Limites** : pas d'OAuth, donc pas de connecteur distant claude.ai ; prévu
+pour le réseau local ou un VPN, jamais ouvert sur Internet. Les captures sont
+réduites à « Taille des images » (1280 px par défaut), deux à la fois. Les
+vidéos ne passent jamais par MCP : `export_clip` renvoie un lien qui demande
+le jeton. `list_cameras` et `get_camera` ne donnent jamais l'adresse, les
+URL ni l'utilisateur d'une caméra. `update_camera_motion` demande
+`confirm: true` pour toucher aux masques de confidentialité, couper les
+notifications ou activer la suppression des événements et vidéos sans objet
+reconnu. **Prudence au niveau Administration** : les noms de caméras, de
+zones et de lignes et les lignes du journal arrivent à l'assistant ; qui
+peut les écrire pourrait y glisser des consignes. Ne connectez qu'un
+assistant de confiance et relisez ce qu'il propose avant de confirmer.
+Détails du protocole : API_CONTRACT.md et
+[ADR 0002](adr/0002-mcp.md).
+
 ## Limites
 
 - Les filtres « Personne / Véhicule / Animal » s'appliquent dans le
@@ -665,6 +837,8 @@ vérifié sur une vraie carte graphique.
 - Un objet immobile n'est jamais analysé : seule une détection de mouvement
   déclenche l'analyse (au plus `max_pictures` images par événement).
 - Coût et précision non mesurés avec un vrai modèle.
+- Modèle de vision : une seule image par événement ; essayé avec Ollama
+  seulement.
 
 ## Ajouter un fournisseur
 

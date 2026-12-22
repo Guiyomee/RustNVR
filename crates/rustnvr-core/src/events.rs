@@ -213,6 +213,14 @@ pub enum NvrEvent {
     },
     /// A video of a time-lapse rule is ready ([`crate::timelapse`]).
     Timelapse(TimelapseReady),
+    /// The vision model described an event (`ai.vision`): the event with
+    /// its description, and the picture the model was given.
+    Described {
+        /// The event, its `description` set.
+        event: DetectionEvent,
+        /// The picture sent to the model (JPEG).
+        picture: Bytes,
+    },
 }
 
 /// A video of a time-lapse rule, or of the daily time-lapse (empty `rule`),

@@ -72,7 +72,7 @@ function validateUrl(url: string, label: string): string | null {
   return null
 }
 
-export function validate(f: FormState, existingIds: string[], editing: boolean, storedRestreamPassword = false): Partial<Record<keyof FormState, string>> {
+export function validate(f: FormState, existingIds: string[], editing: boolean, storedRestreamPassword = false, passwordRequired = false): Partial<Record<keyof FormState, string>> {
   const e: Partial<Record<keyof FormState, string>> = {}
   if (!f.name.trim()) e.name = t('cameraForm.theNameIsRequired')
   else if (f.name.length > 128) e.name = t('cameraForm.t128CharactersAtMost')
@@ -95,6 +95,7 @@ export function validate(f: FormState, existingIds: string[], editing: boolean, 
       if (s) e.subUrl = s
     }
     if (f.password && !f.username.trim()) e.username = t('cameraForm.aUsernameIsRequiredWhen')
+    if (passwordRequired && !f.password) e.password = t('cameraForm.passwordNotCopied')
   }
   if (f.record && f.destinations.length === 0) e.destinations = t('cameraForm.chooseAtLeastOneRecording')
   const positive = (v: string) => !v.trim() || (Number.isInteger(Number(v)) && Number(v) > 0)
@@ -157,7 +158,13 @@ export function toToml(f: FormState): string {
   return lines.join('\n')
 }
 
-function toInput(f: FormState, editing: boolean, restream: boolean): CameraInput {
+/** What a copy takes from its source besides the form (`copy_from`). */
+interface CopyChoice {
+  from: string
+  zones: boolean
+}
+
+function toInput(f: FormState, editing: boolean, restream: boolean, copy: CopyChoice | null = null): CameraInput {
   const username = f.username.trim() || null
   // An empty field sends null: no password on creation, unchanged when editing.
   const password = f.password || null
@@ -181,6 +188,7 @@ function toInput(f: FormState, editing: boolean, restream: boolean): CameraInput
     record_audio: f.audio,
     // Not sent to a server that does not know them (it would refuse them).
     ...(restream ? { restream_username: f.rsUser.trim() || null, ...(f.rsUser.trim() && f.rsPass ? { restream_password: f.rsPass } : {}) } : {}),
+    ...(copy ? { copy_from: copy.from, copy_zones: copy.zones } : {}),
   }
 }
 
@@ -486,7 +494,30 @@ function freeId(base: string, existingIds: string[]): string {
   }
 }
 
-export function CameraForm({ open, onClose, camera, existingIds, preset = null }: { open: boolean; onClose: () => void; camera: Camera | null; existingIds: string[]; preset?: CameraPreset | null }) {
+/** The host of an `rtsp://` URL (`192.168.1.20`, `[fe80::1]`), empty if none. */
+export function rtspHost(url: string): string {
+  return /^rtsp:\/\/(\[[^\]]*\]|[^/:?#]*)/i.exec(url.trim())?.[1] ?? ''
+}
+
+/** `url` with its host replaced by `host` (path, port and the rest kept). */
+export function withRtspHost(url: string, host: string): string {
+  const m = /^(rtsp:\/\/)(\[[^\]]*\]|[^/:?#]*)/i.exec(url.trim())
+  return m ? m[1] + host.trim() + url.trim().slice(m[0].length) : url
+}
+
+/** The form of a copy of `c`: its settings, a new name and identifier, no password. */
+function fromCopy(c: Camera, existingIds: string[]): FormState {
+  const name = t('cameraForm.copyOfName', { name: c.name })
+  // The own account of the republication is not copied: its password is not either.
+  return { ...fromCamera(c), name, id: freeId(slugify(name), existingIds), password: '', rsUser: '', rsPass: '' }
+}
+
+/**
+ * Adds a camera (`camera` null), changes one, or adds a copy of `copyOf`:
+ * the form starts from its settings, and the server copies its detection
+ * settings and the viewer accounts that see it.
+ */
+export function CameraForm({ open, onClose, camera, existingIds, preset = null, copyOf = null }: { open: boolean; onClose: () => void; camera: Camera | null; existingIds: string[]; preset?: CameraPreset | null; copyOf?: Camera | null }) {
   const canManage = useCapability('camera_management') === true
   const usbCameras = useCapability('usb_cameras') === true
   const viewerReason = useReadOnly()
@@ -509,10 +540,13 @@ export function CameraForm({ open, onClose, camera, existingIds, preset = null }
   const [probe, setProbe] = useState<ProbeState>({ kind: 'idle' })
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
+  // A copy: also take the zones, masks and lines of the source.
+  const copying = !editing && copyOf !== null
+  const [copyZones, setCopyZones] = useState(true)
 
   useEffect(() => {
     if (!open) return
-    const start = camera ? fromCamera(camera) : preset ? { ...empty, ...preset, onvif: preset.onvif ?? '', id: freeId(slugify(preset.name), existingIds) } : empty
+    const start = camera ? fromCamera(camera) : copyOf ? fromCopy(copyOf, existingIds) : preset ? { ...empty, ...preset, onvif: preset.onvif ?? '', id: freeId(slugify(preset.name), existingIds) } : empty
     setF(start)
     setInitial(start)
     setConfirmDiscard(false)
@@ -524,13 +558,15 @@ export function CameraForm({ open, onClose, camera, existingIds, preset = null }
     setProbe({ kind: 'idle' })
     setSaving(false)
     setSaveError(null)
+    setCopyZones(true)
     // existingIds is read when opening only: a new list must not reset what is typed.
-  }, [open, camera, editing, preset])
+  }, [open, camera, editing, preset, copyOf])
 
   // New camera: start from the default destination (Settings → Stockage).
   const canReadSettings = useCapability('settings_write') === true
   useEffect(() => {
-    if (!open || editing || demo || !canReadSettings) return
+    // A copy keeps the places of its source.
+    if (!open || editing || copying || demo || !canReadSettings) return
     let alive = true
     Promise.all([getSettings(), getDestinations()]).then(
       ([s, list]) => {
@@ -547,10 +583,12 @@ export function CameraForm({ open, onClose, camera, existingIds, preset = null }
     return () => {
       alive = false
     }
-  }, [open, editing, demo, canReadSettings])
+  }, [open, editing, copying, demo, canReadSettings])
 
   const storedRestreamPassword = editing && camera?.edit?.restream_has_password === true
-  const errors = useMemo(() => validate(f, existingIds, editing, storedRestreamPassword), [f, existingIds, editing, storedRestreamPassword])
+  // The password of the source is never copied: typed again when it had one.
+  const passwordRequired = copying && copyOf.edit?.has_password === true
+  const errors = useMemo(() => validate(f, existingIds, editing, storedRestreamPassword, passwordRequired), [f, existingIds, editing, storedRestreamPassword, passwordRequired])
   const valid = Object.keys(errors).length === 0
   const shown = (k: keyof FormState) => (submitted ? errors[k] : undefined)
   const set = <K extends keyof FormState>(k: K, v: FormState[K]) => {
@@ -607,7 +645,8 @@ export function CameraForm({ open, onClose, camera, existingIds, preset = null }
     setSaving(true)
     setSaveError(null)
     try {
-      const saved = editing ? await updateCamera(camera.id, toInput(f, true, restream)) : await createCamera(toInput(f, false, restream))
+      const copy = copying ? { from: copyOf.id, zones: copyZones } : null
+      const saved = editing ? await updateCamera(camera.id, toInput(f, true, restream)) : await createCamera(toInput(f, false, restream, copy))
       source.store.upsertCamera(saved)
       source.store.notify('info', editing ? t('cameraForm.nameChanged', { name: saved.name }) : t('cameraForm.nameAdded', { name: saved.name }), saved.id)
       close()
@@ -634,7 +673,7 @@ export function CameraForm({ open, onClose, camera, existingIds, preset = null }
       open={open}
       guarded
       wide
-      title={editing ? t('cameraForm.editName', { name: camera.name }) : t('cameraForm.addACamera')}
+      title={editing ? t('cameraForm.editName', { name: camera.name }) : copying ? t('cameraForm.duplicateName', { name: copyOf.name }) : t('cameraForm.addACamera')}
       onClose={requestClose}
       footer={
         <>
@@ -657,6 +696,36 @@ export function CameraForm({ open, onClose, camera, existingIds, preset = null }
         <p className="mb-4 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
           {t('cameraForm.thisCameraIsDeclaredIn')}
         </p>
+      )}
+      {copying && (
+        <div className="mb-4 space-y-2 rounded-md border border-line bg-bg-2 px-3 py-2 text-xs text-muted">
+          <p>{t('cameraForm.copyTakes', { name: copyOf.name })}</p>
+          {f.source === 'rtsp' && copyOf.edit?.main_url && (
+            <Field label={t('cameraForm.newAddress')} htmlFor="cam-copy-host" hint={t('cameraForm.newAddressHelp')}>
+              <input
+                id="cam-copy-host"
+                className={inputCls()}
+                value={rtspHost(f.url)}
+                onChange={(e) => {
+                  const host = e.target.value
+                  setF((prev) => ({ ...prev, url: withRtspHost(prev.url, host), subUrl: prev.subUrl.trim() ? withRtspHost(prev.subUrl, host) : prev.subUrl }))
+                  setToml(null)
+                  setSaveError(null)
+                }}
+                placeholder="192.168.1.21"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </Field>
+          )}
+          <label className="flex items-start gap-2 text-sm text-fg">
+            <input type="checkbox" className="mt-0.5 size-4 accent-accent" checked={copyZones} onChange={(e) => setCopyZones(e.target.checked)} />
+            <span>
+              {t('cameraForm.copyZones', { name: copyOf.name })}
+              <span className="block text-xs text-muted">{t('cameraForm.copyZonesHelp', { name: copyOf.name })}</span>
+            </span>
+          </label>
+        </div>
       )}
       <form className="grid gap-4 sm:grid-cols-2" onSubmit={(e) => (e.preventDefault(), void save())} noValidate>
         <Field label={t('common.name')} htmlFor="cam-name" error={shown('name')}>
@@ -710,13 +779,14 @@ export function CameraForm({ open, onClose, camera, existingIds, preset = null }
         <Field
           label={t('common.password')}
           htmlFor="cam-pass"
-          hint={editing && camera?.edit?.has_password ? t('cameraForm.leaveEmptyToKeepThe') : t('cameraForm.neverShownAgainNorReturned')}
+          error={shown('password')}
+          hint={editing && camera?.edit?.has_password ? t('cameraForm.leaveEmptyToKeepThe') : copying ? t('cameraForm.passwordOfTheCopy', { name: copyOf.name }) : t('cameraForm.neverShownAgainNorReturned')}
         >
           <div className="relative">
             <input
               id="cam-pass"
               type={showPassword ? 'text' : 'password'}
-              className={`${inputCls()} pr-10`}
+              className={`${inputCls(shown('password'))} pr-10`}
               value={f.password}
               placeholder={editing && camera?.edit?.has_password ? t('cameraForm.unchanged') : ''}
               onChange={(e) => set('password', e.target.value)}

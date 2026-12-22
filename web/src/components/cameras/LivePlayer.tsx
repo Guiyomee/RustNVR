@@ -1,7 +1,9 @@
 import { LoaderCircle, MonitorX, Volume2, VolumeX } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { liveUrl, type LiveStream } from '../../api/endpoints'
+import { playLive, useLiveSound } from '../../hooks/useLiveSound'
 import { t } from '../../lib/i18n'
+import { useTalking } from '../../lib/talk'
 
 type Status =
   /** `refused`: the server never accepted the connection (a reverse proxy without WebSockets, usually). */
@@ -62,18 +64,16 @@ export function LivePlayer({
   stream?: LiveStream
   canConvert: boolean
   large?: boolean
-  /** Ask for the camera's sound (muted until the viewer turns it on). */
+  /** Ask for the camera's sound, heard at once unless the viewer turned it off last time. */
   audio?: boolean
 }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const [status, setStatus] = useState<Status>({ kind: 'connecting' })
   const [hasAudio, setHasAudio] = useState(false)
-  // Muted by default: browsers only start muted videos by themselves.
-  const [muted, setMuted] = useState(true)
-
-  useEffect(() => {
-    if (videoRef.current) videoRef.current.muted = muted
-  }, [muted])
+  // Talking through this camera: its sound is cut (else the voice comes back).
+  const talking = useTalking(cameraId)
+  // Heard at once unless turned off last time (kept in this browser).
+  const { heard, toggle, refused } = useLiveSound(videoRef, talking)
 
   useEffect(() => {
     const video = videoRef.current
@@ -134,7 +134,7 @@ export function LivePlayer({
         if (end - video!.currentTime > MAX_LATENCY_S || video!.currentTime < start) {
           video!.currentTime = Math.max(start, end - 0.3)
         }
-        if (video!.paused) video!.play().catch(() => undefined)
+        if (video!.paused) playLive(video!, refused)
       }
 
       const pump = () => {
@@ -251,7 +251,7 @@ export function LivePlayer({
       video.onplaying = null
       teardown()
     }
-  }, [cameraId, stream, canConvert, audio])
+  }, [cameraId, stream, canConvert, audio, refused])
 
   return (
     <div className="relative h-full w-full bg-black">
@@ -261,17 +261,18 @@ export function LivePlayer({
           type="button"
           // The player often sits in a clickable tile (wall, overview): the
           // sound button must not also open or close it.
+          data-live-sound
           onClick={(e) => {
             e.stopPropagation()
-            setMuted((m) => !m)
+            toggle()
           }}
           onKeyDown={(e) => e.stopPropagation()}
-          aria-label={muted ? t('livePlayer.turnLiveSoundOn') : t('livePlayer.muteLiveSound')}
-          title={muted ? t('livePlayer.turnSoundOn') : t('common.mute')}
+          aria-label={heard ? t('livePlayer.muteLiveSound') : t('livePlayer.turnLiveSoundOn')}
+          title={heard ? t('common.mute') : t('livePlayer.turnSoundOn')}
           // About 44 px, easy to hit with a finger; above the wall's clock.
           className="absolute right-3 bottom-8 rounded-lg bg-black/60 p-2.5 text-white hover:bg-black/80"
         >
-          {muted ? <VolumeX className="size-6" /> : <Volume2 className="size-6" />}
+          {heard ? <Volume2 className="size-6" /> : <VolumeX className="size-6" />}
         </button>
       )}
       {/* No « Live » badge: an online camera is obviously live, and the top

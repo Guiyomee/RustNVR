@@ -113,12 +113,14 @@ macro_rules! selection_where {
         "start_ms >= ?1 AND start_ms < ?2 \
      AND (?3 IS NULL OR camera = ?3) AND (?4 IS NULL OR kind = ?4) \
      AND (?5 IS NULL OR EXISTS (SELECT 1 FROM json_each(events.objects) o \
-          WHERE json_extract(o.value, '$.label') IN (SELECT value FROM json_each(?5)))) \
+          WHERE json_extract(o.value, '$.label') IN (SELECT value FROM json_each(?5)) \
+          AND json_extract(o.value, '$.parked') IS NOT 1)) \
      AND (?6 IS NULL OR EXISTS (SELECT 1 FROM json_each(events.zones) z \
           WHERE z.value IN (SELECT value FROM json_each(?6))) \
           OR EXISTS (SELECT 1 FROM json_each(events.objects) o \
           WHERE json_extract(o.value, '$.zone') IN (SELECT value FROM json_each(?6)))) \
-     AND (?7 = 0 OR json_array_length(events.objects) = 0) \
+     AND (?7 = 0 OR NOT EXISTS (SELECT 1 FROM json_each(events.objects) o \
+          WHERE json_extract(o.value, '$.parked') IS NOT 1)) \
      AND (?8 IS NULL OR id IN (SELECT value FROM json_each(?8)))"
     };
 }
@@ -356,6 +358,8 @@ pub struct UserRecord {
     pub cameras: Option<Vec<String>>,
     /// The two-step login (TOTP) is on.
     pub totp: bool,
+    /// May talk through the cameras (a viewer; administrators always may).
+    pub talk: bool,
 }
 
 /// An API token of an account (its secret is never kept).
@@ -441,6 +445,7 @@ fn event_from_row(row: &SqliteRow) -> Result<DetectionEvent, DbError> {
         has_thumbnail: thumbnail.is_some(),
         objects: serde_json::from_str(&objects)?,
         journey: row.try_get("journey")?,
+        description: row.try_get("description")?,
     })
 }
 
@@ -522,6 +527,7 @@ impl Database {
             has_thumbnail: false,
             objects: Vec::new(),
             journey: None,
+            description: None,
         })
     }
 
@@ -529,6 +535,16 @@ impl Database {
     pub async fn set_objects(&self, id: i64, objects: &[DetectedObject]) -> Result<(), DbError> {
         sqlx::query("UPDATE events SET objects = ? WHERE id = ?")
             .bind(serde_json::to_string(objects)?)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Stores the sentence describing event `id` (`None` removes it).
+    pub async fn set_description(&self, id: i64, description: Option<&str>) -> Result<(), DbError> {
+        sqlx::query("UPDATE events SET description = ? WHERE id = ?")
+            .bind(description)
             .bind(id)
             .execute(&self.pool)
             .await?;
@@ -611,7 +627,8 @@ impl Database {
              WHERE (?1 IS NULL OR camera = ?1) AND start_ms < ?3 AND COALESCE(end_ms, ?3) >= ?2 \
              AND (?5 IS NULL OR camera IN (SELECT value FROM json_each(?5))) \
              AND (?6 IS NULL OR EXISTS (SELECT 1 FROM json_each(events.objects) o \
-                  WHERE json_extract(o.value, '$.label') IN (SELECT value FROM json_each(?6)))) \
+                  WHERE json_extract(o.value, '$.label') IN (SELECT value FROM json_each(?6)) \
+                  AND json_extract(o.value, '$.parked') IS NOT 1)) \
              AND (?7 IS NULL OR EXISTS (SELECT 1 FROM json_each(events.zones) z \
                   WHERE z.value IN (SELECT value FROM json_each(?7))) \
                   OR EXISTS (SELECT 1 FROM json_each(events.objects) o \
@@ -824,7 +841,7 @@ impl Database {
     /// Every account, by name.
     pub async fn users(&self) -> Result<Vec<UserRecord>, DbError> {
         let rows =
-            sqlx::query("SELECT username, role, created_ms, cameras, totp_secret IS NOT NULL AS totp FROM users ORDER BY username")
+            sqlx::query("SELECT username, role, created_ms, cameras, totp_secret IS NOT NULL AS totp, talk FROM users ORDER BY username")
                 .fetch_all(&self.pool)
                 .await?;
         rows.iter()
@@ -835,6 +852,7 @@ impl Database {
                     created_ms: r.try_get("created_ms")?,
                     cameras: cameras_from_row(r)?,
                     totp: r.try_get("totp")?,
+                    talk: r.try_get::<i64, _>("talk")? != 0,
                 })
             })
             .collect()
@@ -860,6 +878,27 @@ impl Database {
         row.map_or(Ok(None), |r| cameras_from_row(&r))
     }
 
+    /// Whether an account was given the right to talk through the cameras
+    /// (false for an unknown account).
+    pub async fn user_talk(&self, username: &str) -> Result<bool, DbError> {
+        let row = sqlx::query("SELECT talk FROM users WHERE username = ?")
+            .bind(username)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map_or(Ok(false), |r| Ok(r.try_get::<i64, _>("talk")? != 0))
+    }
+
+    /// Gives or takes the right to talk through the cameras; false if the
+    /// account does not exist.
+    pub async fn set_user_talk(&self, username: &str, talk: bool) -> Result<bool, DbError> {
+        let done = sqlx::query("UPDATE users SET talk = ? WHERE username = ?")
+            .bind(i64::from(talk))
+            .bind(username)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
     /// Sets the cameras an account may see (`None`: all of them); false if
     /// the account does not exist.
     pub async fn set_user_cameras(
@@ -874,6 +913,35 @@ impl Database {
             .execute(&self.pool)
             .await?;
         Ok(done.rows_affected() == 1)
+    }
+
+    /// Lets every account limited to some cameras that sees `source` see
+    /// `copy` too (a camera made as a copy of it); how many accounts were
+    /// changed. Accounts that see every camera are left alone.
+    pub async fn copy_camera_access(&self, source: &str, copy: &str) -> Result<usize, DbError> {
+        let mut tx = self.pool.begin().await?;
+        let rows = sqlx::query("SELECT username, cameras FROM users WHERE cameras IS NOT NULL")
+            .fetch_all(&mut *tx)
+            .await?;
+        let mut changed = 0;
+        for row in &rows {
+            let Some(mut cameras) = cameras_from_row(row)? else {
+                continue;
+            };
+            if !cameras.iter().any(|c| c == source) || cameras.iter().any(|c| c == copy) {
+                continue;
+            }
+            cameras.push(copy.to_owned());
+            let username: String = row.try_get("username")?;
+            sqlx::query("UPDATE users SET cameras = ? WHERE username = ?")
+                .bind(serde_json::to_string(&cameras)?)
+                .bind(username)
+                .execute(&mut *tx)
+                .await?;
+            changed += 1;
+        }
+        tx.commit().await?;
+        Ok(changed)
     }
 
     /// Creates an account; false if the name is taken.
@@ -927,6 +995,37 @@ impl Database {
             .execute(&self.pool)
             .await?;
         let done = sqlx::query("DELETE FROM users WHERE username = ?")
+            .bind(username)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// The last release whose « Quoi de neuf » the account has seen: `None`
+    /// when there is no such account, `Some(None)` when it has seen none.
+    pub async fn user_seen_version(
+        &self,
+        username: &str,
+    ) -> Result<Option<Option<String>>, DbError> {
+        let row = sqlx::query("SELECT last_seen_version FROM users WHERE username = ?")
+            .bind(username)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(match row {
+            Some(r) => Some(r.try_get("last_seen_version")?),
+            None => None,
+        })
+    }
+
+    /// Records that the account has seen the « Quoi de neuf » of `version`;
+    /// false if it does not exist.
+    pub async fn set_user_seen_version(
+        &self,
+        username: &str,
+        version: &str,
+    ) -> Result<bool, DbError> {
+        let done = sqlx::query("UPDATE users SET last_seen_version = ? WHERE username = ?")
+            .bind(version)
             .bind(username)
             .execute(&self.pool)
             .await?;
@@ -1200,14 +1299,23 @@ impl Database {
     }
 
     /// The activity log, newest first: at most `limit` lines, older than the
-    /// line `before` when given (to read the next page).
-    pub async fn audit(&self, before: Option<i64>, limit: u32) -> Result<Vec<AuditEntry>, DbError> {
+    /// line `before` when given (to read the next page), whose action starts
+    /// with `prefix` when given (`mcp:`).
+    pub async fn audit(
+        &self,
+        before: Option<i64>,
+        limit: u32,
+        prefix: Option<&str>,
+    ) -> Result<Vec<AuditEntry>, DbError> {
         let rows = sqlx::query(
             "SELECT id, at_ms, username, client, action, status FROM audit \
-             WHERE (?1 IS NULL OR id < ?1) ORDER BY id DESC LIMIT ?2",
+             WHERE (?1 IS NULL OR id < ?1) \
+             AND (?3 IS NULL OR substr(action, 1, length(?3)) = ?3) \
+             ORDER BY id DESC LIMIT ?2",
         )
         .bind(before)
         .bind(i64::from(limit))
+        .bind(prefix)
         .fetch_all(&self.pool)
         .await?;
         rows.iter()
@@ -1259,6 +1367,7 @@ impl Database {
                 let mut labels: Vec<String> = serde_json::from_str::<Vec<DetectedObject>>(&objects)
                     .unwrap_or_default()
                     .into_iter()
+                    .filter(|o| o.counts())
                     .map(|o| o.label)
                     .collect();
                 labels.sort_unstable();
@@ -1857,10 +1966,32 @@ mod tests {
             zone: Some("Allée".into()),
             plate: None,
             plate_owner: None,
+            by_camera: false,
+            parked: false,
         };
         db.set_objects(e1.id, std::slice::from_ref(&person))
             .await
             .expect("objects");
+        assert_eq!(
+            db.event(e1.id)
+                .await
+                .expect("event")
+                .expect("e1")
+                .description,
+            None
+        );
+        db.set_description(e1.id, Some("Une personne sonne."))
+            .await
+            .expect("description");
+        assert_eq!(
+            db.event(e1.id)
+                .await
+                .expect("event")
+                .expect("e1")
+                .description
+                .as_deref(),
+            Some("Une personne sonne.")
+        );
         let e2 = db
             .start_event(&cam("b"), EventKind::Motion, 10_000, 0.2, &[])
             .await
@@ -1927,6 +2058,8 @@ mod tests {
             zone: None,
             plate: Some("AB123CD".into()),
             plate_owner: None,
+            by_camera: false,
+            parked: false,
         };
         db.set_objects(e2.id, &[car]).await.expect("objects");
         let by_plate = |plate: &str| EventFilter {
@@ -2105,6 +2238,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_seen_version_is_kept_per_account() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let db = Database::open(dir.path()).await.expect("open");
+        assert!(db.create_user("bob", "h", "viewer", 1).await.expect("new"));
+        assert_eq!(db.user_seen_version("bob").await.expect("none"), Some(None));
+        assert_eq!(db.user_seen_version("nobody").await.expect("unknown"), None);
+        assert!(
+            db.set_user_seen_version("bob", "2026.12.02")
+                .await
+                .expect("set")
+        );
+        assert!(
+            !db.set_user_seen_version("nobody", "2026.12.02")
+                .await
+                .expect("unknown")
+        );
+        assert_eq!(
+            db.user_seen_version("bob").await.expect("seen"),
+            Some(Some("2026.12.02".to_owned()))
+        );
+    }
+
+    #[tokio::test]
     async fn viewers_can_be_limited_to_some_cameras() {
         let dir = tempfile::tempdir().expect("tmp");
         let db = Database::open(dir.path()).await.expect("open");
@@ -2167,6 +2323,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_right_to_talk_is_kept_per_account() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let db = Database::open(dir.path()).await.expect("open");
+        assert!(db.create_user("bob", "h", "viewer", 1).await.expect("new"));
+        assert!(!db.user_talk("bob").await.expect("no right at first"));
+        assert!(!db.users().await.expect("list")[0].talk);
+        assert!(db.set_user_talk("bob", true).await.expect("given"));
+        assert!(db.user_talk("bob").await.expect("right"));
+        assert!(db.users().await.expect("list")[0].talk);
+        assert!(!db.set_user_talk("nobody", true).await.expect("unknown"));
+        assert!(!db.user_talk("nobody").await.expect("unknown"));
+        assert!(db.set_user_talk("bob", false).await.expect("taken"));
+        assert!(!db.user_talk("bob").await.expect("no right"));
+    }
+
+    #[tokio::test]
+    async fn a_copied_camera_is_seen_by_the_viewers_of_its_source() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let db = Database::open(dir.path()).await.expect("open");
+        for name in ["all", "jardin", "garage", "both"] {
+            assert!(db.create_user(name, "h", "viewer", 1).await.expect("new"));
+        }
+        let set = |cams: &[&str]| cams.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>();
+        db.set_user_cameras("jardin", Some(&set(&["jardin"])))
+            .await
+            .expect("jardin");
+        db.set_user_cameras("garage", Some(&set(&["garage"])))
+            .await
+            .expect("garage");
+        db.set_user_cameras("both", Some(&set(&["jardin", "jardin-2"])))
+            .await
+            .expect("both");
+        assert_eq!(
+            db.copy_camera_access("jardin", "jardin-2")
+                .await
+                .expect("copy"),
+            1
+        );
+        assert_eq!(db.user_cameras("all").await.expect("all"), None);
+        assert_eq!(
+            db.user_cameras("jardin").await.expect("jardin"),
+            Some(set(&["jardin", "jardin-2"]))
+        );
+        assert_eq!(
+            db.user_cameras("garage").await.expect("garage"),
+            Some(set(&["garage"]))
+        );
+        assert_eq!(
+            db.user_cameras("both").await.expect("both"),
+            Some(set(&["jardin", "jardin-2"]))
+        );
+    }
+
+    #[tokio::test]
     async fn activity_log_pages_and_is_purged() {
         let dir = tempfile::tempdir().expect("tmp");
         let db = Database::open(dir.path()).await.expect("open");
@@ -2180,13 +2390,13 @@ mod tests {
                 .await
                 .expect("add");
         }
-        let page = db.audit(None, 3).await.expect("page");
+        let page = db.audit(None, 3, None).await.expect("page");
         assert_eq!(
             page.iter().map(|e| e.at_ms).collect::<Vec<_>>(),
             [40, 30, 20]
         );
         assert_eq!((page[2].username.as_deref(), page[2].status), (None, 401));
-        let next = db.audit(Some(page[2].id), 3).await.expect("next");
+        let next = db.audit(Some(page[2].id), 3, None).await.expect("next");
         assert_eq!(next.len(), 1);
         assert_eq!(
             (next[0].username.as_deref(), next[0].action.as_str()),
@@ -2195,7 +2405,7 @@ mod tests {
         // Older than 15 ms goes, then everything but the 2 most recent.
         assert_eq!(db.purge_audit(15, 100).await.expect("old"), 1);
         assert_eq!(db.purge_audit(0, 2).await.expect("many"), 1);
-        let left = db.audit(None, 10).await.expect("left");
+        let left = db.audit(None, 10, None).await.expect("left");
         assert_eq!(left.iter().map(|e| e.at_ms).collect::<Vec<_>>(), [40, 30]);
     }
 
@@ -2568,6 +2778,8 @@ mod tests {
                     zone: None,
                     plate: None,
                     plate_owner: None,
+                    by_camera: false,
+                    parked: false,
                 };
                 db.set_objects(e.id, std::slice::from_ref(&object))
                     .await
@@ -2713,6 +2925,16 @@ mod tests {
             ignore_specks: false,
             objects_required: false,
             drop_video_without_objects: false,
+            onvif_detections: Vec::new(),
+            detected_by: rustnvr_core::DetectedBy::Rustnvr,
+            no_ai: false,
+            keep_counts: false,
+            confirm_people: false,
+            ignore_parked: false,
+            motion_while_turning: false,
+            vision: false,
+            vision_objects: Vec::new(),
+            vision_check: false,
         };
         db.set_motion_settings(&cam("a"), &s).await.expect("set");
         db.set_motion_settings(&cam("a"), &s).await.expect("upsert");

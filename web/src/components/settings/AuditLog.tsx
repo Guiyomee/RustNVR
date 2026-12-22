@@ -50,9 +50,13 @@ const ACTIONS: [RegExp, (m: RegExpMatchArray) => string][] = [
   [/^POST \/backup\/restore$/, () => t('auditLog.configurationRestored')],
   [/^POST \/protected$/, () => t('auditLog.recordingsProtected')],
   [/^DELETE \/protected\/.+$/, () => t('auditLog.protectionRemoved')],
+  [/^POST \/cameras\/([^/]+)\/events$/, (m) => t('auditLog.manualEventM', { m: m[1] })],
+  [/^PUT \/mcp\/settings$/, () => t('auditLog.mcpSettingsChanged')],
+  [/^mcp:(.+)$/, (m) => t('auditLog.mcpToolM', { m: m[1] })],
 ]
 
-function describe(action: string): string {
+/** An action of the log in words (the MCP settings list their own lines too). */
+export function describeAction(action: string): string {
   for (const [pattern, text] of ACTIONS) {
     const m = action.match(pattern)
     if (m) return text(m)
@@ -60,7 +64,8 @@ function describe(action: string): string {
   return action
 }
 
-function Result({ entry }: { entry: AuditEntry }) {
+/** Done, refused or failed, as a badge. */
+export function AuditResult({ entry }: { entry: AuditEntry }) {
   if (entry.status < 400) return <Badge tone="ok">{t('auditLog.done')}</Badge>
   if (entry.status === 401 || entry.status === 403) return <Badge tone="err">{t('auditLog.refused')}</Badge>
   return <Badge tone="warn">{t('auditLog.failedStatus', { status: entry.status })}</Badge>
@@ -130,8 +135,8 @@ export function AuditLog() {
                 <tr key={e.id}>
                   <td className="whitespace-nowrap px-3 py-2 text-muted">{formatDateTime(e.at_ms)}</td>
                   <td className="px-3 py-2 font-medium">{e.username ?? '—'}</td>
-                  <td className="px-3 py-2" title={e.action}>{describe(e.action)}</td>
-                  <td className="px-3 py-2"><Result entry={e} /></td>
+                  <td className="px-3 py-2" title={e.action}>{describeAction(e.action)}</td>
+                  <td className="px-3 py-2"><AuditResult entry={e} /></td>
                   <td className="whitespace-nowrap px-3 py-2 text-muted"><code>{e.client || '—'}</code></td>
                 </tr>
               ))}

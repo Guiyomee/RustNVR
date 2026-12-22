@@ -25,6 +25,8 @@ pub mod journeys;
 mod languages;
 mod live;
 pub mod logs;
+mod mcp;
+mod onvif;
 mod playback;
 pub mod power;
 mod preview;
@@ -34,14 +36,18 @@ mod recordings;
 mod replay;
 mod routes;
 mod self_update;
+mod sounds;
+mod speech;
 mod state;
 mod stats;
 pub mod storage;
+pub(crate) mod talk;
 pub mod timelapse;
 pub mod tls;
 pub mod totp;
 pub mod transcode;
 mod usage;
+pub mod whats_new;
 mod ws;
 
 pub use control::{
@@ -50,10 +56,12 @@ pub use control::{
     BackupRestored, CameraInput, CaptureDay, CapturePicture, CaptureSelection, CapturesSelected,
     ControlError, CoralView, DestinationInput, IntelChipView, MqttInput, MqttView, NvidiaCardView,
     NvrControl, ReplayPicture, ReplayResult, RestreamInput, RestreamView, SettingsInput,
-    SettingsView, StreamInput, WebhookTestResult,
+    SettingsView, SpeechStatus, StreamInput, VisionModelsInput, VisionModelsView,
+    WebhookTestResult,
 };
 pub use event_clips::EVENT_CLIPS_DIR;
 pub use routes::router;
+pub use sounds::SoundInfo;
 pub use state::{ApiState, CameraEditInfo, CameraSource, DestinationInfo, StreamSource};
 pub use transcode::LiveSettings;
 

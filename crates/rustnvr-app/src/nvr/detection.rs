@@ -1,6 +1,7 @@
 //! Motion detection events (database, thumbnails, notifications), detection
 //! settings and the MQTT client.
 
+use super::onvif_events::CameraDetection;
 use super::{Controller, Shared, State};
 use crate::captures::Capture;
 use crate::{ai_store, mqtt_store};
@@ -20,7 +21,7 @@ use rustnvr_core::{
 use rustnvr_motion::MotionOptions;
 use rustnvr_motion::{MotionUpdate, boxed_jpeg, snapshot_jpeg};
 use rustnvr_mqtt::{
-    BoxFuture, CameraView, MqttHandle, MqttSettings, NvrView, SystemView, spawn_mqtt,
+    BoxFuture, CameraView, MqttHandle, MqttSettings, NvrView, SoundView, SystemView, spawn_mqtt,
 };
 use rustnvr_remote::{RemoteTarget, S3Target, SftpTarget, spawn_uploader};
 use rustnvr_storage::Database;
@@ -88,23 +89,48 @@ enum EventUpdate {
         id: i64,
         objects: Vec<DetectedObject>,
     },
+    /// The vision model described the event (stored), from `picture`.
+    Description {
+        camera: CameraId,
+        id: i64,
+        description: String,
+        picture: Bytes,
+    },
 }
 
 /// Writes detections to the database and announces them, until every
 /// detection has stopped (the channel closes).
+///
+/// A camera has one event at a time: what it detects itself (its chosen
+/// ONVIF detections, `camera`) joins the motion event going on, and the
+/// other way round; the event ends when both have ended.
 pub(super) async fn run_events(
     shared: Arc<Shared>,
     db: Database,
     mut updates: mpsc::Receiver<MotionUpdate>,
     mut manual: mpsc::Receiver<Manual>,
+    mut detected: mpsc::Receiver<CameraDetection>,
 ) {
     let (thumb_tx, mut thumbs) = mpsc::channel::<EventUpdate>(16);
+    // Events whose pictures are being analysed, to look again at once.
+    let looks = Looks::default();
     let mut ongoing: HashMap<CameraId, DetectionEvent> = HashMap::new();
-    // Motion started outside the schedule of its camera: ignored to its end.
+    // Motion started outside the schedule of its camera, or while it turns:
+    // ignored to its end.
     let mut off_schedule: std::collections::HashSet<CameraId> = Default::default();
+    // Cameras whose motion is on (in their event).
+    let mut moving: std::collections::HashSet<CameraId> = Default::default();
+    // Cameras detecting something themselves (in their event), and those
+    // that started outside their schedule (ignored to the end).
+    let mut detecting: std::collections::HashSet<CameraId> = Default::default();
+    let mut detecting_off_schedule: std::collections::HashSet<CameraId> = Default::default();
     // Events of cameras with `objects_required`, not announced until the
     // recognition finds an object in them (removed if it never does).
     let mut silent: std::collections::HashSet<i64> = Default::default();
+    // What cameras with zones detected themselves (person, vehicle, animal)
+    // in an event, held back until the recognition finds it in a zone
+    // ([`zone_decides`]).
+    let mut waiting: HashMap<i64, Vec<DetectedObject>> = HashMap::new();
     // Manual events: their timers end them here.
     let (end_tx, mut ends) = mpsc::channel::<(CameraId, i64)>(16);
     let mut open_manual: HashMap<i64, CameraId> = HashMap::new();
@@ -127,16 +153,44 @@ pub(super) async fn run_events(
                         debug!(%camera, "motion outside the schedule: ignored");
                         off_schedule.insert(camera);
                     }
+                    MotionUpdate::Started { camera, .. } if turning(&shared, &camera).await => {
+                        debug!(%camera, "motion while the camera turns: ignored");
+                        off_schedule.insert(camera);
+                    }
                     MotionUpdate::Ended { camera, .. } if off_schedule.remove(&camera) => {}
                     MotionUpdate::Crossing { camera, line, .. }
                         if !scheduled(&camera_settings(&shared, &camera).await.schedule) =>
                     {
                         debug!(%camera, line, "crossing outside the schedule: ignored");
                     }
+                    MotionUpdate::Crossing { camera, line, .. } if turning(&shared, &camera).await => {
+                        debug!(%camera, line, "crossing while the camera turns: ignored");
+                    }
                     MotionUpdate::Started { camera, start_ms, score, zones } => {
                         // Recording first: the database must not delay it.
                         if let Some(t) = shared.engine.trigger(&camera) {
                             t.hold();
+                        }
+                        moving.insert(camera.clone());
+                        // The camera's own detection opened the event: the
+                        // motion joins it.
+                        if let Some(e) = ongoing.get_mut(&camera) {
+                            e.score = e.score.max(score);
+                            e.zones = zones;
+                            if let Err(err) = db.update_event(e).await {
+                                warn!(%camera, error = %err, "cannot update event");
+                            }
+                            debug!(%camera, id = e.id, "motion joins the event of the camera");
+                            // New motion while nothing is recognized yet (the
+                            // camera keeps one long detection): pictures of it
+                            // now, not at the next slow look.
+                            if !any_counts(&e.objects) && shared.ai().is_some() && !looks.again(e.id) {
+                                tokio::spawn(take_thumbnail(shared.clone(), db.clone(), e.clone(), thumb_tx.clone(), looks.clone()));
+                            }
+                            if !silent.contains(&e.id) {
+                                announce(e);
+                            }
+                            continue;
                         }
                         match db.start_event(&camera, EventKind::Motion, start_ms, score, &zones).await {
                             Ok(e) => {
@@ -146,7 +200,7 @@ pub(super) async fn run_events(
                                 } else {
                                     announce(&e);
                                 }
-                                tokio::spawn(take_thumbnail(shared.clone(), db.clone(), e.clone(), thumb_tx.clone()));
+                                tokio::spawn(take_thumbnail(shared.clone(), db.clone(), e.clone(), thumb_tx.clone(), looks.clone()));
                                 ongoing.insert(camera, e);
                             }
                             Err(err) => warn!(%camera, error = %err, "cannot record motion event"),
@@ -164,6 +218,18 @@ pub(super) async fn run_events(
                         }
                     }
                     MotionUpdate::Ended { camera, end_ms, score, zones } => {
+                        moving.remove(&camera);
+                        // The camera still detects something: the event goes on.
+                        if detecting.contains(&camera) {
+                            if let Some(e) = ongoing.get_mut(&camera) {
+                                e.score = score;
+                                e.zones = zones;
+                                if let Err(err) = db.update_event(e).await {
+                                    warn!(%camera, error = %err, "cannot update event");
+                                }
+                            }
+                            continue;
+                        }
                         if let Some(t) = shared.engine.trigger(&camera) {
                             let post = post_roll_ms(&shared);
                             t.release_at(end_ms.saturating_add(post));
@@ -244,7 +310,7 @@ pub(super) async fn run_events(
                     Ok(e) => {
                         info!(%camera, id = e.id, seconds, "manual event started");
                         announce(&e);
-                        tokio::spawn(take_thumbnail(shared.clone(), db.clone(), e.clone(), thumb_tx.clone()));
+                        tokio::spawn(take_thumbnail(shared.clone(), db.clone(), e.clone(), thumb_tx.clone(), looks.clone()));
                         open_manual.insert(e.id, camera.clone());
                         let end_tx = end_tx.clone();
                         let id = e.id;
@@ -260,6 +326,108 @@ pub(super) async fn run_events(
                     }
                 }
             }
+            Some(CameraDetection { camera, active, labels, at_ms }) = detected.recv() => {
+                if !active {
+                    detecting_off_schedule.remove(&camera);
+                    if !detecting.remove(&camera) || moving.contains(&camera) {
+                        // Ignored, or the motion goes on: it ends the event.
+                        continue;
+                    }
+                    let post = post_roll_ms(&shared);
+                    if let Some(t) = shared.engine.trigger(&camera) {
+                        t.release_at(at_ms.saturating_add(post));
+                        if let Some(until) = manual_until.get(&camera) {
+                            t.extend_to(until.saturating_add(post));
+                        }
+                    }
+                    let Some(mut e) = ongoing.remove(&camera) else { continue };
+                    e.end_ms = Some(at_ms.max(e.start_ms));
+                    if let Err(err) = db.update_event(&e).await {
+                        warn!(%camera, error = %err, "cannot update event");
+                    }
+                    if silent.remove(&e.id) {
+                        // Nothing recognized in it: not an event.
+                        match db.delete_event(e.id).await {
+                            Ok(_) => info!(%camera, id = e.id, "detection of the camera without any object: no event"),
+                            Err(err) => warn!(%camera, id = e.id, error = %err, "cannot remove detection without objects"),
+                        }
+                        continue;
+                    }
+                    info!(%camera, id = e.id, duration_s = (at_ms - e.start_ms) / 1000, "detection of the camera ended");
+                    announce(&e);
+                    continue;
+                }
+                if detecting_off_schedule.contains(&camera) {
+                    continue;
+                }
+                let first = !detecting.contains(&camera);
+                if first && !scheduled(&camera_settings(&shared, &camera).await.schedule) {
+                    debug!(%camera, "detection of the camera outside the schedule: ignored");
+                    detecting_off_schedule.insert(camera);
+                    continue;
+                }
+                if first && let Some(t) = shared.engine.trigger(&camera) {
+                    t.hold();
+                }
+                detecting.insert(camera.clone());
+                let found: Vec<DetectedObject> = labels.iter().copied().map(camera_object).collect();
+                // With zones, what the recognition can check waits for it.
+                let settings = camera_settings(&shared, &camera).await;
+                let ai_on = shared.ai().is_some() && !settings.no_ai;
+                let confirmed_by = ongoing.get(&camera).map(|e| e.objects.as_slice()).unwrap_or_default();
+                let (found, held) = hold_back(found, &settings, ai_on, confirmed_by);
+                waiting.retain(|id, _| ongoing.values().any(|e| e.id == *id));
+                if !held.is_empty() {
+                    let labels: Vec<&str> = held.iter().map(|o| o.label.as_str()).collect();
+                    debug!(%camera, objects = ?labels, "detection of the camera waiting for the recognition in a zone");
+                }
+                if let Some(e) = ongoing.get_mut(&camera) {
+                    add_camera_objects(waiting.entry(e.id).or_default(), held);
+                    // The event going on (motion) gets what the camera saw.
+                    if add_camera_objects(&mut e.objects, found) {
+                        if let Err(err) = db.set_objects(e.id, &e.objects).await {
+                            warn!(%camera, error = %err, "cannot store the objects of the camera");
+                        }
+                        if silent.remove(&e.id) {
+                            info!(%camera, id = e.id, "object detected by the camera: the event is announced");
+                        }
+                    }
+                    if first {
+                        debug!(%camera, id = e.id, "detection of the camera joins the event");
+                    }
+                    if !silent.contains(&e.id) {
+                        announce(e);
+                    }
+                    continue;
+                }
+                if !first {
+                    // Its event could not be stored.
+                    continue;
+                }
+                match db.start_event(&camera, EventKind::Camera, at_ms, 0.0, &[]).await {
+                    Ok(mut e) => {
+                        add_camera_objects(&mut e.objects, found);
+                        if !held.is_empty() {
+                            waiting.insert(e.id, held);
+                        }
+                        if !e.objects.is_empty()
+                            && let Err(err) = db.set_objects(e.id, &e.objects).await
+                        {
+                            warn!(%camera, error = %err, "cannot store the objects of the camera");
+                        }
+                        let labels: Vec<&str> = e.objects.iter().map(|o| o.label.as_str()).collect();
+                        info!(%camera, id = e.id, objects = ?labels, "detection of the camera started");
+                        if e.objects.is_empty() && objects_required(&shared, &camera).await {
+                            silent.insert(e.id);
+                        } else {
+                            announce(&e);
+                        }
+                        tokio::spawn(take_thumbnail(shared.clone(), db.clone(), e.clone(), thumb_tx.clone(), looks.clone()));
+                        ongoing.insert(camera, e);
+                    }
+                    Err(err) => warn!(%camera, error = %err, "cannot record the detection of the camera"),
+                }
+            }
             Some((camera, id)) = ends.recv() => {
                 let now = jiff::Timestamp::now().as_millisecond();
                 if manual_until.get(&camera).is_some_and(|until| *until <= now) {
@@ -271,38 +439,201 @@ pub(super) async fn run_events(
             }
             Some(update) = thumbs.recv() => {
                 // Announced from here so that it never overtakes the end of the event.
-                let (camera, id, objects) = match update {
-                    EventUpdate::Thumbnail { camera, id } => (camera, id, None),
-                    EventUpdate::Objects { camera, id, objects } => (camera, id, Some(objects)),
+                let (camera, id, objects, description, picture) = match update {
+                    EventUpdate::Thumbnail { camera, id } => (camera, id, None, None, None),
+                    EventUpdate::Objects { camera, id, objects } => (camera, id, Some(objects), None, None),
+                    EventUpdate::Description { camera, id, description, picture } => {
+                        (camera, id, None, Some(description), Some(picture))
+                    }
                 };
                 let current = match ongoing.get_mut(&camera).filter(|e| e.id == id) {
                     Some(e) => {
                         e.has_thumbnail = true;
+                        if description.is_some() {
+                            e.description = description;
+                        }
                         if let Some(objects) = objects {
+                            // What the camera detected itself stays, and
+                            // what waited for the recognition in a zone
+                            // comes in once found there.
+                            let mut by_camera: Vec<DetectedObject> =
+                                e.objects.iter().filter(|o| o.by_camera).cloned().collect();
+                            if let Some(held) = waiting.get_mut(&e.id) {
+                                let (now, still) = hold_back_again(std::mem::take(held), &objects);
+                                *held = still;
+                                if !now.is_empty() {
+                                    let labels: Vec<&str> = now.iter().map(|o| o.label.as_str()).collect();
+                                    debug!(%camera, id = e.id, objects = ?labels, "detection of the camera confirmed in a zone");
+                                }
+                                by_camera.extend(now);
+                            }
                             e.objects = objects;
+                            if add_camera_objects(&mut e.objects, by_camera)
+                                && let Err(err) = db.set_objects(e.id, &e.objects).await
+                            {
+                                warn!(%camera, error = %err, "cannot store recognized objects");
+                            }
                         }
                         Some(e.clone())
                     }
                     None => db.event(id).await.ok().flatten(),
                 };
                 if let Some(e) = current {
-                    // An event held back shows up with its first object.
-                    if silent.contains(&e.id) && !e.objects.is_empty() {
+                    // An event held back shows up with its first object (a
+                    // parked vehicle is not one).
+                    if silent.contains(&e.id) && any_counts(&e.objects) {
                         silent.remove(&e.id);
                         info!(%camera, id = e.id, "object recognized: the event is announced");
                     }
                     if !silent.contains(&e.id) {
                         announce(&e);
+                        // The sentence and the picture it was written from
+                        // (the « description » webhooks).
+                        if let Some(picture) = picture {
+                            let _ = shared.engine.events.send(NvrEvent::Described { event: e, picture });
+                        }
                     }
                 }
             }
         }
     }
-    // Stopping: the manual events end now.
+    // Stopping: the manual events end now, and those the camera's own
+    // detection kept open.
     let now = jiff::Timestamp::now().as_millisecond();
     for id in open_manual.into_keys() {
         end_manual(&db, id, now, &announce).await;
     }
+    for (_, e) in ongoing {
+        let without_objects = silent.contains(&e.id);
+        if let Some(e) = end_at_stop(&db, e, now, without_objects).await {
+            announce(&e);
+        }
+    }
+}
+
+/// Ends event `e` at `now` when RustNVR stops; one held back for want of
+/// objects (`without_objects`) is removed instead. Ended first either way:
+/// the database keeps an event still going on, which would then be closed
+/// at the next start and stay, empty. The event to announce, if kept.
+async fn end_at_stop(
+    db: &Database,
+    mut e: DetectionEvent,
+    now: i64,
+    without_objects: bool,
+) -> Option<DetectionEvent> {
+    e.end_ms = Some(now.max(e.start_ms));
+    if let Err(err) = db.update_event(&e).await {
+        warn!(camera = %e.camera, error = %err, "cannot end event");
+    }
+    if !without_objects {
+        return Some(e);
+    }
+    match db.delete_event(e.id).await {
+        Ok(_) => {
+            info!(camera = %e.camera, id = e.id, "event without any object at the stop: removed")
+        }
+        Err(err) => {
+            warn!(camera = %e.camera, id = e.id, error = %err, "cannot remove event without objects")
+        }
+    }
+    None
+}
+
+/// An object detected by the camera itself (`person`, `animal`…).
+fn camera_object(label: &str) -> DetectedObject {
+    DetectedObject {
+        label: label.to_owned(),
+        score: 1.0,
+        bbox: None,
+        zone: None,
+        plate: None,
+        plate_owner: None,
+        by_camera: true,
+        parked: false,
+    }
+}
+
+/// Adds to `objects` those of `found` (detected by the camera) it does not
+/// have yet; whether it changed.
+fn add_camera_objects(objects: &mut Vec<DetectedObject>, found: Vec<DetectedObject>) -> bool {
+    let mut changed = false;
+    for o in found {
+        if !objects.iter().any(|k| k.by_camera && k.label == o.label) {
+            objects.push(o);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Labels of the object recognition that confirm what a camera reports
+/// itself as `label`; `None` for what the recognition cannot see (a
+/// visitor ringing, a face, a package).
+fn recognized_as(label: &str) -> Option<&'static [&'static str]> {
+    match label {
+        "person" => Some(&["person"]),
+        "vehicle" => Some(&["car", "truck", "bus", "motorcycle", "bicycle"]),
+        "animal" => Some(&["dog", "cat", "bird", "horse", "sheep", "cow"]),
+        _ => None,
+    }
+}
+
+/// Whether the zones of RustNVR decide about what the camera reports
+/// itself as `label`: the camera has zones, the recognition runs on it
+/// (`ai_on`), and one of the objects it would confirm with counts for the
+/// camera. The camera says only that someone is there, not where: a
+/// passer-by in the street counts only once the recognition finds them in
+/// a zone.
+fn zone_decides(settings: &MotionSettings, ai_on: bool, label: &str) -> bool {
+    ai_on
+        && !settings.zones.is_empty()
+        && recognized_as(label).is_some_and(|labels| {
+            labels
+                .iter()
+                .any(|l| settings.objects.is_empty() || settings.objects.iter().any(|o| o == l))
+        })
+}
+
+/// Whether `objects` (those of an event) hold one recognized by RustNVR
+/// that confirms the camera's `label`: placed already, so in a zone that
+/// accepts it.
+fn found_in_zone(objects: &[DetectedObject], label: &str) -> bool {
+    recognized_as(label).is_some_and(|labels| {
+        objects
+            .iter()
+            .any(|o| !o.by_camera && o.counts() && labels.contains(&o.label.as_str()))
+    })
+}
+
+/// What the camera reports itself (`found`): what counts now, and what
+/// waits for the recognition to find it in a zone ([`zone_decides`]) —
+/// unless the event's `objects` show it there already.
+fn hold_back(
+    found: Vec<DetectedObject>,
+    settings: &MotionSettings,
+    ai_on: bool,
+    objects: &[DetectedObject],
+) -> (Vec<DetectedObject>, Vec<DetectedObject>) {
+    found
+        .into_iter()
+        .partition(|o| !zone_decides(settings, ai_on, &o.label) || found_in_zone(objects, &o.label))
+}
+
+/// What waited (`held`): what the newly recognized `objects` confirm, and
+/// what still waits.
+fn hold_back_again(
+    held: Vec<DetectedObject>,
+    objects: &[DetectedObject],
+) -> (Vec<DetectedObject>, Vec<DetectedObject>) {
+    held.into_iter()
+        .partition(|o| found_in_zone(objects, &o.label))
+}
+
+/// Whether the motion seen on `camera` is ignored now: it turns, or turned
+/// a moment ago, and does not keep that motion (`motion_while_turning`).
+async fn turning(shared: &Shared, camera: &CameraId) -> bool {
+    shared.turning.turning(camera.as_str())
+        && !camera_settings(shared, camera).await.motion_while_turning
 }
 
 /// Whether motion on `camera` makes an event only once the recognition
@@ -404,7 +735,7 @@ pub(super) async fn run_schedules(shared: Arc<Shared>, cancel: CancellationToken
             let Some(settings) = state
                 .motion
                 .get(&id)
-                .filter(|s| s.enabled && !s.schedule.is_empty())
+                .filter(|s| s.motion_analysed() && !s.schedule.is_empty())
                 .cloned()
             else {
                 continue;
@@ -520,6 +851,10 @@ async fn crossing(
     };
     let ai = if geometry.objects.is_empty() {
         None
+    } else if settings.no_ai {
+        // Objects asked at the line, but nothing may recognize them here.
+        debug!(%camera, line, "crossing not checked: recognition off for this camera");
+        return;
     } else {
         shared.ai()
     };
@@ -797,12 +1132,65 @@ pub(super) async fn run_presence_midnight(shared: Arc<Shared>, cancel: Cancellat
     }
 }
 
+/// Events whose pictures are being analysed ([`recognize`]): a nudge makes
+/// the analysis start a new series of pictures at once.
+#[derive(Clone, Default)]
+struct Looks(Arc<std::sync::Mutex<HashMap<i64, Arc<tokio::sync::Notify>>>>);
+
+impl Looks {
+    /// Asks the analysis of `event` for a new series of pictures now; false
+    /// when none is going on.
+    fn again(&self, event: i64) -> bool {
+        let looks = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match looks.get(&event) {
+            Some(nudge) => {
+                nudge.notify_one();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Registers the analysis of `event`, until the guard is dropped.
+    fn watch(&self, event: i64) -> (Arc<tokio::sync::Notify>, LookGuard) {
+        let nudge = Arc::new(tokio::sync::Notify::new());
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(event, nudge.clone());
+        (
+            nudge,
+            LookGuard {
+                looks: self.clone(),
+                event,
+            },
+        )
+    }
+}
+
+/// Removes an analysis from [`Looks`] when it ends.
+struct LookGuard {
+    looks: Looks,
+    event: i64,
+}
+
+impl Drop for LookGuard {
+    fn drop(&mut self) {
+        self.looks
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.event);
+    }
+}
+
 /// Takes, stores and announces the thumbnail of an event.
 async fn take_thumbnail(
     shared: Arc<Shared>,
     db: Database,
     event: DetectionEvent,
     done: mpsc::Sender<EventUpdate>,
+    looks: Looks,
 ) {
     tokio::time::sleep(THUMBNAIL_DELAY).await;
     let tap = {
@@ -830,8 +1218,10 @@ async fn take_thumbnail(
                     id: event.id,
                 })
                 .await;
-            if let Some(ai) = shared.ai() {
-                recognize(&shared, &ai, &db, &event, &tap, jpeg, &done).await;
+            // Not for a camera whose recognition is off: only what the
+            // camera reports itself counts there.
+            if let Some(ai) = shared.ai().filter(|_| !settings.no_ai) {
+                recognize(&shared, &ai, &db, &event, &tap, jpeg, &done, &looks).await;
             }
         }
         Err(e) => debug!(camera = %event.camera, error = %e, "no thumbnail for event"),
@@ -843,8 +1233,14 @@ async fn take_thumbnail(
 /// recognized (a person entering the picture after the start of the motion),
 /// up to the configured number of pictures; then, if set, one picture every
 /// `watch` while the event still lasts (rain or wind can keep a motion going
-/// for minutes, and someone passing meanwhile must still be seen). The
-/// picture where objects are found becomes the thumbnail of the event.
+/// for minutes, and someone passing meanwhile must still be seen). A nudge
+/// through `looks` (new motion in a long detection of the camera) starts a
+/// new series at once. The picture where objects are first found becomes
+/// the thumbnail of the event. After that, with `watch` set, one picture
+/// every `watch` while the event lasts: a kind of object not seen yet in it
+/// (the person after the dog, in a camera's motion lasting an hour) is
+/// added to the event and announced.
+#[allow(clippy::too_many_arguments)]
 async fn recognize(
     shared: &Shared,
     ai: &rustnvr_ai::Analyzer,
@@ -853,15 +1249,25 @@ async fn recognize(
     tap: &LiveTap,
     thumbnail: Bytes,
     done: &mpsc::Sender<EventUpdate>,
+    looks: &Looks,
 ) {
+    let (nudge, _registered) = looks.watch(event.id);
     let (max_pictures, interval) = ai.schedule();
     let watch = ai.watch();
     // Objects chosen for this camera (empty: all those of the settings).
     let wanted = camera_settings(shared, &event.camera).await;
     let mut jpeg = thumbnail;
+    // Pictures analysed in all, and in the current series (a nudge starts
+    // a new one).
     let mut picture: u32 = 0;
+    let mut series: u32 = 0;
+    // Objects of the event so far (announced).
+    let mut known: Vec<DetectedObject> = Vec::new();
+    // The vision model has had its look at the event (`[ai.vision]`).
+    let mut looked = false;
     loop {
         picture += 1;
+        series += 1;
         let night = night_vision(shared, &event.camera).await;
         let started = std::time::Instant::now();
         let analysed = ai.analyze(&jpeg, night).await;
@@ -876,6 +1282,16 @@ async fn recognize(
         };
         let mut objects = place(found.clone(), &wanted);
         let ms = started.elapsed().as_millis() as u64;
+        // Vehicles standing where they stood in an earlier event: parked.
+        if wanted.ignore_parked {
+            shared.parked.mark(&event.camera, event.id, &mut objects);
+            shared.parked.learn(
+                &event.camera,
+                event.id,
+                jiff::Timestamp::now().as_millisecond(),
+                &super::parked::vehicles(&found),
+            );
+        }
         keep_picture(
             shared,
             &event.camera,
@@ -892,9 +1308,9 @@ async fn recognize(
                 kept: objects.iter().map(|o| o.label.clone()).collect(),
             },
         );
-        // Something small moving that nothing recognized covers: a closer
-        // look around it.
-        let closer = zoom_in(
+        // Small persons (far away) looked at again from closer, if the
+        // camera asks for it.
+        let mut objects = confirm_people(
             shared,
             ai,
             &event.camera,
@@ -902,14 +1318,79 @@ async fn recognize(
             picture,
             &wanted,
             night,
-            &objects,
+            objects,
         )
         .await;
+        // Something small moving that nothing recognized covers (a parked
+        // car does not): a closer look around it.
+        let counted: Vec<DetectedObject> = objects.iter().filter(|o| o.counts()).cloned().collect();
+        let mut closer = zoom_in(
+            shared,
+            ai,
+            &event.camera,
+            event.id,
+            picture,
+            &wanted,
+            night,
+            &counted,
+        )
+        .await;
+        if wanted.ignore_parked {
+            shared.parked.mark(&event.camera, event.id, &mut closer);
+        }
         objects.extend(closer);
+        let mut objects = new_kinds(&known, objects);
+        // The first picture with an object the camera wants described goes
+        // to the vision model: with the second opinion, before anything is
+        // announced (a person it does not see is left out); otherwise in
+        // the background, the description following the objects.
+        let mut description = None;
+        if !looked
+            && !any_counts(&known)
+            && wants_vision(&wanted, &objects)
+            && let Some(vision) = shared.vision()
+        {
+            looked = true;
+            if wanted.vision_check {
+                if let Some(answer) = ask_vision(
+                    &vision,
+                    &event.camera,
+                    event.id,
+                    &jpeg,
+                    vision_language(shared),
+                )
+                .await
+                {
+                    if answer.person == Some(false) && objects.iter().any(counted_person) {
+                        info!(camera = %event.camera, id = event.id, picture, "person not seen by the vision model: left out");
+                        objects.retain(|o| !counted_person(o));
+                    }
+                    if any_counts(&objects) {
+                        description = Some(answer.description).filter(|d| !d.is_empty());
+                    } else {
+                        // Nothing left: a later picture gets a new look.
+                        looked = false;
+                    }
+                }
+            } else {
+                let (db, done, camera, id) =
+                    (db.clone(), done.clone(), event.camera.clone(), event.id);
+                let (jpeg, language) = (jpeg.clone(), vision_language(shared));
+                tokio::spawn(async move {
+                    let Some(answer) = ask_vision(&vision, &camera, id, &jpeg, language).await
+                    else {
+                        return;
+                    };
+                    if !answer.description.is_empty() {
+                        store_description(&db, &done, camera, id, answer.description, jpeg).await;
+                    }
+                });
+            }
+        }
         if !objects.is_empty() {
             let labels: Vec<&str> = objects.iter().map(|o| o.label.as_str()).collect();
             info!(camera = %event.camera, id = event.id, picture, objects = ?labels, ms, "objects recognized");
-            if picture > 1 {
+            if picture > 1 && !any_counts(&known) && any_counts(&objects) {
                 // The thumbnail shows what was recognized (boxes match it).
                 if let Err(e) = db.set_thumbnail(event, &jpeg).await {
                     warn!(camera = %event.camera, error = %e, "cannot store event thumbnail");
@@ -925,7 +1406,8 @@ async fn recognize(
                 .unwrap_or_else(|e| e.into_inner())
                 .0
                 .plates;
-            if plates && super::plates::has_vehicle(&objects) {
+            // Not the plates of parked vehicles, read before.
+            if plates && super::plates::has_vehicle(&objects) && any_counts(&objects) {
                 super::plates::read(
                     shared,
                     &event.camera,
@@ -935,7 +1417,18 @@ async fn recognize(
                 )
                 .await;
             }
-            if let Err(e) = db.set_objects(event.id, &objects).await {
+            // With those found before, and what the camera detected
+            // itself.
+            let first = !any_counts(&known);
+            known.extend(objects.iter().cloned());
+            let mut stored = known.clone();
+            if let Ok(Some(now)) = db.event(event.id).await {
+                add_camera_objects(
+                    &mut stored,
+                    now.objects.into_iter().filter(|o| o.by_camera).collect(),
+                );
+            }
+            if let Err(e) = db.set_objects(event.id, &stored).await {
                 warn!(camera = %event.camera, error = %e, "cannot store recognized objects");
                 return;
             }
@@ -946,16 +1439,45 @@ async fn recognize(
                 .send(EventUpdate::Objects {
                     camera: event.camera.clone(),
                     id: event.id,
-                    objects,
+                    objects: known.clone(),
                 })
                 .await;
-            return;
+            if let Some(description) = description.take() {
+                store_description(
+                    db,
+                    done,
+                    event.camera.clone(),
+                    event.id,
+                    description,
+                    jpeg.clone(),
+                )
+                .await;
+            }
+            if !first {
+                debug!(camera = %event.camera, id = event.id, picture, "new kind of object in the event");
+            }
+        } else if !any_counts(&known) {
+            debug!(camera = %event.camera, id = event.id, picture, ms, "nothing recognized");
         }
-        debug!(camera = %event.camera, id = event.id, picture, ms, "nothing recognized");
-        let Some(wait) = next_picture(picture, max_pictures, interval, watch) else {
+        let next = if any_counts(&known) {
+            // Objects found: only the slow watch while the event lasts.
+            watch
+        } else {
+            // Nothing yet, or only parked vehicles: the series goes on.
+            next_picture(series, max_pictures, interval, watch)
+        };
+        let Some(wait) = next else {
             return;
         };
-        tokio::time::sleep(wait).await;
+        let again = tokio::select! {
+            () = tokio::time::sleep(wait) => false,
+            () = nudge.notified() => true,
+        };
+        if again {
+            // A new series: the pictures come at `interval` again.
+            debug!(camera = %event.camera, id = event.id, picture, "new motion: new pictures at once");
+            series = 0;
+        }
         // Stop with the event.
         match db.event(event.id).await {
             Ok(Some(e)) if e.end_ms.is_none() => {}
@@ -969,6 +1491,184 @@ async fn recognize(
             }
         };
     }
+}
+
+/// Whether the camera sends a picture with `objects` to the vision model:
+/// it asks for it, and one of the objects (not parked) is of a kind it
+/// chose (any kind when it chose none).
+fn wants_vision(wanted: &MotionSettings, objects: &[DetectedObject]) -> bool {
+    wanted.vision
+        && objects.iter().any(|o| {
+            o.counts()
+                && (wanted.vision_objects.is_empty() || wanted.vision_objects.contains(&o.label))
+        })
+}
+
+/// A person found by the recognition (not reported by the camera itself),
+/// that counts.
+fn counted_person(o: &DetectedObject) -> bool {
+    o.label == "person" && o.counts() && !o.by_camera
+}
+
+/// Language of the descriptions: that of RustNVR (Paramètres → Langue).
+fn vision_language(shared: &Shared) -> String {
+    shared
+        .general()
+        .language
+        .unwrap_or_else(|| crate::texts::DEFAULT_LANGUAGE.to_owned())
+}
+
+/// What the vision model says of `jpeg`; `None` (logged) when it cannot
+/// answer or the hourly limit is reached: the event goes on without it.
+async fn ask_vision(
+    vision: &rustnvr_ai::vision::Vision,
+    camera: &CameraId,
+    id: i64,
+    jpeg: &[u8],
+    language: String,
+) -> Option<rustnvr_ai::vision::VisionAnswer> {
+    let started = std::time::Instant::now();
+    match vision.look(jpeg, &language).await {
+        Ok(Some(answer)) => {
+            let ms = started.elapsed().as_millis() as u64;
+            info!(%camera, id, person = ?answer.person, ms, "event described by the vision model");
+            Some(answer)
+        }
+        Ok(None) => {
+            debug!(%camera, id, "hourly limit of the vision model reached: no description");
+            None
+        }
+        Err(e) => {
+            warn!(%camera, id, error = %e, "vision model failed");
+            None
+        }
+    }
+}
+
+/// Describes event `id` now with the vision model, from its picture (the
+/// interface, the API): the sentence, stored.
+pub(super) async fn describe_event(shared: &Arc<Shared>, id: i64) -> Result<String, ControlError> {
+    let vision = shared.vision().ok_or_else(|| {
+        ControlError::Invalid(
+            "aucun modèle de vision n'est réglé (Paramètres → Intelligence artificielle)".into(),
+        )
+    })?;
+    let db = shared
+        .database
+        .as_ref()
+        .ok_or_else(|| ControlError::Internal("no database".into()))?;
+    let path = db
+        .thumbnail_path(id)
+        .await
+        .map_err(|e| ControlError::Internal(e.to_string()))?
+        .ok_or_else(|| ControlError::NotFound(format!("no picture for event {id}")))?;
+    let jpeg = tokio::fs::read(&path)
+        .await
+        .map_err(|e| ControlError::Internal(format!("cannot read the event picture: {e}")))?;
+    match vision.look(&jpeg, &vision_language(shared)).await {
+        Ok(Some(answer)) if !answer.description.is_empty() => {
+            db.set_description(id, Some(&answer.description))
+                .await
+                .map_err(|e| ControlError::Internal(e.to_string()))?;
+            info!(id, "event described by the vision model on demand");
+            // The « description » webhooks, as for one written by itself.
+            if let Ok(Some(event)) = db.event(id).await {
+                let _ = shared.engine.events.send(NvrEvent::Described {
+                    event,
+                    picture: Bytes::from(jpeg),
+                });
+            }
+            Ok(answer.description)
+        }
+        Ok(Some(_)) => Err(ControlError::Invalid(
+            "le modèle de vision n'a rien répondu".into(),
+        )),
+        Ok(None) => Err(ControlError::Invalid(
+            "limite d'images par heure du modèle de vision atteinte".into(),
+        )),
+        Err(e) => Err(ControlError::Invalid(format!("modèle de vision : {e}"))),
+    }
+}
+
+/// The models of the vision service of `input` (the settings form): with
+/// the key typed in, or the stored one for the same service and address.
+pub(super) async fn vision_models(
+    shared: &Arc<Shared>,
+    input: rustnvr_api::VisionModelsInput,
+) -> Result<Vec<String>, ControlError> {
+    let previous = shared
+        .ai_settings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .0
+        .clone();
+    let mut asked = AiConfig {
+        vision: Some(rustnvr_core::config::VisionConfig {
+            provider: input.provider,
+            url: input.url.filter(|u| !u.trim().is_empty()),
+            // Not used to list; the settings need one.
+            model: "list".into(),
+            api_key: input.api_key.filter(|k| !k.is_empty()),
+            api_key_env: input.api_key_env.filter(|v| !v.trim().is_empty()),
+            timeout_seconds: 15,
+            prompt: None,
+            max_per_hour: 0,
+            keep_alive_minutes: 0,
+        }),
+        ..AiConfig::default()
+    };
+    keep_vision_key(&previous, &mut asked);
+    let Some(config) = asked.vision else {
+        return Err(ControlError::Internal("vision settings lost".into()));
+    };
+    let vision = rustnvr_ai::vision::Vision::from_config(&config, |n| std::env::var(n).ok())
+        .map_err(|e| ControlError::Invalid(format!("modèle de vision : {e}")))?;
+    vision
+        .models()
+        .await
+        .map_err(|e| ControlError::Invalid(format!("liste des modèles impossible : {e}")))
+}
+
+/// Stores the description of event `id` and announces it.
+async fn store_description(
+    db: &Database,
+    done: &mpsc::Sender<EventUpdate>,
+    camera: CameraId,
+    id: i64,
+    description: String,
+    picture: Bytes,
+) {
+    if let Err(e) = db.set_description(id, Some(&description)).await {
+        warn!(%camera, error = %e, "cannot store the event description");
+        return;
+    }
+    let _ = done
+        .send(EventUpdate::Description {
+            camera,
+            id,
+            description,
+            picture,
+        })
+        .await;
+}
+
+/// The objects of `found` of a kind (label) that `known` does not have
+/// yet: what a later picture of an event adds to it. A car driving away is
+/// new after the same car parked.
+fn new_kinds(known: &[DetectedObject], found: Vec<DetectedObject>) -> Vec<DetectedObject> {
+    found
+        .into_iter()
+        .filter(|o| {
+            !known
+                .iter()
+                .any(|k| k.label == o.label && k.parked == o.parked)
+        })
+        .collect()
+}
+
+/// Whether `objects` has one that counts (not a parked vehicle).
+fn any_counts(objects: &[DetectedObject]) -> bool {
+    objects.iter().any(DetectedObject::counts)
 }
 
 /// Width of the zoomed picture given to the AI: the square around the
@@ -1082,6 +1782,127 @@ async fn zoom_in(
     objects
 }
 
+/// A person whose box is at most this high (fraction of the picture) is
+/// small for `confirm_people`: someone far from the camera, a few dozen
+/// pixels once the picture is shrunk for the model. A person nearer is
+/// seen well enough on the whole picture.
+const SMALL_PERSON: f32 = 0.35;
+
+/// Whether `o` is a person recognized by RustNVR small enough to be looked
+/// at again (`confirm_people`).
+fn small_person(o: &DetectedObject) -> bool {
+    o.label == "person"
+        && !o.by_camera
+        && o.bbox.is_some_and(|[_, y1, _, y2]| y2 - y1 <= SMALL_PERSON)
+}
+
+/// Whether one of the objects `found` on the zoomed `region` is a person
+/// sharing some surface with `bbox` (fractions of the whole picture).
+fn person_found_again(found: &[DetectedObject], region: [f32; 4], bbox: [f32; 4]) -> bool {
+    found
+        .iter()
+        .any(|f| f.label == "person" && f.bbox.is_none_or(|b| overlaps(unzoom(b, region), bbox)))
+}
+
+/// With `confirm_people` set for the camera: each small person of
+/// `objects` ([`small_person`]) is looked at again on a square of the main
+/// stream around it, and dropped when the recognition does not find a
+/// person there again (a post or a dark shape taken for someone far away).
+/// A person stays when the closer look cannot be made (no picture, the
+/// stream too small for a zoom to help, recognition failure): this check
+/// only removes what it saw to be wrong.
+#[allow(clippy::too_many_arguments)]
+async fn confirm_people(
+    shared: &Shared,
+    ai: &rustnvr_ai::Analyzer,
+    camera: &CameraId,
+    event: i64,
+    picture: u32,
+    wanted: &MotionSettings,
+    night: Option<bool>,
+    objects: Vec<DetectedObject>,
+) -> Vec<DetectedObject> {
+    if !wanted.confirm_people || !objects.iter().any(small_person) {
+        return objects;
+    }
+    let main = {
+        let state = shared.state.lock().await;
+        state.running.get(camera).map(|rt| rt.live.clone())
+    };
+    let Some(main) = main else {
+        return objects;
+    };
+    let masks = wanted.mask_rects();
+    let mut kept = Vec::with_capacity(objects.len());
+    for o in objects {
+        let Some(bbox) = o.bbox.filter(|_| small_person(&o)) else {
+            kept.push(o);
+            continue;
+        };
+        let (jpeg, region) = match rustnvr_motion::zoomed_jpeg(
+            &shared.ffmpeg,
+            &main,
+            bbox,
+            ZOOM_WIDTH,
+            &masks,
+        )
+        .await
+        {
+            Ok(Some(zoomed)) => zoomed,
+            Ok(None) => {
+                debug!(%camera, id = event, picture, ?bbox, "person too large to look closer at");
+                kept.push(o);
+                continue;
+            }
+            Err(e) => {
+                debug!(%camera, error = %e, "no zoomed picture to confirm a person");
+                kept.push(o);
+                continue;
+            }
+        };
+        let started = std::time::Instant::now();
+        let analysed = ai.analyze(&jpeg, night).await;
+        rustnvr_core::usage::ai_analysis(camera, started.elapsed());
+        let found = match analysed {
+            Ok(found) => found,
+            Err(e) => {
+                debug!(%camera, error = %e, "object recognition failed while confirming a person");
+                kept.push(o);
+                continue;
+            }
+        };
+        let ms = started.elapsed().as_millis() as u64;
+        let again = person_found_again(&found, region, bbox);
+        keep_picture(
+            shared,
+            camera,
+            &jpeg,
+            Capture {
+                at_ms: jiff::Timestamp::now().as_millisecond(),
+                event: Some(event),
+                picture: Some(picture),
+                line: None,
+                provider: ai.provider().to_owned(),
+                ms,
+                night_vision: night,
+                found,
+                kept: if again {
+                    vec![o.label.clone()]
+                } else {
+                    Vec::new()
+                },
+            },
+        );
+        if again {
+            debug!(%camera, id = event, picture, ms, ?bbox, "small person confirmed on a closer look");
+            kept.push(o);
+        } else {
+            info!(%camera, id = event, picture, ms, score = o.score, ?bbox, "small person not found again on a closer look: left out");
+        }
+    }
+    kept
+}
+
 /// Whether two boxes (`[x1, y1, x2, y2]`) share some surface.
 fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
@@ -1177,8 +1998,8 @@ pub(super) async fn set_motion(
         .await
         .map_err(|e| ControlError::Internal(e.to_string()))?;
     let enabled = settings.enabled;
-    // Muting the notifications, the time-lapse or the camera photo alone
-    // leave the detection running.
+    // Muting the notifications, the time-lapse, the camera photo or the
+    // detections of the camera alone leave the detection running.
     let restart = state.motion.get(&id).is_none_or(|old| {
         let mut same = old.clone();
         same.mute_notifications = settings.mute_notifications;
@@ -1187,7 +2008,10 @@ pub(super) async fn set_motion(
         same.camera_photo = settings.camera_photo;
         same.objects_required = settings.objects_required;
         same.drop_video_without_objects = settings.drop_video_without_objects;
-        same != settings
+        same.onvif_detections.clone_from(&settings.onvif_detections);
+        same.detected_by = settings.detected_by;
+        same.no_ai = settings.no_ai;
+        same != settings || old.motion_analysed() != settings.motion_analysed()
     });
     state.motion.insert(id.clone(), settings);
     if restart && let Some(rt) = state.running.get_mut(&id) {
@@ -1300,27 +2124,46 @@ pub(super) async fn set_mqtt(shared: &Arc<Shared>, input: MqttInput) -> Result<(
     if let Some(old) = rt.handle.take() {
         old.stop().await;
     }
-    rt.handle = start_mqtt(shared, &rt.config);
+    rt.handle = start_mqtt(shared, &rt.config, mqtt_names(shared).await);
     info!(enabled = rt.config.enabled, broker = %format!("{}:{}", rt.config.host, rt.config.port), "MQTT settings changed from the web interface");
     Ok(())
 }
 
 /// (Re)starts the MQTT client with the current settings.
 pub(super) async fn restart_mqtt(shared: &Arc<Shared>) {
+    let names = mqtt_names(shared).await;
     let mut rt = shared.mqtt.lock().await;
     if let Some(old) = rt.handle.take() {
         old.stop().await;
     }
-    rt.handle = start_mqtt(shared, &rt.config);
+    rt.handle = start_mqtt(shared, &rt.config, names);
 }
 
-fn start_mqtt(shared: &Arc<Shared>, config: &MqttConfig) -> Option<MqttHandle> {
+/// The Home Assistant names in the language of RustNVR (files read off the
+/// runtime).
+async fn mqtt_names(shared: &Arc<Shared>) -> rustnvr_mqtt::Names {
+    let language = shared.general().language;
+    let dir = shared.lang_dir();
+    tokio::task::spawn_blocking(move || {
+        crate::texts::home_assistant_names(language.as_deref(), dir.as_deref())
+    })
+    .await
+    .unwrap_or_default()
+}
+
+fn start_mqtt(
+    shared: &Arc<Shared>,
+    config: &MqttConfig,
+    names: rustnvr_mqtt::Names,
+) -> Option<MqttHandle> {
     if !config.enabled {
         return None;
     }
     match MqttSettings::from_config(config, |n| std::env::var(n).ok()) {
-        Ok(settings) => {
+        Ok(mut settings) => {
+            settings.names = names;
             info!(broker = %format!("{}:{}", settings.host, settings.port), discovery = settings.discovery_prefix.is_some(), "starting MQTT client");
+            tokio::spawn(check_loudspeakers(Arc::downgrade(shared)));
             Some(spawn_mqtt(
                 settings,
                 Arc::new(MqttBridge(Arc::downgrade(shared))),
@@ -1335,9 +2178,73 @@ fn start_mqtt(shared: &Arc<Shared>, config: &MqttConfig) -> Option<MqttHandle> {
     }
 }
 
+/// Asks each camera whether it has a loudspeaker RustNVR can use, so that
+/// Home Assistant offers its messages without anyone opening its live view
+/// first. Once, some seconds after the MQTT client started (the cameras
+/// connect meanwhile); a camera that changes is announced again by itself.
+async fn check_loudspeakers(shared: Weak<Shared>) {
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    let (cameras, api) = {
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        let Some(api) = shared.api.get().cloned() else {
+            return;
+        };
+        let state = shared.state.lock().await;
+        let cameras: Vec<String> = state
+            .configs
+            .iter()
+            .filter(|c| c.enabled)
+            .map(|c| c.id.to_string())
+            .collect();
+        (cameras, api)
+    };
+    for camera in cameras {
+        let loudspeaker = api.check_loudspeaker(&camera).await;
+        debug!(camera, loudspeaker, "loudspeaker checked");
+    }
+}
+
 /// The NVR as seen by the MQTT client. Weak: the client must not keep the
 /// NVR alive.
 struct MqttBridge(Weak<Shared>);
+
+/// Longest manual event (seconds), as `ON` on MQTT.
+pub(super) const MAX_MANUAL_EVENT_SECONDS: u32 = 3600;
+
+/// Starts an event of `seconds` on `camera` (MQTT, the API, the MCP
+/// server); its identifier, or why it was not created (French).
+pub(super) async fn manual_event(
+    shared: &Arc<Shared>,
+    camera: CameraId,
+    seconds: u32,
+) -> Result<i64, String> {
+    let manual = shared
+        .manual
+        .clone()
+        .ok_or("base de données indisponible : pas d'événements")?;
+    {
+        let state = shared.state.lock().await;
+        let rt = state
+            .running
+            .get(&camera)
+            .ok_or_else(|| format!("caméra {camera} inconnue ou désactivée"))?;
+        if !rt.stream.state.borrow().is_streaming() {
+            return Err(format!("caméra {camera} hors ligne"));
+        }
+    }
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    manual
+        .send(Manual {
+            camera,
+            seconds,
+            reply,
+        })
+        .await
+        .map_err(|_| "NVR arrêté")?;
+    answer.await.map_err(|_| "NVR arrêté")?
+}
 
 impl NvrView for MqttBridge {
     fn cameras(&self) -> BoxFuture<'_, Vec<CameraView>> {
@@ -1347,6 +2254,21 @@ impl NvrView for MqttBridge {
             };
             // Before locking the state (the counts read it too).
             let presence = presence_counts(&shared).await;
+            let api = shared.api.get().cloned();
+            let sounds: Vec<SoundView> = match &api {
+                Some(api) => api
+                    .sound_list()
+                    .await
+                    .into_iter()
+                    .map(|s| SoundView {
+                        id: s.id,
+                        name: s.name,
+                        builtin: s.builtin,
+                    })
+                    .collect(),
+                None => Vec::new(),
+            };
+            let speech = api.is_some() && shared.speech.ready(&shared.language()).await;
             let state = shared.state.lock().await;
             state
                 .configs
@@ -1391,6 +2313,23 @@ impl NvrView for MqttBridge {
                             Vec::new()
                         },
                         ptz: c.onvif.is_some() && shared.ptz.is_motorised(c.id.as_str()),
+                        sounds: if api
+                            .as_ref()
+                            .is_some_and(|a| a.has_loudspeaker(c.id.as_str()))
+                        {
+                            sounds.clone()
+                        } else {
+                            Vec::new()
+                        },
+                        speech: speech
+                            && api
+                                .as_ref()
+                                .is_some_and(|a| a.has_loudspeaker(c.id.as_str())),
+                        counters: match state.motion.get(&c.id) {
+                            Some(m) if shared.ai().is_some() => m.counters(),
+                            _ => Vec::new(),
+                        },
+                        keep_counts: state.motion.get(&c.id).is_some_and(|m| m.keep_counts),
                     }
                 })
                 .collect()
@@ -1453,10 +2392,10 @@ impl NvrView for MqttBridge {
             if settings.enabled == enabled {
                 return Ok(());
             }
-            if enabled && !shared.ffmpeg_ok {
+            settings.enabled = enabled;
+            if settings.motion_analysed() && !shared.ffmpeg_ok {
                 return Err("FFmpeg indisponible".to_owned());
             }
-            settings.enabled = enabled;
             set_motion(&shared, camera.as_str(), settings)
                 .await
                 .map_err(|e| e.to_string())
@@ -1567,30 +2506,7 @@ impl NvrView for MqttBridge {
     fn manual_event(&self, camera: CameraId, seconds: u32) -> BoxFuture<'_, Result<i64, String>> {
         Box::pin(async move {
             let shared = self.0.upgrade().ok_or("NVR arrêté")?;
-            let manual = shared
-                .manual
-                .clone()
-                .ok_or("base de données indisponible : pas d'événements")?;
-            {
-                let state = shared.state.lock().await;
-                let rt = state
-                    .running
-                    .get(&camera)
-                    .ok_or_else(|| format!("caméra {camera} inconnue ou désactivée"))?;
-                if !rt.stream.state.borrow().is_streaming() {
-                    return Err(format!("caméra {camera} hors ligne"));
-                }
-            }
-            let (reply, answer) = tokio::sync::oneshot::channel();
-            manual
-                .send(Manual {
-                    camera,
-                    seconds,
-                    reply,
-                })
-                .await
-                .map_err(|_| "NVR arrêté")?;
-            answer.await.map_err(|_| "NVR arrêté")?
+            manual_event(&shared, camera, seconds).await
         })
     }
 
@@ -1650,6 +2566,24 @@ impl NvrView for MqttBridge {
             set_detection_paused(&shared, paused)
                 .await
                 .map_err(|e| e.to_string())
+        })
+    }
+
+    fn play_sound(&self, camera: CameraId, sound: String) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let shared = self.0.upgrade().ok_or("NVR arrêté")?;
+            let api = shared.api.get().cloned().ok_or("API pas encore prête")?;
+            drop(shared);
+            api.play_sound(camera.as_str(), &sound).await.map(|_| ())
+        })
+    }
+
+    fn say(&self, camera: CameraId, text: String) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let shared = self.0.upgrade().ok_or("NVR arrêté")?;
+            let api = shared.api.get().cloned().ok_or("API pas encore prête")?;
+            drop(shared);
+            api.say(camera.as_str(), &text).await.map(|_| ())
         })
     }
 }
@@ -1734,6 +2668,8 @@ pub(super) struct GeneralSettings {
     pub(super) low_space_percent: u8,
     pub(super) default_destination: String,
     pub(super) restream: RestreamConfig,
+    /// `web.language`: the language of RustNVR itself, if chosen.
+    pub(super) language: Option<String>,
     /// Changed from the interface (`settings.ui.toml` exists).
     pub(super) managed: bool,
 }
@@ -1749,6 +2685,7 @@ impl GeneralSettings {
             low_space_percent: c.storage.low_space_percent,
             default_destination: c.storage.default_destination.clone(),
             restream: c.restream.clone(),
+            language: c.web.language.clone(),
             managed: c
                 .managed_settings_file
                 .as_ref()
@@ -1785,6 +2722,60 @@ pub(super) fn settings_view(shared: &Arc<Shared>) -> SettingsView {
         ffmpeg: shared.ffmpeg.clone(),
         managed: g.managed,
     }
+}
+
+/// What `settings.ui.toml` keeps of `g`.
+fn stored_settings(g: &GeneralSettings) -> ManagedSettings {
+    ManagedSettings {
+        recording: Some(g.recording.clone()),
+        motion: Some(g.motion.clone()),
+        live_transcode: Some(g.live_transcode),
+        live_max_bitrate_kbps: Some(g.live_max_bitrate_kbps),
+        live_hwaccel: Some(g.live_hwaccel),
+        low_space_percent: Some(g.low_space_percent),
+        default_destination: Some(g.default_destination.clone()),
+        restream: Some(g.restream.clone()),
+        language: g.language.clone(),
+    }
+}
+
+/// Stores and applies the language of RustNVR itself (`None`: not
+/// chosen): the interface learns it, Home Assistant gets its names again.
+pub(super) async fn set_language(
+    shared: &Arc<Shared>,
+    language: Option<String>,
+) -> Result<(), ControlError> {
+    let path = shared.managed_settings_file.clone().ok_or_else(|| {
+        ControlError::Internal("no configuration file to store settings next to".into())
+    })?;
+    if let Some(code) = language.clone() {
+        let dir = shared.lang_dir();
+        let known = tokio::task::spawn_blocking(move || crate::texts::known(&code, dir.as_deref()))
+            .await
+            .unwrap_or(false);
+        if !known {
+            return Err(ControlError::Invalid(format!(
+                "aucun fichier de traduction pour la langue {:?}",
+                language.unwrap_or_default()
+            )));
+        }
+    }
+    let mut next = shared.general();
+    if next.language == language {
+        return Ok(());
+    }
+    next.language = language;
+    next.managed = true;
+    save_settings(&path, &stored_settings(&next))
+        .map_err(|e| ControlError::Internal(format!("cannot write {}: {e}", path.display())))?;
+    *shared.general.lock().unwrap_or_else(|e| e.into_inner()) = next.clone();
+    if let Some(api) = shared.api.get() {
+        api.set_server_language(next.language.clone());
+    }
+    info!(language = ?next.language, "language of RustNVR changed from the web interface");
+    // The names of the entities, announced again.
+    restart_mqtt(shared).await;
+    Ok(())
 }
 
 /// Writes `settings.ui.toml` atomically.
@@ -1878,22 +2869,11 @@ pub(super) async fn set_settings(
         low_space_percent: input.low_space_percent,
         default_destination,
         restream,
+        language: previous.language.clone(),
         managed: true,
     };
-    save_settings(
-        &path,
-        &ManagedSettings {
-            recording: Some(next.recording.clone()),
-            motion: Some(next.motion.clone()),
-            live_transcode: Some(next.live_transcode),
-            live_max_bitrate_kbps: Some(next.live_max_bitrate_kbps),
-            live_hwaccel: Some(next.live_hwaccel),
-            low_space_percent: Some(next.low_space_percent),
-            default_destination: Some(next.default_destination.clone()),
-            restream: Some(next.restream.clone()),
-        },
-    )
-    .map_err(|e| ControlError::Internal(format!("cannot write {}: {e}", path.display())))?;
+    save_settings(&path, &stored_settings(&next))
+        .map_err(|e| ControlError::Internal(format!("cannot write {}: {e}", path.display())))?;
     *shared.general.lock().unwrap_or_else(|e| e.into_inner()) = next.clone();
 
     if let Some(api) = shared.api.get() {
@@ -2229,6 +3209,50 @@ fn cuda_view(_shared: &Shared) -> (Option<AiModelView>, Option<NvidiaCardView>, 
     (None, None, false)
 }
 
+/// The vision language model of `[ai.vision]`, or why it is not ready.
+pub(super) fn start_vision(
+    settings: &AiConfig,
+) -> (Option<Arc<rustnvr_ai::vision::Vision>>, Option<String>) {
+    let Some(config) = &settings.vision else {
+        return (None, None);
+    };
+    match rustnvr_ai::vision::Vision::from_config(config, |n| std::env::var(n).ok()) {
+        Ok(v) => {
+            info!(
+                provider = v.provider(),
+                model = v.model(),
+                "vision language model enabled on event pictures"
+            );
+            (Some(Arc::new(v)), None)
+        }
+        Err(e) => {
+            warn!(error = %e, "vision language model disabled");
+            (None, Some(e))
+        }
+    }
+}
+
+/// Keeps the stored API key of the vision model when new `settings` come
+/// without one (the interface never gets it back): same provider and same
+/// address (a key never follows a new address), and no environment
+/// variable instead. An empty key removes it.
+fn keep_vision_key(previous: &AiConfig, settings: &mut AiConfig) {
+    let (Some(old), Some(new)) = (&previous.vision, &mut settings.vision) else {
+        return;
+    };
+    match &new.api_key {
+        Some(k) if k.is_empty() => new.api_key = None,
+        Some(_) => {}
+        None if new.api_key_env.is_none()
+            && new.provider == old.provider
+            && new.base_url() == old.base_url() =>
+        {
+            new.api_key = old.api_key.clone();
+        }
+        None => {}
+    }
+}
+
 /// Starts object recognition from `[ai]`; returns it, or why it is not running.
 pub(super) fn start_ai(
     settings: &AiConfig,
@@ -2275,6 +3299,14 @@ pub(super) fn ai_view(shared: &Arc<Shared>) -> AiView {
         }
         None => intel_restart,
     };
+    let vision_key_set = settings
+        .vision
+        .as_ref()
+        .is_some_and(|v| v.api_key.as_ref().is_some_and(|k| !k.is_empty()));
+    let (vision_active, vision_error) = {
+        let v = shared.vision.read().unwrap_or_else(|e| e.into_inner());
+        (v.0.is_some(), v.1.clone())
+    };
     AiView {
         settings,
         active: shared.ai().map(|a| a.provider().to_owned()),
@@ -2308,6 +3340,9 @@ pub(super) fn ai_view(shared: &Arc<Shared>) -> AiView {
         edgetpu_runtime: edgetpu_runtime().ok(),
         edgetpu_runtime_error: edgetpu_runtime().err(),
         corals: super::coral::scan(std::path::Path::new("/sys"), std::path::Path::new("/dev")),
+        vision_key_set,
+        vision_active,
+        vision_error,
     }
 }
 
@@ -2532,7 +3567,10 @@ pub(super) async fn ai_download_model(
 
 /// Starts the provider of `settings` (refused if it cannot start), stores the
 /// settings in `ai.ui.toml` and uses them from the next event on.
-pub(super) async fn set_ai(shared: &Arc<Shared>, settings: AiConfig) -> Result<(), ControlError> {
+pub(super) async fn set_ai(
+    shared: &Arc<Shared>,
+    mut settings: AiConfig,
+) -> Result<(), ControlError> {
     let path = shared.managed_ai_file.clone().ok_or_else(|| {
         ControlError::Internal("no configuration file to store settings next to".into())
     })?;
@@ -2545,6 +3583,12 @@ pub(super) async fn set_ai(shared: &Arc<Shared>, settings: AiConfig) -> Result<(
         .unwrap_or_else(|e| e.into_inner())
         .0
         .clone();
+    keep_vision_key(&previous, &mut settings);
+    // The vision model first: a mistake in it changes nothing.
+    let vision = start_vision(&settings);
+    if let (Some(e), Some(_)) = (&vision.1, &settings.vision) {
+        return Err(ControlError::Invalid(e.clone()));
+    }
     let released = exclusive(&settings) && exclusive(&previous);
     if released {
         let old = shared.ai.write().unwrap_or_else(|e| e.into_inner()).take();
@@ -2592,6 +3636,7 @@ pub(super) async fn set_ai(shared: &Arc<Shared>, settings: AiConfig) -> Result<(
         tokio::spawn(async move { old.close().await });
     }
     *shared.ai_settings.lock().unwrap_or_else(|e| e.into_inner()) = (settings, error);
+    *shared.vision.write().unwrap_or_else(|e| e.into_inner()) = vision;
     if let Some(api) = shared.api.get() {
         api.set_ai_provider(shared.ai().map(|a| a.provider().to_owned()));
     }
@@ -2720,6 +3765,102 @@ mod tests {
     use rustnvr_core::{CrossingDirection, CrossingLine};
 
     #[test]
+    fn vision_follows_the_objects_chosen() {
+        let found = |label: &str| DetectedObject {
+            by_camera: false,
+            ..camera_object(label)
+        };
+        let mut wanted = MotionSettings::default();
+        assert!(!wants_vision(&wanted, &[found("person")]), "off by default");
+        wanted.vision = true;
+        assert!(
+            wants_vision(&wanted, &[found("dog")]),
+            "any object without a choice"
+        );
+        wanted.vision_objects = vec!["person".into()];
+        assert!(!wants_vision(&wanted, &[found("dog")]));
+        assert!(wants_vision(&wanted, &[found("dog"), found("person")]));
+        let parked = DetectedObject {
+            parked: true,
+            ..found("person")
+        };
+        assert!(
+            !wants_vision(&wanted, &[parked]),
+            "a parked object does not count"
+        );
+        assert!(counted_person(&found("person")));
+        assert!(
+            !counted_person(&camera_object("person")),
+            "the camera's own stays"
+        );
+    }
+
+    #[test]
+    fn the_vision_key_is_kept_when_none_comes() {
+        use rustnvr_core::config::{VisionConfig, VisionProvider};
+        let vision = |key: Option<&str>| VisionConfig {
+            provider: VisionProvider::Openai,
+            url: None,
+            model: "gpt-test".into(),
+            api_key: key.map(Secret::new),
+            api_key_env: None,
+            timeout_seconds: 30,
+            prompt: None,
+            max_per_hour: 60,
+            keep_alive_minutes: 30,
+        };
+        let previous = AiConfig {
+            vision: Some(vision(Some("old-key"))),
+            ..AiConfig::default()
+        };
+        let mut next = AiConfig {
+            vision: Some(vision(None)),
+            ..AiConfig::default()
+        };
+        keep_vision_key(&previous, &mut next);
+        assert_eq!(
+            next.vision.as_ref().and_then(|v| v.api_key.clone()),
+            Some(Secret::new("old-key"))
+        );
+        let mut cleared = AiConfig {
+            vision: Some(vision(Some(""))),
+            ..AiConfig::default()
+        };
+        keep_vision_key(&previous, &mut cleared);
+        assert_eq!(
+            cleared.vision.and_then(|v| v.api_key),
+            None,
+            "an empty key removes it"
+        );
+        let mut other = AiConfig {
+            vision: Some(VisionConfig {
+                provider: VisionProvider::Anthropic,
+                ..vision(None)
+            }),
+            ..AiConfig::default()
+        };
+        keep_vision_key(&previous, &mut other);
+        assert_eq!(
+            other.vision.and_then(|v| v.api_key),
+            None,
+            "not given to another provider"
+        );
+        let mut elsewhere = AiConfig {
+            vision: Some(VisionConfig {
+                url: Some("https://elsewhere.example/v1".into()),
+                ..vision(None)
+            }),
+            ..AiConfig::default()
+        };
+        keep_vision_key(&previous, &mut elsewhere);
+        assert_eq!(
+            elsewhere.vision.and_then(|v| v.api_key),
+            None,
+            "never to a new address"
+        );
+    }
+
+    #[test]
     fn an_object_covering_the_motion_explains_it() {
         let cat = [0.70, 0.47, 0.77, 0.56];
         // A car recognized far from the cat does not explain its motion.
@@ -2743,6 +3884,158 @@ mod tests {
     }
 
     #[test]
+    fn the_zones_decide_about_what_the_camera_detects() {
+        // The doorbell: a zone « Allée » for people and cars, the street
+        // left out.
+        let settings = MotionSettings {
+            objects: vec!["person".into(), "motorcycle".into(), "dog".into()],
+            zones: vec![rustnvr_core::MotionZone {
+                name: "Allée".into(),
+                points: vec![[0.0, 0.57], [1.0, 0.52], [1.0, 1.0], [0.0, 1.0]],
+                sensitivity: 75,
+                objects: vec!["car".into(), "person".into()],
+            }],
+            ..MotionSettings::default()
+        };
+        let reported = || {
+            ["person", "vehicle", "animal", "visitor", "package"]
+                .into_iter()
+                .map(camera_object)
+                .collect::<Vec<_>>()
+        };
+        let labels = |v: &[DetectedObject]| v.iter().map(|o| o.label.clone()).collect::<Vec<_>>();
+
+        // Nothing recognized yet: person, vehicle and animal wait; the
+        // visitor ringing and the package count at once.
+        let (now, held) = hold_back(reported(), &settings, true, &[]);
+        assert_eq!(labels(&now), ["visitor", "package"]);
+        assert_eq!(labels(&held), ["person", "vehicle", "animal"]);
+
+        // The recognition finds someone in the Allée (placed: zone set),
+        // and a motorcycle: the person and the vehicle of the camera come in.
+        let in_zone = |label: &str| DetectedObject {
+            label: label.into(),
+            score: 0.85,
+            bbox: Some([0.71, 0.54, 0.76, 0.72]),
+            zone: Some("Allée".into()),
+            plate: None,
+            plate_owner: None,
+            by_camera: false,
+            parked: false,
+        };
+        let found = [in_zone("person"), in_zone("motorcycle")];
+        let (now, still) = hold_back_again(held, &found);
+        assert_eq!(labels(&now), ["person", "vehicle"]);
+        assert_eq!(labels(&still), ["animal"]);
+        // Already found when the camera reports it: counts at once.
+        let (now, held) = hold_back(vec![camera_object("person")], &settings, true, &found);
+        assert_eq!((labels(&now), held.len()), (vec!["person".to_owned()], 0));
+        // The camera's own label is no confirmation.
+        assert!(!found_in_zone(&[camera_object("person")], "person"));
+
+        // Without zones, or without the recognition: the camera alone.
+        let no_zones = MotionSettings {
+            zones: Vec::new(),
+            ..settings.clone()
+        };
+        assert!(hold_back(reported(), &no_zones, true, &[]).1.is_empty());
+        assert!(hold_back(reported(), &settings, false, &[]).1.is_empty());
+        // Animals not recognized on this camera (no dog, cat… ticked):
+        // the camera alone for them.
+        let people_only = MotionSettings {
+            objects: vec!["person".into()],
+            ..settings.clone()
+        };
+        let (_, held) = hold_back(reported(), &people_only, true, &[]);
+        assert_eq!(labels(&held), ["person"]);
+        // Every object of the AI ticked (none chosen): all three wait.
+        let all = MotionSettings {
+            objects: Vec::new(),
+            ..settings
+        };
+        assert_eq!(hold_back(reported(), &all, true, &[]).1.len(), 3);
+    }
+
+    #[test]
+    fn later_pictures_add_new_kinds_only() {
+        let object = |label: &str| DetectedObject {
+            label: label.into(),
+            score: 0.8,
+            bbox: Some([0.7, 0.5, 0.8, 0.7]),
+            zone: Some("Jardin".into()),
+            plate: None,
+            plate_owner: None,
+            by_camera: false,
+            parked: false,
+        };
+        let known = vec![object("dog")];
+        // The dog again: nothing new; the dog and two people: the people.
+        assert!(new_kinds(&known, vec![object("dog")]).is_empty());
+        let found = new_kinds(
+            &known,
+            vec![object("dog"), object("person"), object("person")],
+        );
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().all(|o| o.label == "person"));
+        // Nothing known yet: everything.
+        assert_eq!(new_kinds(&[], vec![object("cat")]).len(), 1);
+        // A parked car does not count; the same car driving away is new.
+        let parked = DetectedObject {
+            parked: true,
+            ..object("car")
+        };
+        assert!(!any_counts(std::slice::from_ref(&parked)));
+        assert!(any_counts(&[parked.clone(), object("cat")]));
+        let known = vec![parked.clone()];
+        assert!(new_kinds(&known, vec![parked]).is_empty());
+        assert_eq!(new_kinds(&known, vec![object("car")]).len(), 1);
+    }
+
+    #[test]
+    fn small_people_are_looked_at_again() {
+        let object = |label: &str, bbox| DetectedObject {
+            label: label.into(),
+            score: 0.72,
+            bbox: Some(bbox),
+            zone: None,
+            plate: None,
+            plate_owner: None,
+            by_camera: false,
+            parked: false,
+        };
+        // The post of the garden taken for a person (17/12): 17 % high.
+        let post = object("person", [0.258, 0.134, 0.289, 0.306]);
+        assert!(small_person(&post));
+        // Someone near the camera, half the picture high: seen well enough.
+        assert!(!small_person(&object("person", [0.74, 0.37, 0.87, 0.85])));
+        // Not a person, or reported by the camera itself, or without a box.
+        assert!(!small_person(&object("cat", [0.1, 0.1, 0.12, 0.15])));
+        assert!(!small_person(&camera_object("person")));
+        assert!(!small_person(&DetectedObject {
+            bbox: None,
+            ..post.clone()
+        }));
+
+        // The square looked at around the post, and what it shows.
+        let region = [0.2, 0.0, 0.4, 0.36];
+        let bbox = post.bbox.unwrap_or_default();
+        // Nothing there, or only a bird: not a person.
+        assert!(!person_found_again(&[], region, bbox));
+        let bird = object("bird", [0.4, 0.3, 0.6, 0.8]);
+        assert!(!person_found_again(&[bird], region, bbox));
+        // A person elsewhere in the square: not the one checked.
+        let aside = object("person", [0.85, 0.6, 0.99, 0.99]);
+        assert!(!person_found_again(
+            std::slice::from_ref(&aside),
+            region,
+            bbox
+        ));
+        // A person on it: confirmed.
+        let on_it = object("person", [0.25, 0.3, 0.55, 0.9]);
+        assert!(person_found_again(&[aside, on_it], region, bbox));
+    }
+
+    #[test]
     fn keeps_looking_while_a_long_event_lasts() {
         let (i, w) = (Duration::from_secs(3), Duration::from_secs(30));
         // The first pictures every 3 s, then every 30 s for as long as needed.
@@ -2753,6 +4046,48 @@ mod tests {
         // Without watching: 5 pictures and no more.
         assert_eq!(next_picture(4, 5, i, None), Some(i));
         assert_eq!(next_picture(5, 5, i, None), None);
+    }
+
+    #[tokio::test]
+    async fn an_event_without_objects_is_removed_at_the_stop() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Database::open(dir.path()).await.expect("db");
+        let camera = CameraId::new("jardin").expect("id");
+        let empty = db
+            .start_event(&camera, EventKind::Camera, 1_000, 0.0, &[])
+            .await
+            .expect("start");
+        let kept = db
+            .start_event(&camera, EventKind::Camera, 2_000, 0.0, &[])
+            .await
+            .expect("start");
+        // Held back for want of objects: gone, not left open.
+        assert!(end_at_stop(&db, empty.clone(), 5_000, true).await.is_none());
+        assert!(db.event(empty.id).await.expect("read").is_none());
+        // Announced: ended at the stop.
+        let ended = end_at_stop(&db, kept.clone(), 5_000, false)
+            .await
+            .expect("kept");
+        assert_eq!(ended.end_ms, Some(5_000));
+        let stored = db.event(kept.id).await.expect("read").expect("stored");
+        assert_eq!(stored.end_ms, Some(5_000));
+    }
+
+    #[tokio::test]
+    async fn new_motion_nudges_the_analysis_going_on() {
+        let looks = Looks::default();
+        // Nothing analysed: the caller starts an analysis itself.
+        assert!(!looks.again(7));
+        let (nudge, registered) = looks.watch(7);
+        assert!(looks.again(7));
+        assert!(!looks.again(8));
+        // The nudge waits for the analysis, even sent before it waits.
+        tokio::time::timeout(Duration::from_secs(1), nudge.notified())
+            .await
+            .expect("nudged");
+        // The analysis ended: not registered any more.
+        drop(registered);
+        assert!(!looks.again(7));
     }
 
     #[test]
@@ -2773,6 +4108,8 @@ mod tests {
             zone: None,
             plate: None,
             plate_owner: None,
+            by_camera: false,
+            parked: false,
         };
         // Feet on the gate.
         assert!(at_line(&person([0.4, 0.3, 0.5, 0.72]), &gate));

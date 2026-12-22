@@ -71,6 +71,43 @@ impl Law {
             }
         }
     }
+
+    /// One G.711 byte from one 16-bit linear sample (ITU-T G.711, as the
+    /// reference code of Sun Microsystems): the sound sent to a camera.
+    pub fn encode(self, sample: i16) -> u8 {
+        match self {
+            Self::Mu => {
+                // Magnitude cut at the largest value coded, then biased.
+                let value = i32::from(sample);
+                let sign = if value < 0 { 0x80 } else { 0 };
+                let biased = value.abs().min(32_635) + 0x84;
+                let exponent = (0..8)
+                    .rev()
+                    .find(|e| biased & (0x80 << e) != 0)
+                    .unwrap_or(0);
+                let mantissa = (biased >> (exponent + 3)) & 0x0f;
+                // At most 0xff: one byte.
+                !((sign | (exponent << 4) | mantissa) as u8)
+            }
+            Self::A => {
+                // 13-bit magnitude.
+                let pcm = i32::from(sample) >> 3;
+                let (mask, magnitude) = if pcm >= 0 {
+                    (0xd5, pcm)
+                } else {
+                    (0x55, -pcm - 1)
+                };
+                let segment = (0..8).find(|s| magnitude < (0x20 << s));
+                let Some(segment) = segment else {
+                    return 0x7f ^ mask;
+                };
+                let shift = if segment < 2 { 1 } else { segment };
+                let value = (segment << 4) | ((magnitude >> shift) & 0x0f);
+                // `value` < 0x80: one byte.
+                (value as u8) ^ mask
+            }
+        }
+    }
 }
 
 /// Converts the G.711 sound of one RTSP session to Opus frames of 20 ms.
@@ -252,6 +289,33 @@ mod tests {
         assert_eq!(Law::from_encoding("PCMU"), Some(Law::Mu));
         assert_eq!(Law::from_encoding("pcma"), Some(Law::A));
         assert_eq!(Law::from_encoding("mpeg4-generic"), None);
+    }
+
+    #[test]
+    fn g711_encoding_is_the_inverse_of_decoding() {
+        // Every G.711 value decoded then coded again gives the same sound
+        // (µ-law has two zeros, 0x7f and 0xff).
+        for law in [Law::Mu, Law::A] {
+            for byte in 0..=255u8 {
+                let sample = law.decode(byte);
+                assert_eq!(
+                    law.decode(law.encode(sample)),
+                    sample,
+                    "{law:?} {byte:#04x}"
+                );
+            }
+        }
+        // The same bytes as the reference coder of the test kit.
+        for s in [
+            -32_768i16, -30_000, -1000, -10, -1, 0, 1, 10, 1000, 30_000, 32_767,
+        ] {
+            assert_eq!(Law::Mu.encode(s), mulaw(s), "{s}");
+        }
+        // Silence, and the loudest values.
+        assert_eq!(Law::A.encode(0), 0xd5);
+        assert_eq!(Law::A.decode(Law::A.encode(i16::MAX)), 32_256);
+        assert_eq!(Law::A.decode(Law::A.encode(i16::MIN)), -32_256);
+        assert_eq!(Law::Mu.decode(Law::Mu.encode(i16::MIN)), -32_124);
     }
 
     #[test]

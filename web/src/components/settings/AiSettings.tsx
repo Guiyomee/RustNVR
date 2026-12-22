@@ -1,14 +1,14 @@
-import { Cpu, Download, Gpu, PlugZap, Plus, ScanSearch, Save, Trash2 } from 'lucide-react'
+import { Cpu, Download, Eye, Gpu, PlugZap, Plus, RefreshCw, ScanSearch, Save, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { describeError } from '../../api/client'
-import { downloadAiModel, getAi, probeAi, setAi, testAi } from '../../api/endpoints'
+import { downloadAiModel, getAi, probeAi, setAi, testAi, visionModels } from '../../api/endpoints'
 import { useReadOnly } from '../../auth/AuthGate'
 import { useCapability, useData, useIsDemo, useLive } from '../../data/DataContext'
 import { useAsync } from '../../hooks/useAsync'
 import { formatBytes, formatPercent } from '../../lib/format'
 import { gpuStatusHelp, gpuStatusLabel } from '../../lib/gpu'
 import { OBJECT_GROUPS, OTHER_OBJECTS, objectLabel } from '../../lib/objects'
-import type { AiModel, AiSettings as Settings, AiTestResult, AiView, Coral, IntelChip, KnownPlate, NvidiaCard, OnnxDevice } from '../../types/api'
+import type { AiModel, AiSettings as Settings, AiTestResult, AiView, Coral, IntelChip, KnownPlate, NvidiaCard, OnnxDevice, VisionSettings } from '../../types/api'
 import { Button } from '../ui/Button'
 import { Badge } from '../ui/Card'
 import { ErrorState, LoadingState } from '../ui/States'
@@ -50,6 +50,66 @@ interface Form {
   nightVision: boolean
   nightFrom: string
   nightTo: string
+  /** The vision language model (`ai.vision`). */
+  vision: VisionForm
+}
+
+type VisionProvider = VisionSettings['provider']
+
+interface VisionForm {
+  on: boolean
+  provider: VisionProvider
+  url: string
+  model: string
+  /** A new key typed in; empty keeps the stored one. */
+  key: string
+  /** Remove the stored key. */
+  clearKey: boolean
+  keyEnv: string
+  timeout: string
+  prompt: string
+  maxPerHour: string
+  /** Ollama: minutes the model stays loaded. */
+  keepAlive: string
+}
+
+/** Usual address and a model that sees pictures, per kind of service. */
+const VISION_DEFAULTS: Record<VisionProvider, { url: string; model: string }> = {
+  ollama: { url: 'http://127.0.0.1:11434', model: 'qwen2.5vl:7b' },
+  openai: { url: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' },
+  anthropic: { url: '', model: 'claude-opus-5-5' },
+}
+
+function toVisionForm(v: VisionSettings | null | undefined): VisionForm {
+  return {
+    on: Boolean(v),
+    provider: v?.provider ?? 'ollama',
+    url: v?.url ?? '',
+    model: v?.model ?? '',
+    key: '',
+    clearKey: false,
+    keyEnv: v?.api_key_env ?? '',
+    timeout: String(v?.timeout_seconds ?? 30),
+    prompt: v?.prompt ?? '',
+    maxPerHour: String(v?.max_per_hour ?? 60),
+    keepAlive: String(v?.keep_alive_minutes ?? 30),
+  }
+}
+
+function toVisionSettings(f: VisionForm): VisionSettings | null {
+  if (!f.on) return null
+  const key = f.clearKey ? '' : f.key.trim()
+  return {
+    provider: f.provider,
+    ...(f.url.trim() ? { url: f.url.trim() } : {}),
+    model: f.model.trim(),
+    ...(key || f.clearKey ? { api_key: key } : {}),
+    ...(f.keyEnv.trim() ? { api_key_env: f.keyEnv.trim() } : {}),
+    timeout_seconds: Number(f.timeout),
+    ...(f.prompt.trim() ? { prompt: f.prompt.trim() } : {}),
+    max_per_hour: Number(f.maxPerHour),
+    keep_alive_minutes: Number(f.keepAlive),
+  }
 }
 
 function toForm(s: Settings): Form {
@@ -77,6 +137,7 @@ function toForm(s: Settings): Form {
     nightVision: s.night?.when === 'night_vision',
     nightFrom: s.night?.from ?? '20:00',
     nightTo: s.night?.to ?? '07:00',
+    vision: toVisionForm(s.vision),
   }
 }
 
@@ -93,6 +154,7 @@ function toSettings(f: Form): Settings {
     zoom: f.zoom,
     known_plates: f.knownPlates.map((k) => ({ plate: k.plate.trim(), name: k.name.trim() })),
     night: f.night ? { min_score: f.nightScore, when: f.nightVision ? ('night_vision' as const) : ('hours' as const), from: f.nightFrom, to: f.nightTo } : null,
+    vision: toVisionSettings(f.vision),
   }
   if (f.kind === 'onnx') return { ...base, provider: { type: 'onnx', model: f.model.trim(), ...(f.device === 'cpu' ? { device: 'cpu' as const } : {}) } }
   if (f.kind === 'edgetpu') return { ...base, provider: { type: 'edgetpu', model: f.coralModel.trim(), ...(f.coralDevice ? { device: f.coralDevice } : {}) } }
@@ -121,6 +183,31 @@ function problems(f: Form): string | null {
   if (!int(f.interval, 1, 60)) return t('aiSettings.intervalBetween1And60')
   if (!int(f.timeout, 1, 120)) return t('aiSettings.timeoutBetween1And120')
   return null
+}
+
+/** What stops the vision settings from being saved; `stored` is the saved
+ * model, whose key the server keeps for the same service and address. */
+function visionProblem(f: VisionForm, stored: { settings: VisionSettings | null | undefined; keySet: boolean }): string | null {
+  if (!f.on) return null
+  const int = (v: string, min: number, max: number) => Number.isInteger(Number(v)) && Number(v) >= min && Number(v) <= max
+  const model = f.model.trim()
+  if (!model || model.length > 200) return t('aiSettings.visionEnterAModel')
+  if (f.url.trim() && !/^https?:\/\/[^\s@]+$/.test(f.url.trim())) return t('aiSettings.visionAddressHttp')
+  if (f.key.trim() && f.keyEnv.trim()) return t('aiSettings.visionKeyOrVariable')
+  if (!int(f.timeout, 1, 300)) return t('aiSettings.visionTimeout1To300')
+  if (!int(f.maxPerHour, 0, 10000)) return t('aiSettings.visionPerHour0To10000')
+  if (!int(f.keepAlive, 0, 1440)) return t('aiSettings.visionKeepAlive0To1440')
+  if (f.prompt.trim().length > 2000) return t('aiSettings.visionPrompt2000')
+  if (f.provider === 'anthropic' && !f.keyEnv.trim() && !f.key.trim() && (f.clearKey || !keyKept(f, stored))) return t('aiSettings.visionClaudeNeedsAKey')
+  return null
+}
+
+/** The server keeps its stored key: same service, same address, no variable. */
+function keyKept(f: VisionForm, stored: { settings: VisionSettings | null | undefined; keySet: boolean }): boolean {
+  const old = stored.settings
+  if (!stored.keySet || !old || f.keyEnv.trim()) return false
+  const base = (p: VisionProvider, url: string | null | undefined) => (url?.trim() || VISION_DEFAULTS[p].url).replace(/\/+$/, '')
+  return old.provider === f.provider && base(old.provider, old.url) === base(f.provider, f.url)
 }
 
 /** Checks the server address typed in (not stored) with a test pattern. */
@@ -520,6 +607,175 @@ function ModelPicker({ models, current, disabled, onDownloaded, onUse }: { model
   )
 }
 
+/** Paramètres → IA › Modèle de vision: the service, its model and key, the
+ * prompt and the hourly limit. Cameras choose to use it in their settings. */
+function VisionPanel({ f, v, disabled, onChange }: { f: VisionForm; v: AiView; disabled: boolean; onChange: (f: VisionForm) => void }) {
+  const set = (patch: Partial<VisionForm>) => onChange({ ...f, ...patch })
+  const kept = keyKept(f, { settings: v.settings.vision, keySet: v.vision_key_set === true })
+  const provider = (p: VisionProvider) => {
+    const known = Object.values(VISION_DEFAULTS).map((d) => d.model)
+    set({ provider: p, url: '', model: !f.model.trim() || known.includes(f.model.trim()) ? VISION_DEFAULTS[p].model : f.model })
+  }
+  const online = f.provider !== 'ollama'
+  return (
+    <fieldset className="max-w-xl space-y-3 rounded-md border border-line p-3 text-sm" disabled={disabled}>
+      <legend className="flex items-center gap-1.5 px-1 font-medium">
+        <Eye className="size-4" />
+        {t('aiSettings.visionTitle')}
+      </legend>
+      <p className="text-xs text-muted">{t('aiSettings.visionIntro')}</p>
+      <label className="flex items-start gap-2">
+        <input type="checkbox" className="mt-0.5 size-4 accent-accent" checked={f.on} onChange={(e) => set({ on: e.target.checked, model: f.model || VISION_DEFAULTS[f.provider].model })} />
+        <span>
+          {t('aiSettings.visionUse')}
+          <span className="block text-xs text-muted">{t('aiSettings.visionUseHelp')}</span>
+        </span>
+      </label>
+      {f.on && (
+        <>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {v.vision_active ? <Badge tone="ok">{t('aiSettings.visionReady')}</Badge> : v.settings.vision ? <Badge tone="warn">{t('aiSettings.visionNotReady')}</Badge> : null}
+            {v.vision_error && <span className="text-err">{v.vision_error}</span>}
+          </div>
+          <label className="block">
+            {t('aiSettings.visionService')}
+            <select className={inputCls} value={f.provider} onChange={(e) => provider(e.target.value as VisionProvider)}>
+              <option value="ollama">{t('aiSettings.visionOllama')}</option>
+              <option value="openai">{t('aiSettings.visionOpenai')}</option>
+              <option value="anthropic">{t('aiSettings.visionAnthropic')}</option>
+            </select>
+          </label>
+          {online && <p className="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">{t('aiSettings.visionPrivacy')}</p>}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label>
+              {t('aiSettings.visionAddress')}
+              <input className={inputCls} value={f.url} placeholder={VISION_DEFAULTS[f.provider].url || t('aiSettings.visionUsualAddress')} onChange={(e) => set({ url: e.target.value })} />
+            </label>
+            <ModelChoice f={f} disabled={disabled} onModel={(model) => set({ model })} />
+          </div>
+          <p className="text-xs text-muted">{f.provider === 'ollama' ? t('aiSettings.visionOllamaHelp') : f.provider === 'openai' ? t('aiSettings.visionOpenaiHelp') : t('aiSettings.visionAnthropicHelp')}</p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label>
+              {t('aiSettings.visionKey')}
+              <input
+                className={inputCls}
+                type="password"
+                autoComplete="new-password"
+                value={f.key}
+                disabled={disabled || f.clearKey}
+                placeholder={kept && !f.clearKey ? t('aiSettings.visionKeyStored') : f.provider === 'ollama' ? t('aiSettings.visionKeyNone') : ''}
+                onChange={(e) => set({ key: e.target.value })}
+              />
+            </label>
+            <label>
+              {t('aiSettings.visionKeyEnv')}
+              <input className={inputCls} value={f.keyEnv} placeholder="RUSTNVR_VISION_KEY" onChange={(e) => set({ keyEnv: e.target.value })} />
+            </label>
+          </div>
+          {v.vision_key_set && (
+            <label className="flex items-center gap-2 text-xs">
+              <input type="checkbox" className="size-4 accent-accent" checked={f.clearKey} onChange={(e) => set({ clearKey: e.target.checked, key: '' })} />
+              {t('aiSettings.visionRemoveKey')}
+            </label>
+          )}
+          <p className="text-xs text-muted">{t('aiSettings.visionKeyHelp')}</p>
+          <label className="block">
+            {t('aiSettings.visionPrompt')}
+            <textarea className={`${inputCls} h-auto py-2`} rows={3} maxLength={2000} value={f.prompt} placeholder={t('aiSettings.visionPromptDefault')} onChange={(e) => set({ prompt: e.target.value })} />
+            <span className="mt-1 block text-xs text-muted">{t('aiSettings.visionPromptHelp')}</span>
+          </label>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label>
+              {t('aiSettings.visionPerHour')}
+              <input className={inputCls} inputMode="numeric" value={f.maxPerHour} onChange={(e) => set({ maxPerHour: e.target.value })} />
+            </label>
+            <label>
+              {t('aiSettings.visionTimeout')}
+              <input className={inputCls} inputMode="numeric" value={f.timeout} onChange={(e) => set({ timeout: e.target.value })} />
+            </label>
+          </div>
+          <p className="text-xs text-muted">{t('aiSettings.visionPerHourHelp')}</p>
+          {f.provider === 'ollama' && (
+            <label className="block">
+              {t('aiSettings.visionKeepAlive')}
+              <input className={`${inputCls} sm:w-40`} inputMode="numeric" value={f.keepAlive} onChange={(e) => set({ keepAlive: e.target.value })} />
+              <span className="mt-1 block text-xs text-muted">{t('aiSettings.visionKeepAliveHelp')}</span>
+            </label>
+          )}
+        </>
+      )}
+    </fieldset>
+  )
+}
+
+/** The « another model » entry of the list (never a model name). */
+const OTHER_MODEL = '__other__'
+
+/** The model of the vision service: chosen in the list the service gives
+ * (« Charger la liste »), or typed in. */
+function ModelChoice({ f, disabled, onModel }: { f: VisionForm; disabled: boolean; onModel: (m: string) => void }) {
+  const [models, setModels] = useState<string[] | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [typing, setTyping] = useState(false)
+  // Another service or address: its list is another. Ollama's is read
+  // at once (local and free); the others on « Charger la liste ».
+  useEffect(() => {
+    setModels(null)
+    setError(null)
+    if (f.provider !== 'ollama' || disabled) return
+    const id = setTimeout(() => void load(), 600)
+    return () => clearTimeout(id)
+  }, [f.provider, f.url, f.keyEnv])
+  const load = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      const key = f.clearKey ? '' : f.key.trim()
+      const r = await visionModels({
+        provider: f.provider,
+        url: f.url.trim() || null,
+        ...(key ? { api_key: key } : {}),
+        api_key_env: f.keyEnv.trim() || null,
+      })
+      setModels(r.models)
+      setTyping(false)
+      const first = r.models[0]
+      if (first !== undefined && !r.models.includes(f.model.trim())) onModel(first)
+    } catch (e) {
+      setError(describeError(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const listed = models && models.length > 0 && !typing
+  const options = listed ? (models.includes(f.model) || !f.model ? models : [f.model, ...models]) : []
+  return (
+    <div className="text-sm">
+      {t('aiSettings.visionModel')}
+      <div className="mt-1 flex gap-2">
+        {listed ? (
+          <select className={`${inputCls} mt-0`} value={f.model} disabled={disabled} onChange={(e) => (e.target.value === OTHER_MODEL ? setTyping(true) : onModel(e.target.value))}>
+            {options.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+            <option value={OTHER_MODEL}>{t('aiSettings.visionOtherModel')}</option>
+          </select>
+        ) : (
+          <input className={`${inputCls} mt-0`} value={f.model} placeholder={VISION_DEFAULTS[f.provider].model} maxLength={200} disabled={disabled} onChange={(e) => onModel(e.target.value)} />
+        )}
+        <Button size="sm" icon={<RefreshCw className={`size-3.5 ${busy ? 'animate-spin' : ''}`} />} disabledReason={disabled ? t('common.readOnly') : busy ? t('aiSettings.visionLoadingModels') : null} onClick={() => void load()}>
+          {t('aiSettings.visionLoadModels')}
+        </Button>
+      </div>
+      {models && models.length === 0 && <p className="mt-1 text-xs text-warn">{t('aiSettings.visionNoModel')}</p>}
+      {error && <p className="mt-1 text-xs text-err">{error}</p>}
+    </div>
+  )
+}
+
 /** Plate reading: the switch and the two plate models to download. */
 function KnownPlates({ value, disabled, onChange }: { value: KnownPlate[]; disabled: boolean; onChange: (v: KnownPlate[]) => void }) {
   const set = (i: number, k: Partial<KnownPlate>) => onChange(value.map((p, j) => (j === i ? { ...p, ...k } : p)))
@@ -702,7 +958,7 @@ export function AiSettings() {
   if (!v || !form) return <LoadingState compact />
 
   const set = <K extends keyof Form>(k: K, value: Form[K]) => setForm({ ...form, [k]: value })
-  const problem = problems(form)
+  const problem = problems(form) ?? visionProblem(form.vision, { settings: v.settings.vision, keySet: v.vision_key_set === true })
   const changed = JSON.stringify(toSettings(form)) !== JSON.stringify(toSettings(toForm(v.settings)))
   const disabled = viewerReason !== null
   const save = async () => {
@@ -946,6 +1202,8 @@ export function AiSettings() {
             </div>
             <p className="mt-1 max-w-xl text-xs text-muted">{t('aiSettings.theThumbnailIsAnalysed1')}</p>
           </details>
+
+          <VisionPanel f={form.vision} v={v} disabled={disabled} onChange={(vision) => set('vision', vision)} />
         </>
       )}
 

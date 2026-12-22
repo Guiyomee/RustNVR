@@ -81,6 +81,27 @@ fn presets_of(body: &Element) -> Vec<Preset> {
         .collect()
 }
 
+/// Whether a `GetStatusResponse` says the camera is moving: its
+/// `MoveStatus` (`PanTilt` and `Zoom`, or its own text) holds `MOVING`;
+/// `None` when it gives no move status (some cameras give only the
+/// position).
+fn moving_of(body: &Element) -> Option<bool> {
+    let status = body.find("MoveStatus")?;
+    let mut states: Vec<&str> = status
+        .children
+        .iter()
+        .map(|c| c.text.trim())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if states.is_empty() && !status.text.trim().is_empty() {
+        states.push(status.text.trim());
+    }
+    if states.is_empty() {
+        return None;
+    }
+    Some(states.iter().any(|s| s.eq_ignore_ascii_case("MOVING")))
+}
+
 impl PtzCamera {
     /// Finds the PTZ service of the camera whose device service is at
     /// `device_url`, and its first profile with a PTZ configuration.
@@ -172,6 +193,19 @@ impl PtzCamera {
         .map(|_| ())
     }
 
+    /// Whether the camera is turning or zooming now (`GetStatus`), even
+    /// when moved by its own app or by a patrol; `None` when it does not
+    /// say.
+    pub async fn moving(&self) -> Result<Option<bool>, OnvifError> {
+        let body = self
+            .ptz(&format!(
+                "<tptz:GetStatus>{}</tptz:GetStatus>",
+                self.profile_token()
+            ))
+            .await?;
+        Ok(moving_of(&body))
+    }
+
     /// The positions stored on the camera.
     pub async fn presets(&self) -> Result<Vec<Preset>, OnvifError> {
         let request = format!(
@@ -230,6 +264,34 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn the_move_status_is_read() {
+        let status = |inner: &str| {
+            crate::xml::parse(&soap(&format!(
+                "<tptz:GetStatusResponse><tptz:PTZStatus><tt:Position><tt:PanTilt x=\"0.1\" y=\"0\"/></tt:Position>{inner}<tt:UtcTime>2026-12-17T20:00:00Z</tt:UtcTime></tptz:PTZStatus></tptz:GetStatusResponse>"
+            )))
+            .expect("xml")
+        };
+        // The jardin EZVIZ (H8c): pan-tilt only.
+        let idle = status("<tt:MoveStatus><tt:PanTilt>IDLE</tt:PanTilt></tt:MoveStatus>");
+        assert_eq!(moving_of(&idle), Some(false));
+        let moving = status(
+            "<tt:MoveStatus><tt:PanTilt>MOVING</tt:PanTilt><tt:Zoom>IDLE</tt:Zoom></tt:MoveStatus>",
+        );
+        assert_eq!(moving_of(&moving), Some(true));
+        // Zooming only, and the status as the element's own text.
+        let zoom = status(
+            "<tt:MoveStatus><tt:PanTilt>IDLE</tt:PanTilt><tt:Zoom>MOVING</tt:Zoom></tt:MoveStatus>",
+        );
+        assert_eq!(moving_of(&zoom), Some(true));
+        assert_eq!(
+            moving_of(&status("<tt:MoveStatus>MOVING</tt:MoveStatus>")),
+            Some(true)
+        );
+        // The position only: cannot tell.
+        assert_eq!(moving_of(&status("")), None);
+    }
 
     #[test]
     fn names_written_back_twice_are_repaired() {

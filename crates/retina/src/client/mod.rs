@@ -1182,7 +1182,7 @@ impl RtspConnection {
         if url.scheme() != "rtsp" {
             return Err(format!(
                 "Bad URL {}; only scheme rtsp supported",
-                url.as_str()
+                parse::origin(url)
             ));
         }
         if url.username() != "" || url.password().is_some() {
@@ -1192,7 +1192,7 @@ impl RtspConnection {
             return Err("URL must not contain credentials".to_owned());
         }
         url.host()
-            .ok_or_else(|| format!("Must specify host in rtsp url {}", url))
+            .ok_or_else(|| "Must specify host in rtsp url".to_owned())
     }
 
     /// Sends a request and expects an upcoming message from the peer to be its response.

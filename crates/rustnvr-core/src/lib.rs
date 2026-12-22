@@ -22,8 +22,8 @@ pub mod usage;
 pub use camera::{CameraId, InvalidCameraId, StreamRole};
 pub use config::{Config, ConfigError};
 pub use detection::{
-    CrossingDirection, CrossingLine, DetectedObject, DetectionEvent, EventKind, MotionSettings,
-    MotionZone, PrivacyMask, presence,
+    CrossingDirection, CrossingLine, DetectedBy, DetectedObject, DetectionEvent, EventKind,
+    MotionSettings, MotionZone, PrivacyMask, presence,
 };
 pub use events::{
     EventBus, EventClipState, NvrEvent, PictureProblem, SegmentInfo, StreamState, TimelapseReady,

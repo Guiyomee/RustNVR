@@ -7,7 +7,7 @@ import { demoPicture, demoSpec } from '../../data/demo/fixtures'
 import { useInView } from '../../hooks/useUi'
 import { withBase } from '../../lib/build'
 import { formatDate, formatDuration, formatTime } from '../../lib/format'
-import { objectLabel } from '../../lib/objects'
+import { objectLabel, parkedText } from '../../lib/objects'
 import type { DetectedObject, EventKind, NvrEvent } from '../../types/api'
 import { Badge } from '../ui/Card'
 import { Button } from '../ui/Button'
@@ -16,6 +16,7 @@ import { t } from '../../lib/i18n'
 export const EVENT_KIND_LABEL: Record<EventKind, string> = {
   motion: t('common.motion'),
   manual: t('eventCard.manual'),
+  camera: t('eventCard.camera'),
   person: t('common.person'),
   vehicle: t('eventCard.vehicle'),
   animal: t('eventCard.animal'),
@@ -40,12 +41,22 @@ export function formatPlate(plate: string): string {
   return m ? `${m[1]}-${m[2]}-${m[3]}` : plate
 }
 
-/** The objects recognized, the best score of each kind: « Voiture 87 %, Camion 75 % ». */
+/** The objects recognized, the best score of each kind: « Voiture 87 %, Camion 75 % »; « Personne (caméra) » for one only the camera detected; « Voiture (garée) » last for a parked vehicle. */
 function labelsText(objects: DetectedObject[]): string {
-  const best = new Map<string, number>()
-  for (const o of objects) best.set(o.label, Math.max(best.get(o.label) ?? 0, o.score))
-  const zones = new Map(objects.filter((o) => o.zone).map((o) => [o.label, o.zone]))
-  return [...best].map(([l, s]) => `${objectLabel(l)} ${Math.round(s * 100)} %${zones.get(l) ? ` (${zones.get(l)})` : ''}`).join(', ')
+  // null: detected by the camera only.
+  const best = new Map<string, number | null>()
+  for (const o of objects) {
+    if (o.parked) continue
+    const had = best.get(o.label)
+    if (!o.by_camera) best.set(o.label, Math.max(had ?? 0, o.score))
+    else if (had === undefined) best.set(o.label, null)
+  }
+  const zones = new Map(objects.filter((o) => o.zone && !o.parked).map((o) => [o.label, o.zone]))
+  const parked = [...new Set(objects.filter((o) => o.parked).map((o) => o.label))].map((l) => `${objectLabel(l)} ${parkedText(l)}`)
+  return [...best]
+    .map(([l, s]) => `${objectLabel(l)} ${s === null ? t('eventCard.byTheCamera') : `${Math.round(s * 100)} %`}${zones.get(l) ? ` (${zones.get(l)})` : ''}`)
+    .concat(parked)
+    .join(', ')
 }
 
 /** The plates read, with their owner: « AB-123-CD (Paul) »; empty without. */
@@ -72,7 +83,7 @@ function Thumbnail({ event, className }: { event: NvrEvent; className: string })
             o.bbox ? (
               <div
                 key={i}
-                className="pointer-events-none absolute rounded-sm border-2 border-accent"
+                className={`pointer-events-none absolute rounded-sm border-2 ${o.parked ? 'border-dashed border-muted' : 'border-accent'}`}
                 style={{ left: `${o.bbox[0] * 100}%`, top: `${o.bbox[1] * 100}%`, width: `${(o.bbox[2] - o.bbox[0]) * 100}%`, height: `${(o.bbox[3] - o.bbox[1]) * 100}%` }}
                 aria-hidden
               />
@@ -108,6 +119,11 @@ export const EventRow = memo(function EventRow({ event, cameraName, onClick }: {
             {cameraName}
             {event.objects.length > 0 && ` · ${objectsText(event.objects)}`}
           </p>
+          {event.description && (
+            <p className="truncate text-xs text-fg/80 italic" title={event.description}>
+              {event.description}
+            </p>
+          )}
         </div>
         <div className="shrink-0 text-right">
           <div className="tabular text-xs">{formatTime(event.start_ms)}</div>
@@ -140,6 +156,11 @@ export const EventCard = memo(function EventCard({ event, cameraName, onClick }:
         </p>
         {event.objects.length > 0 && <p className="truncate text-xs font-medium text-accent">{labelsText(event.objects)}</p>}
         {platesText(event.objects) && <p className="truncate text-xs font-medium text-fg" title={platesText(event.objects)}>{platesText(event.objects)}</p>}
+        {event.description && (
+          <p className="line-clamp-2 text-xs text-fg/80 italic" title={event.description}>
+            {event.description}
+          </p>
+        )}
         <p className="tabular text-xs text-muted">
           {formatDate(event.start_ms)} · {formatTime(event.start_ms, true)}
           {event.end_ms !== null && ` · ${formatDuration(event.end_ms - event.start_ms)}`}

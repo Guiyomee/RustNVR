@@ -12,6 +12,7 @@
 //!
 //! Retina types do not leave this crate.
 
+pub mod backchannel;
 pub mod backoff;
 pub mod device;
 pub mod error;
@@ -23,6 +24,7 @@ pub mod probe;
 pub mod session;
 pub mod supervisor;
 
+pub use backchannel::{Backchannel, BackchannelError};
 pub use backoff::{Backoff, BackoffConfig};
 pub use device::{
     CommandSource, DeviceCommand, DeviceConfig, annexb_output_args, spawn_device_supervisor,

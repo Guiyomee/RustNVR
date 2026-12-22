@@ -45,6 +45,31 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   propriétaire, car il contient les mots de passe des caméras) ; les caméras de
   `config.toml` restent modifiables uniquement dans ce fichier. Une caméra
   ajoutée depuis l'interface n'enregistre pas par défaut.
+- Dupliquer une caméra (après la 2026.12.02, idée de jfc) : le formulaire
+  d'ajout prérempli avec ses réglages, un champ « Nouvelle adresse IP » qui
+  change l'adresse des URL, mot de passe à retaper (jamais copié) ; la copie
+  reprend ses réglages de détection, ses zones, masques et lignes (case
+  cochée par défaut), ses webhooks et ses comptes Lecteur (tests
+  automatiques ; ⚠ pas encore essayé dans un navigateur).
+- Parler par la caméra (après la 2026.12.02, issue #26) : bouton « Parler »
+  dans le cadre « Haut-parleur » à droite du direct des caméras qui annoncent un haut-parleur (backchannel
+  ONVIF, G.711), un clic pour parler et un pour arrêter, son du direct coupé pendant ce
+  temps ; administrateurs, et lecteurs avec la case « Peut parler » ; HTTPS
+  obligatoire pour le micro (un son envoyé par RustNVR est sorti de la
+  sonnette Reolink le 16/12 ; ⚠ le bouton avec le micro du navigateur et
+  l'EZVIZ pas encore essayés).
+- Messages enregistrés (après la 2026.12.02) : Paramètres → Sons (carillon,
+  bip, alarme fournis ; fichiers MP3, WAV… ou enregistrement au micro,
+  60 s au plus), menu « Message » du cadre « Haut-parleur », sélecteur « Message » et
+  bouton « Jouer le message » dans Home Assistant, outil `play_sound` de
+  l'assistant IA (tests automatiques écrits ; ⚠ pas encore compilé ni
+  essayé).
+- Synthèse vocale (après la 2026.12.02) : un texte dit par le haut-parleur
+  (champ « Dire » du cadre « Haut-parleur », « Texte à dire » dans Home
+  Assistant, outil `say` de l'assistant IA) ; Piper et la voix de la
+  langue de RustNVR (français, anglais, danois) téléchargés à la demande
+  depuis Paramètres → Sons, puis tout sur le serveur (tests automatiques
+  écrits ; ⚠ pas encore compilé ni essayé).
 - Caméras motorisées (ONVIF PTZ) : flèches et zoom à maintenir, vitesse et
   positions enregistrées (rappel, ajout, suppression) dans le direct, réservés
   aux administrateurs ; sélecteur « Position PTZ » et boutons « PTZ gauche /
@@ -67,7 +92,7 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   propres à une caméra ; cinq erreurs bloquent l'adresse 15 minutes, et une
   adresse ne peut pas prendre toutes les places. Écoute sur `127.0.0.1` par
   défaut ; le réseau avec un mot de passe, ou après un accord explicite.
-  Réglée dans Paramètres → Réseau et dans la fiche des caméras, sans
+  Réglée dans Paramètres → Republication RTSP et dans la fiche des caméras, sans
   redémarrage. Coût mesuré (`cargo run --release -p rustnvr-restream
   --example cost`, flux de synthèse à 4 Mbit/s, clients sur la même
   machine) : environ 0,1 % d'un cœur et 0,5 Mio par client ; 1,4 % d'un cœur
@@ -84,7 +109,10 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   natif sur Safari), synchronisation de plusieurs caméras, vitesses ×1 à ×8.
   Signets sur la timeline (une note sur un moment, liste « Signets du
   jour ») ; objets reconnus marqués en vert sur la timeline, vignette au
-  survol (⚠ pas encore essayés dans un navigateur).
+  survol (⚠ pas encore essayés dans un navigateur). Aperçu à la seconde au
+  survol de la frise de Lecture, vidéo qui saute au lâcher d'un glissé
+  (après la 2026.12.02, tests automatiques verts, ⚠ pas encore essayé dans
+  un navigateur).
 - Page Vidéos (depuis la 2026.11.11) : les enregistrements d'une caméra
   par jour, en vignettes (première image faite par FFmpeg une fois, gardée
   une semaine), à regarder ou ouvrir dans Lecture — vignette testée sur un
@@ -128,8 +156,8 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   demande. Programmation horaire par caméra : jours et heures où la
   détection compte (et où une caméra « sur mouvement » enregistre).
   Coût mesuré : 2,4 % d'un cœur pour FFmpeg sur un sous-flux H.265 768×432.
-- Masques de confidentialité (8 par caméra) en rectangle ou, après la
-  2026.12.01, en polygone (3 à 32 coins) : noircis par FFmpeg en bandes
+- Masques de confidentialité (8 par caméra) en rectangle ou, depuis la
+  2026.12.02, en polygone (3 à 32 coins) : noircis par FFmpeg en bandes
   horizontales de 1/90 de la hauteur qui recouvrent toujours le polygone ;
   la détection et l'IA utilisent le vrai polygone. Tests unitaires (aucun
   point du polygone hors des bandes, carré en un seul rectangle, U concave) ;
@@ -163,6 +191,16 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   ([AI.md](AI.md#fonctionnement)). Essayé sur une vidéo rejouée comme une
   caméra : le zoom se lance et suit le mouvement ; ⚠ pas encore vu
   reconnaître un vrai animal.
+- *(Après la 2026.12.02, en cours)* Modèle de vision (VLM) au choix :
+  Ollama, un service à l'API d'OpenAI (OpenAI, Mistral, OpenRouter, LM
+  Studio…) ou Claude (SDK officiel d'Anthropic). La meilleure image d'un
+  événement lui est envoyée pour les caméras qui le demandent : une phrase
+  qui le décrit (événement, MQTT, webhooks, Discord) et, au choix, un
+  second avis qui écarte une personne qu'il ne voit pas. Limite d'images
+  par heure, clé jamais renvoyée ; aussi à la demande (API, outil MCP)
+  ([AI.md](AI.md)). Réglage dans Paramètres → IA et par caméra (Objets),
+  phrase sous l'événement, bouton « Décrire » ; tests automatiques avec de
+  faux serveurs écrits ; ⚠ pas encore essayé sur un vrai service.
 - Lecture des plaques d'immatriculation (facultative, deux petits modèles
   MIT à télécharger) : sur une image du flux principal, la plaque de chaque
   véhicule reconnu va dans l'événement, l'API, MQTT et les webhooks
@@ -210,13 +248,13 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
 - MQTT et découverte Home Assistant, configurables dans Paramètres → MQTT :
   mouvement, connexion, enregistrement, interrupteur de détection, image du
   dernier mouvement par caméra ; commandes : mode d'enregistrement, événement
-  manuel (d'une durée donnée, ou de `ON` à `OFF` après la 2026.12.01),
+  manuel (d'une durée donnée, ou de `ON` à `OFF` depuis la 2026.12.02),
   capture tout de suite, pause de la détection sur toutes les caméras
   (mode présent / absent) ([MQTT.md](MQTT.md)). Entité « Dernier
-  time-lapse » (après la 2026.12.01, ⚠ pas encore vue dans Home Assistant). Avec l'IA, capteurs
-  « Personne », « Véhicule » et « Animal » (après la 2026.12.01 pour les deux
+  time-lapse » (depuis la 2026.12.02, ⚠ pas encore vue dans Home Assistant). Avec l'IA, capteurs
+  « Personne », « Véhicule » et « Animal » (depuis la 2026.12.02 pour les deux
   derniers ; tests unitaires, ⚠ pas encore vus dans un vrai Home Assistant).
-- Clips des événements (après la 2026.12.01, désactivés par défaut,
+- Clips des événements (depuis la 2026.12.02, désactivés par défaut,
   Paramètres → MQTT) : un MP4 H.264 de chaque événement terminé (secondes
   avant / après, durée, taille et définition réglables, masques compris,
   gardé 7 jours par défaut), adresse sans compte impossible à deviner, donnée
@@ -224,7 +262,7 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   (« Clip prêt »). Prêt une fois l'enregistrement de la fin écrit (jusqu'à
   une durée de segment), ou aussitôt que la caméra n'enregistre plus. Tests unitaires et découpage testé avec FFmpeg ;
   ⚠ pas encore essayé sur une vraie installation ni dans Home Assistant.
-- Notifications coupées pour une seule caméra (onglet Détection, ou
+- Notifications coupées pour une seule caméra (onglet Réglages → Notifications et time-lapse, ou
   interrupteur « Notifications » dans Home Assistant), sans toucher à son
   enregistrement ; les pannes passent toujours (⚠ pas encore essayé avec
   un vrai webhook ni dans Home Assistant).
@@ -282,7 +320,7 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   amd64 + arm64 (programme compilé en croisé, image finale par
   architecture) ; ⚠ pas encore : installation neuve sur un Pi, hôte
   Proxmox ARM, workflows GitHub (runner ARM, image arm64 publiée).
-- Page d'accueil au choix par navigateur (Paramètres → Général : vue
+- Page d'accueil au choix par navigateur (Paramètres → Interface : vue
   d'ensemble, mur d'écrans, événements, images ou lecture ; ⚠ pas encore
   essayée dans un navigateur).
 - API REST `/api/v1` et WebSocket temps réel
@@ -321,8 +359,8 @@ FFmpeg (vérifié avec `ffprobe -count_frames`) et exportables sans réencodage 
 tel quel, ou converti en H.264 pour un lecteur sans H.265). Par caméra, un
 time-lapse quotidien au choix (une image par minute, 720p, gardé 30 jours dans
 `.timelapse/`) se regarde dans l'onglet Enregistrements — testé par les tests
-unitaires seulement, ⚠ pas encore sur une vraie journée. Après la
-2026.12.01, jusqu'à 4 time-lapses au choix par caméra (intervalle entre deux
+unitaires seulement, ⚠ pas encore sur une vraie journée. Depuis la
+2026.12.02, jusqu'à 4 time-lapses au choix par caméra (intervalle entre deux
 heures, même heure chaque jour, seulement l'action ; vidéo par jour,
 semaine, mois ou année ; annoncés sur MQTT et aux webhooks JSON) — testés par
 les tests unitaires et un vrai passage FFmpeg (images prises sur deux

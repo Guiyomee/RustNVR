@@ -30,7 +30,7 @@ type ObjectKind = 'person' | 'vehicle' | 'animal'
 const OBJECT_CHOICES: ObjectKind[] = ['person', 'vehicle', 'animal']
 
 /** Type of the dialog: `noise` is motion where the AI recognized nothing. */
-type DeleteKind = '' | 'noise' | 'motion' | 'manual'
+type DeleteKind = '' | 'noise' | 'motion' | 'manual' | 'camera'
 
 /** Filters the dialog opens with (those of the Events page). */
 export interface DeleteEventsInitial {
@@ -203,6 +203,7 @@ export function DeleteEventsDialog({ open, initial, cameras, ai, onClose, onDele
             {ai && <option value="noise">{t('deleteEventsDialog.motionWithoutAIDetection')}</option>}
             <option value="motion">{ai ? t('deleteEventsDialog.motionWithOrWithoutAI') : EVENT_KIND_LABEL.motion}</option>
             <option value="manual">{EVENT_KIND_LABEL.manual}</option>
+            <option value="camera">{EVENT_KIND_LABEL.camera}</option>
           </select>
         </label>
         {zoneNames.length > 0 && (

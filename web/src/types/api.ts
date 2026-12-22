@@ -29,6 +29,8 @@ export interface Capabilities {
   backup: boolean
   /** Pan, tilt, zoom and presets of motorised cameras (`/cameras/{id}/ptz`), for cameras with `ptz`. */
   ptz?: boolean
+  /** Talking through the cameras' loudspeakers (ONVIF backchannel); `/cameras/{id}/talk` tells whether a camera has one. */
+  talk?: boolean
   /** The activity log of the accounts is kept (`/audit`, administrators). */
   audit?: boolean
   /** Resource use over time is kept (`/usage`, 7 days). */
@@ -41,7 +43,40 @@ export interface Capabilities {
   restream_port?: number | null
   /** The republication only listens on the server itself (127.0.0.1). */
   restream_local_only?: boolean
+  /** The MCP server for AI assistants answers on `POST /mcp`. */
+  mcp?: boolean
+  /** The MCP server can be turned on here (accounts, hence a database): `/mcp/settings`. */
+  mcp_available?: boolean
 }
+
+/** Highest level of the MCP tools: read, act, administer. */
+export type McpLevel = 'read' | 'act' | 'admin'
+
+/** An MCP tool, as `GET /mcp/settings` lists it. */
+export interface McpTool {
+  name: string
+  title: string
+  level: McpLevel
+  /** Removes or restarts something. */
+  destructive: boolean
+}
+
+/** Settings of the MCP server (`GET` / `PUT /mcp/settings`, administrators). */
+export interface McpSettings {
+  enabled: boolean
+  level: McpLevel
+  disabled_tools: string[]
+  /** Largest side of the pictures returned, 256 to 1920 pixels. */
+  max_image_px: number
+  /** The server can run here (database and accounts). */
+  available: boolean
+  /** Protocol versions served, newest first. */
+  protocol_versions: string[]
+  tools: McpTool[]
+}
+
+/** Body of `PUT /mcp/settings`. */
+export type McpSettingsInput = Pick<McpSettings, 'enabled' | 'level' | 'disabled_tools' | 'max_image_px'>
 
 export type CapabilityKey = Exclude<keyof Capabilities, 'api_version' | 'restream_port' | 'restream_local_only'>
 
@@ -169,7 +204,7 @@ export interface Camera {
   sub_status: CameraStatus | null
   /** Added from the interface (editable); false for cameras of config.toml. */
   managed: boolean
-  /** Current settings of a managed camera (never the password). */
+  /** Current settings of a managed camera (never the password); null for a viewer or a read-only token. */
   edit: CameraEdit | null
   stream: StreamStats
   /** Destinations this camera records to (empty when not recording). */
@@ -193,6 +228,8 @@ export interface Camera {
 /** Motion detection state of a camera. */
 export interface MotionState {
   enabled: boolean
+  /** Enabled, with only the camera's own detections opening events: RustNVR does not analyse the picture (`running` stays false). */
+  camera_only?: boolean
   /** Enabled, but outside the ranges of its schedule now: nothing analysed until the next range. */
   off_schedule?: boolean
   /** Detection paused on every camera (Home Assistant switch, `PUT /detection/pause`): nothing is analysed, the settings stay. */
@@ -249,7 +286,30 @@ export interface MotionSettings {
   objects_required?: boolean
   /** With `objects_required`, on a camera recording only on motion: the recordings of motion without any recognized object are deleted too (those shared with another event or protected stay). Absent: false. */
   drop_video_without_objects?: boolean
+  /** Detections of the camera itself that make events: its ONVIF topics (`GET /cameras/{id}/onvif/detections`); used only with `enabled` and `detected_by` `camera` or `both`. Absent: none. */
+  onvif_detections?: string[]
+  /** What opens the events while `enabled`: RustNVR's motion detection, the camera's detections, or both. Absent: `rustnvr`. */
+  detected_by?: DetectedBy
+  /** No object recognition on this camera's pictures: only the objects the camera reports count. Absent: false. */
+  no_ai?: boolean
+  /** The counts of recognized objects sent to Home Assistant (MQTT `count/<object>`, by zone too) keep their last value when the motion ends instead of going back to 0. Absent: false. */
+  keep_counts?: boolean
+  /** A small person recognized far away is looked at again on a closer square of the main stream, and left out if no person is found there. Absent: false. */
+  confirm_people?: boolean
+  /** A vehicle at the same place as in an earlier event is marked `parked`: shown, but it does not keep the motion as an event, nor turns on sensors or webhooks. Absent: false. */
+  ignore_parked?: boolean
+  /** The motion seen by RustNVR counts while a motorised camera turns and the 10 s after. Absent: false (ignored). */
+  motion_while_turning?: boolean
+  /** The best picture of an event goes to the vision model (`ai.vision`): a sentence describing it. Absent: false. */
+  vision?: boolean
+  /** Objects that send the picture to the vision model; absent or empty: any object recognized. */
+  vision_objects?: string[]
+  /** Second opinion: a person the vision model does not see is left out (the person sensor waits for its answer). Absent: false. */
+  vision_check?: boolean
 }
+
+/** What opens the events of a camera (`MotionSettings.detected_by`). */
+export type DetectedBy = 'rustnvr' | 'camera' | 'both'
 
 /** What a time-lapse rule takes from the recordings. */
 export type TimelapseStyle = 'interval' | 'same_time' | 'action' | 'full_day'
@@ -384,6 +444,41 @@ export interface AiSettings {
   night?: { min_score: number; when?: 'hours' | 'night_vision'; from: string; to: string } | null
   /** Plates known by their owner; absent: none. */
   known_plates?: KnownPlate[]
+  /** The vision language model; absent or null: off. */
+  vision?: VisionSettings | null
+}
+
+/** The vision language model (`ai.vision`): describes the best picture of an event and gives a second opinion on persons. */
+export interface VisionSettings {
+  /** `openai`: any service with OpenAI's chat completions API (OpenAI, Mistral, OpenRouter, LM Studio…). */
+  provider: 'ollama' | 'openai' | 'anthropic'
+  /** Base address; absent: the provider's usual one (Ollama `http://127.0.0.1:11434`, OpenAI `https://api.openai.com/v1`). */
+  url?: string | null
+  model: string
+  /** Write-only: never sent back (`AiView.vision_key_set`); absent keeps the stored key, `""` removes it. */
+  api_key?: string
+  api_key_env?: string | null
+  timeout_seconds?: number
+  /** What the description must say (replaces the default sentence). */
+  prompt?: string | null
+  /** Most pictures per hour, all cameras together; 0: no limit. */
+  max_per_hour?: number
+  /** Ollama: minutes the model stays loaded after an answer (0: Ollama's 5 minutes). Default 30. */
+  keep_alive_minutes?: number
+}
+
+/** POST /api/v1/ai/vision/models: the service asked (not stored). */
+export interface VisionModelsInput {
+  provider: VisionSettings['provider']
+  url?: string | null
+  /** Typed in; absent: the stored key, for the same service and address. */
+  api_key?: string
+  api_key_env?: string | null
+}
+
+/** Models the vision service offers (for Ollama, those that see pictures). */
+export interface VisionModelsView {
+  models: string[]
 }
 
 /** A license plate known by its owner (`ai.known_plates`). */
@@ -459,6 +554,12 @@ export interface AiView {
   edgetpu_runtime_error?: string | null
   /** Corals plugged in, as the server sees them. */
   corals?: Coral[]
+  /** An API key of the vision model is stored (never sent back). Absent: older server. */
+  vision_key_set?: boolean
+  /** The vision model is set up and ready. */
+  vision_active?: boolean
+  /** Why the vision model set up is not ready. */
+  vision_error?: string | null
 }
 
 /** A Google Coral seen by the server. */
@@ -614,6 +715,10 @@ export interface CameraInput {
   restream_username?: string | null
   /** Its password; omit to keep the stored one. */
   restream_password?: string
+  /** Creation only: the camera this one copies (detection settings, viewer accounts; never its passwords). */
+  copy_from?: string
+  /** With `copy_from`: also its zones, privacy masks and crossing lines. */
+  copy_zones?: boolean
 }
 
 /** A USB webcam (V4L2) read by FFmpeg (`usb` of a camera). */
@@ -765,6 +870,69 @@ export interface Storage {
   computed_at_ms: number
 }
 
+/** `GET /cameras/{id}/talk`: can one talk through this camera? */
+/** A sound played through the cameras' loudspeakers (`GET /sounds`). */
+export interface Sound {
+  /** Identifier (`[a-z0-9-]`); those of RustNVR start with `builtin-`. */
+  id: string
+  /** Name given to it (for those of RustNVR, an English name: the interface translates them by identifier). */
+  name: string
+  duration_ms: number
+  /** Comes with RustNVR: cannot be renamed or removed. */
+  builtin: boolean
+}
+
+/** Answer of `GET /sounds`. */
+export interface SoundLibrary {
+  sounds: Sound[]
+  /** Longest sound kept, in seconds. */
+  max_seconds: number
+  /** Largest file sent, in bytes. */
+  max_bytes: number
+  /** Files of any format are converted (FFmpeg); `false`: WAV only. */
+  any_format: boolean
+  /** The library can be changed (a configuration folder to keep it in). */
+  writable: boolean
+}
+
+/** Answer of `POST /cameras/{id}/sounds/{sound}/play`. */
+export interface SoundPlayed {
+  duration_ms: number
+}
+
+/** The text to speech (`GET /speech`): Piper and one voice, downloaded on demand. */
+export interface SpeechStatus {
+  /** It can run on this machine (Linux x86-64 or ARM 64 bits). */
+  supported: boolean
+  /** The engine and the voice of the language of RustNVR are there. */
+  installed: boolean
+  /** Being downloaded. */
+  installing: boolean
+  /** Name of the voice for the language of RustNVR. */
+  voice: string
+  /** Language of that voice (`fr`, `en`, `da`; English for the others). */
+  voice_language: string
+  /** Licences of the engine and of the voice. */
+  license: string
+  /** What installing downloads now, in bytes (0 when installed). */
+  download_bytes: number
+  /** Why the last installation failed. */
+  error: string | null
+}
+
+export interface TalkState {
+  /** The camera announces a loudspeaker RustNVR can use (ONVIF backchannel, G.711). */
+  available: boolean
+  /** What the camera takes (`G.711 µ-law`), when available. */
+  codec: string | null
+  /** Why not, when not available. */
+  reason: string | null
+  /** This account may talk (administrator, or the « parler » right). */
+  allowed: boolean
+  /** Someone is talking through this camera right now. */
+  busy: boolean
+}
+
 export interface Recording {
   camera: string
   start_ms: number
@@ -791,9 +959,9 @@ export interface ApiErrorBody {
 
 // ---- Not implemented by the backend yet (contracts in API_CONTRACT.md) ----
 
-export type EventKind = 'motion' | 'manual' | 'person' | 'vehicle' | 'animal'
+export type EventKind = 'motion' | 'manual' | 'camera' | 'person' | 'vehicle' | 'animal'
 
-/** `GET /api/v1/events` item: `motion`, or `manual` (Home Assistant button, MQTT command); `person`, `vehicle`, `animal` are filters on the recognized objects. */
+/** `GET /api/v1/events` item: `motion`, `manual` (Home Assistant button, MQTT command) or `camera` (detected by the camera itself, ONVIF); `person`, `vehicle`, `animal` are filters on the recognized objects. */
 export interface NvrEvent {
   id: string
   camera: string
@@ -811,6 +979,8 @@ export interface NvrEvent {
   objects: DetectedObject[]
   /** Journey between cameras it belongs to (`GET /journeys/{id}`); null or absent: none. */
   journey?: string | null
+  /** A sentence describing the event, by the vision model; null or absent: none. */
+  description?: string | null
 }
 
 /** Body of `POST /api/v1/events/delete` and `…/delete/preview`: the events that started in `[from_ms, to_ms)` and match every filter given. */
@@ -821,8 +991,8 @@ export interface EventSelection {
   from_ms: number | null
   /** null: now. */
   to_ms: number | null
-  /** null: motion and manual. */
-  kind: 'motion' | 'manual' | null
+  /** null: every kind. */
+  kind: 'motion' | 'manual' | 'camera' | null
   /** Recognized objects (labels), one of them at least; null: any. */
   objects: string[] | null
   /** Zones, one of them at least; null: any. */
@@ -893,6 +1063,10 @@ export interface DetectedObject {
   plate?: string
   /** Owner of that plate, when it is one of `ai.known_plates`. */
   plate_owner?: string
+  /** Detected by the camera itself (ONVIF), not by the AI: no box, and its score is no confidence. */
+  by_camera?: boolean
+  /** A vehicle at the same place as in an earlier event (`ignore_parked`): shown, but not something arriving. */
+  parked?: boolean
 }
 
 /** `[recording]` of the configuration. */
@@ -1039,7 +1213,7 @@ export interface ProtectedRange {
 export type WebhookKind = 'json' | 'discord' | 'ntfy' | 'telegram'
 
 /** What a webhook is called for. */
-export type WebhookEvent = 'motion' | 'objects' | 'end' | 'crossing' | 'storage' | 'camera' | 'recording' | 'ai' | 'clip' | 'timelapse'
+export type WebhookEvent = 'motion' | 'objects' | 'end' | 'crossing' | 'storage' | 'camera' | 'recording' | 'ai' | 'clip' | 'timelapse' | 'description'
 
 /** The message chosen for one kind of call (Discord, ntfy, Telegram); absent fields keep the default. */
 export interface WebhookMessage {
@@ -1363,6 +1537,8 @@ export interface UsageView {
 export interface Languages {
   /** Sorted by code. */
   languages: LanguageFile[]
+  /** `GET /languages` only: the language of RustNVR itself (`web.language`), `null` when not chosen. */
+  server?: string | null
 }
 
 /** One translation file added by the user (`<config folder>/lang/<code>.json`). */
@@ -1373,4 +1549,33 @@ export interface LanguageFile {
   name?: string
   /** Texts with a translation (the others show in English). */
   translated: number
+}
+
+/** What an entry of « Quoi de neuf » is about (`GET /whats-new`). */
+export type WhatsNewKind = 'new' | 'improved' | 'fixed' | 'changed' | 'action'
+
+export interface WhatsNewEntry {
+  kind: WhatsNewKind
+  text: string
+  /** A page of the interface (`/settings`). */
+  link: string | null
+}
+
+export interface WhatsNewRelease {
+  version: string
+  /** Publication day, `2026-12-20`. */
+  date: string
+  /** Page with the full notes. */
+  url: string
+  entries: WhatsNewEntry[]
+}
+
+/** `GET /whats-new`: the releases up to the running one, newest first. */
+export interface WhatsNew {
+  current: string
+  /** The server keeps what this account has seen; otherwise the browser does. */
+  tracked: boolean
+  /** Releases not seen yet, newest first. */
+  unread: string[]
+  releases: WhatsNewRelease[]
 }

@@ -306,16 +306,14 @@ pub struct JourneyDto {
 /// first one.
 fn label(events: &[DetectionEvent]) -> Option<String> {
     let first = events.first()?;
-    first
-        .objects
-        .iter()
+    // A parked vehicle does not travel.
+    fn counted(e: &DetectionEvent) -> impl Iterator<Item = &rustnvr_core::DetectedObject> {
+        e.objects.iter().filter(|o| o.counts())
+    }
+    counted(first)
         .map(|o| &o.label)
-        .find(|l| {
-            events
-                .iter()
-                .all(|e| e.objects.iter().any(|o| &o.label == *l))
-        })
-        .or_else(|| first.objects.first().map(|o| &o.label))
+        .find(|l| events.iter().all(|e| counted(e).any(|o| &o.label == *l)))
+        .or_else(|| counted(first).next().map(|o| &o.label))
         .cloned()
 }
 
@@ -402,9 +400,12 @@ mod tests {
                     zone: None,
                     plate: None,
                     plate_owner: None,
+                    by_camera: false,
+                    parked: false,
                 })
                 .collect(),
             journey: Some(1),
+            description: None,
         }
     }
 

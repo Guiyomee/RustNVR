@@ -42,11 +42,11 @@ impl From<ProtectedRange> for ProtectedDto {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProtectInput {
-    camera: String,
-    start_ms: i64,
-    end_ms: i64,
+    pub(crate) camera: String,
+    pub(crate) start_ms: i64,
+    pub(crate) end_ms: i64,
     #[serde(default)]
-    note: String,
+    pub(crate) note: String,
 }
 
 fn database(state: &ApiState) -> Result<&Database, ApiError> {
@@ -60,16 +60,23 @@ pub(crate) async fn list(
     State(state): State<Arc<ApiState>>,
     principal: Option<axum::Extension<crate::auth::Principal>>,
 ) -> Result<Json<Vec<ProtectedDto>>, ApiError> {
-    let list = database(&state)?
+    Ok(Json(list_for(&state, principal.as_deref()).await?))
+}
+
+/// Every protected period of the cameras `principal` sees, most recent first.
+pub(crate) async fn list_for(
+    state: &ApiState,
+    principal: Option<&crate::auth::Principal>,
+) -> Result<Vec<ProtectedDto>, ApiError> {
+    let list = database(state)?
         .protected_ranges()
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
-    Ok(Json(
-        list.into_iter()
-            .filter(|p| crate::auth::sees(principal.as_ref(), &p.camera))
-            .map(ProtectedDto::from)
-            .collect(),
-    ))
+    Ok(list
+        .into_iter()
+        .filter(|r| principal.is_none_or(|p| p.sees(&r.camera)))
+        .map(ProtectedDto::from)
+        .collect())
 }
 
 /// `POST /protected`: protects a period of a camera.
@@ -77,6 +84,17 @@ pub(crate) async fn protect(
     State(state): State<Arc<ApiState>>,
     Json(input): Json<ProtectInput>,
 ) -> Result<(StatusCode, Json<ProtectedDto>), ApiError> {
+    Ok((
+        StatusCode::CREATED,
+        Json(protect_range(&state, input).await?),
+    ))
+}
+
+/// Protects a period of a camera (the caller checks the account sees it).
+pub(crate) async fn protect_range(
+    state: &ApiState,
+    input: ProtectInput,
+) -> Result<ProtectedDto, ApiError> {
     if state.camera(&input.camera).is_none() {
         return Err(ApiError::not_found(format!(
             "aucune caméra {:?}",
@@ -95,7 +113,7 @@ pub(crate) async fn protect(
             "note trop longue (200 caractères au plus)",
         ));
     }
-    let p = database(&state)?
+    let p = database(state)?
         .protect(
             &input.camera,
             input.start_ms,
@@ -106,7 +124,7 @@ pub(crate) async fn protect(
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
     tracing::info!(camera = %p.camera, id = p.id, seconds = (p.end_ms - p.start_ms) / 1000, "recordings protected");
-    Ok((StatusCode::CREATED, Json(p.into())))
+    Ok(p.into())
 }
 
 /// `DELETE /protected/{id}`: the period goes back under the retention.

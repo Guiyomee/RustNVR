@@ -52,6 +52,9 @@ pub struct Config {
     /// Addresses called on detection events (`[[webhooks]]`).
     #[serde(default)]
     pub webhooks: Vec<WebhookConfig>,
+    /// Built-in MCP server for AI assistants (disabled by default).
+    #[serde(default)]
+    pub mcp: McpConfig,
     /// Cameras, declared as `[[cameras]]` tables (plus those added from the
     /// web interface, see [`MANAGED_CAMERAS_FILE`]).
     #[serde(default)]
@@ -75,6 +78,9 @@ pub struct Config {
     /// File holding the webhooks changed from the web interface.
     #[serde(skip)]
     pub managed_webhooks_file: Option<PathBuf>,
+    /// File holding the MCP settings changed from the web interface.
+    #[serde(skip)]
+    pub managed_mcp_file: Option<PathBuf>,
     /// File holding the general settings changed from the web interface.
     #[serde(skip)]
     pub managed_settings_file: Option<PathBuf>,
@@ -125,6 +131,9 @@ pub struct ManagedSettings {
     /// Replaces `storage.default_destination`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_destination: Option<String>,
+    /// Replaces `web.language`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 impl ManagedSettings {
@@ -154,7 +163,26 @@ impl ManagedSettings {
         if let Some(d) = &self.default_destination {
             c.storage.default_destination = d.clone();
         }
+        if let Some(l) = &self.language {
+            c.web.language = Some(l.clone());
+        }
     }
+}
+
+/// Whether `code` names a language like the translation files do: `da`,
+/// `pt-br`, `zh-hant`… (lowercase letters, an optional region or script).
+pub fn valid_language_code(code: &str) -> bool {
+    let (lang, rest) = match code.split_once('-') {
+        Some((lang, rest)) => (lang, Some(rest)),
+        None => (code, None),
+    };
+    (2..=3).contains(&lang.len())
+        && lang.bytes().all(|b| b.is_ascii_lowercase())
+        && rest.is_none_or(|r| {
+            (2..=8).contains(&r.len())
+                && r.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
 }
 
 /// Name of the file, next to the configuration file, where cameras added from
@@ -997,6 +1025,103 @@ struct ManagedAiFile {
 /// settings entered in the web interface; it replaces `[updates]`.
 pub const MANAGED_UPDATES_FILE: &str = "updates.ui.toml";
 
+/// Name of the file, next to the configuration file, holding the MCP
+/// settings entered in the web interface; it replaces `[mcp]`.
+pub const MANAGED_MCP_FILE: &str = "mcp.ui.toml";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManagedMcpFile {
+    mcp: McpConfig,
+}
+
+/// Most tools that can be turned off one by one.
+pub const MCP_MAX_DISABLED_TOOLS: usize = 64;
+/// Smallest and largest side of the pictures the MCP server returns.
+pub const MCP_IMAGE_PX: std::ops::RangeInclusive<u32> = 256..=1920;
+
+/// What an MCP client may do at most, whatever its account allows.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, serde::Serialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum McpLevel {
+    /// Look only: cameras, events, pictures, recordings.
+    #[default]
+    Read,
+    /// Also act: pause, move a camera, bookmark, protect, export.
+    Act,
+    /// Also administer: logs, detection and recognition settings, deletions.
+    Admin,
+}
+
+/// The built-in MCP server (Model Context Protocol) for AI assistants
+/// (`[mcp]`, or `mcp.ui.toml`). Off by default.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpConfig {
+    /// Answer on `/api/v1/mcp`.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Highest level of the tools offered.
+    #[serde(default)]
+    pub level: McpLevel,
+    /// Tools turned off by name.
+    #[serde(default)]
+    pub disabled_tools: Vec<String>,
+    /// Largest side of the pictures returned, in pixels.
+    #[serde(default = "default_mcp_image_px")]
+    pub max_image_px: u32,
+}
+
+fn default_mcp_image_px() -> u32 {
+    1280
+}
+
+impl Default for McpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            level: McpLevel::Read,
+            disabled_tools: Vec::new(),
+            max_image_px: default_mcp_image_px(),
+        }
+    }
+}
+
+impl McpConfig {
+    /// What is wrong with these settings (French, for the interface).
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if !MCP_IMAGE_PX.contains(&self.max_image_px) {
+            out.push(format!(
+                "mcp.max_image_px : de {} à {} pixels",
+                MCP_IMAGE_PX.start(),
+                MCP_IMAGE_PX.end()
+            ));
+        }
+        if self.disabled_tools.len() > MCP_MAX_DISABLED_TOOLS {
+            out.push(format!(
+                "mcp.disabled_tools : {MCP_MAX_DISABLED_TOOLS} outils au plus"
+            ));
+        }
+        let mut seen = HashSet::new();
+        for name in &self.disabled_tools {
+            let valid = !name.is_empty()
+                && name.len() <= 64
+                && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+            if !valid {
+                out.push(format!(
+                    "mcp.disabled_tools : nom d'outil invalide {name:?}"
+                ));
+            } else if !seen.insert(name.as_str()) {
+                out.push(format!("mcp.disabled_tools : {name:?} figure deux fois"));
+            }
+        }
+        out
+    }
+}
+
 /// Name of the file, next to the configuration file, holding the automatic
 /// backups chosen in the web interface ([`AutoBackupConfig`]). Read by the
 /// application only: it is not a section of `config.toml`.
@@ -1134,6 +1259,10 @@ pub enum WebhookEvent {
     /// A video of a time-lapse rule is ready, with its address. JSON
     /// webhooks only. Limited by cameras, not by objects.
     Timelapse,
+    /// The vision model described an event (`ai.vision`): its sentence,
+    /// with the picture the model was given. Limited by cameras and
+    /// objects.
+    Description,
 }
 
 fn default_webhook_events() -> Vec<WebhookEvent> {
@@ -1780,6 +1909,181 @@ pub struct AiConfig {
     /// to one of them carries its name (`DetectedObject::plate_owner`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub known_plates: Vec<KnownPlate>,
+    /// A vision language model that looks at the best picture of an event
+    /// (`[ai.vision]`): a sentence describing it, and a second opinion on
+    /// the persons recognized. Used by the cameras that ask for it
+    /// (`MotionSettings::vision`). `None` (default): off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vision: Option<VisionConfig>,
+}
+
+/// Who runs the vision language model of [`VisionConfig`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VisionProvider {
+    /// Ollama (`POST <url>/api/chat`), usually on the local network.
+    #[default]
+    Ollama,
+    /// A service with the chat completions API of OpenAI
+    /// (`POST <url>/chat/completions`): OpenAI, Mistral, OpenRouter,
+    /// LM Studio, vLLM, LocalAI…
+    Openai,
+    /// Claude, through the Messages API of Anthropic.
+    Anthropic,
+}
+
+impl VisionProvider {
+    /// Name, for logs and the interface.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ollama => "ollama",
+            Self::Openai => "openai",
+            Self::Anthropic => "anthropic",
+        }
+    }
+
+    /// Address used when `url` is not set; `None`: the one of the SDK.
+    pub fn default_url(self) -> Option<&'static str> {
+        match self {
+            Self::Ollama => Some("http://127.0.0.1:11434"),
+            Self::Openai => Some("https://api.openai.com/v1"),
+            Self::Anthropic => None,
+        }
+    }
+}
+
+/// The vision language model (`[ai.vision]`).
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisionConfig {
+    /// Who runs the model.
+    #[serde(default)]
+    pub provider: VisionProvider,
+    /// Base address of the service; empty: the provider's usual one
+    /// ([`VisionProvider::default_url`]). Mistral:
+    /// `https://api.mistral.ai/v1` with `provider = "openai"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Model name, as the service knows it (`qwen2.5vl:7b`,
+    /// `gpt-4.1-mini`, `pixtral-12b-latest`, `claude-opus-5-5`…).
+    pub model: String,
+    /// API key. Never serialized: neither the API nor a plain dump shows it;
+    /// `ai_store` writes it to `ai.ui.toml` itself (encrypted with the
+    /// secret key, if any). Prefer `api_key_env`.
+    #[serde(default, skip_serializing)]
+    pub api_key: Option<Secret>,
+    /// Environment variable holding the API key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_env: Option<String>,
+    /// Longest wait for one answer.
+    #[serde(default = "default_vision_timeout")]
+    pub timeout_seconds: u64,
+    /// What the description must say, replacing the default one sentence
+    /// about who or what is there and what they do (the answer format and
+    /// the language are added by RustNVR).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// Most pictures sent in one hour, all cameras together (a paid service
+    /// bills each one); beyond, events go on without description nor
+    /// second opinion. 0: no limit.
+    #[serde(default = "default_vision_per_hour")]
+    pub max_per_hour: u32,
+    /// Ollama only: minutes the model stays loaded after an answer (loading
+    /// it takes tens of seconds; loaded, it answers in a few). 0: Ollama's
+    /// own default (5 minutes).
+    #[serde(default = "default_vision_keep_alive")]
+    pub keep_alive_minutes: u32,
+}
+
+fn default_vision_timeout() -> u64 {
+    30
+}
+
+fn default_vision_per_hour() -> u32 {
+    60
+}
+
+fn default_vision_keep_alive() -> u32 {
+    30
+}
+
+/// Longest custom vision prompt, in characters.
+pub const MAX_VISION_PROMPT: usize = 2000;
+
+impl VisionConfig {
+    /// Address of the service: `url`, else the provider's usual one.
+    pub fn base_url(&self) -> Option<String> {
+        self.url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .map(|u| u.trim_end_matches('/').to_owned())
+            .or_else(|| self.provider.default_url().map(str::to_owned))
+    }
+
+    /// Longest wait for one answer.
+    pub fn timeout(&self) -> Duration {
+        Duration::from_secs(self.timeout_seconds)
+    }
+
+    /// The API key, from `api_key` or `api_key_env` (`None`: none).
+    pub fn resolve_api_key(
+        &self,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Option<Secret>, String> {
+        match (&self.api_key, &self.api_key_env) {
+            (Some(k), Some(_)) if !k.is_empty() => {
+                Err("ai.vision.api_key and ai.vision.api_key_env are mutually exclusive".into())
+            }
+            (_, Some(var)) => env(var).map(|v| Some(Secret::new(v))).ok_or_else(|| {
+                format!("ai.vision.api_key_env: environment variable {var:?} is not set")
+            }),
+            (Some(k), None) => Ok(Some(k.clone()).filter(|k| !k.is_empty())),
+            (None, None) => Ok(None),
+        }
+    }
+
+    /// Every problem of these settings.
+    pub fn problems(&self, env: impl Fn(&str) -> Option<String>) -> Vec<String> {
+        let mut p = Vec::new();
+        let model = self.model.trim();
+        if model.is_empty() || model.chars().count() > 200 || model.chars().any(char::is_control) {
+            p.push("ai.vision.model must have 1 to 200 characters".to_owned());
+        }
+        if let Some(url) = self.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+            match url::Url::parse(url) {
+                Ok(u) if !u.username().is_empty() || u.password().is_some() => {
+                    p.push("ai.vision.url must not contain credentials (use api_key)".to_owned())
+                }
+                Ok(u) if matches!(u.scheme(), "http" | "https") && u.host().is_some() => {}
+                _ => p.push("ai.vision.url must be an http(s) URL".to_owned()),
+            }
+        }
+        // A missing key is not a problem here: the interface never sends
+        // the stored one back (it is kept); building the model says it.
+        if let Err(e) = self.resolve_api_key(&env) {
+            p.push(e);
+        }
+        if !(1..=300).contains(&self.timeout_seconds) {
+            p.push("ai.vision.timeout_seconds must be between 1 and 300".to_owned());
+        }
+        if self
+            .prompt
+            .as_deref()
+            .is_some_and(|t| t.chars().count() > MAX_VISION_PROMPT)
+        {
+            p.push(format!(
+                "ai.vision.prompt: {MAX_VISION_PROMPT} characters at most"
+            ));
+        }
+        if self.max_per_hour > 10_000 {
+            p.push("ai.vision.max_per_hour must be 10000 at most".to_owned());
+        }
+        if self.keep_alive_minutes > 1440 {
+            p.push("ai.vision.keep_alive_minutes must be 1440 (one day) at most".to_owned());
+        }
+        p
+    }
 }
 
 /// A license plate known by its owner (`[[ai.known_plates]]`).
@@ -1886,6 +2190,7 @@ impl Default for AiConfig {
             zoom: true,
             night: None,
             known_plates: Vec::new(),
+            vision: None,
         }
     }
 }
@@ -1999,6 +2304,9 @@ impl AiConfig {
         }
         if !(0.0..=1.0).contains(&self.min_score) {
             p.push("ai.min_score must be between 0 and 1".to_owned());
+        }
+        if let Some(vision) = &self.vision {
+            p.extend(vision.problems(&env));
         }
         if let Some(night) = &self.night {
             if !(0.0..=1.0).contains(&night.min_score) {
@@ -2114,6 +2422,11 @@ pub struct WebConfig {
     /// client out, not everyone behind the proxy. That header is ignored
     /// from any other address (a client could name anyone).
     pub trusted_proxies: Vec<String>,
+    /// Language of RustNVR itself (`fr`, `en`, `da`…, a translation file of
+    /// the interface): names of the Home Assistant entities, and the
+    /// language of a browser that has not chosen one. `None`: not chosen,
+    /// Home Assistant names in French, each browser in its own language.
+    pub language: Option<String>,
 }
 
 /// The address, or network, of a trusted reverse proxy.
@@ -2172,6 +2485,7 @@ impl Default for WebConfig {
             tls_self_signed: false,
             tls_names: Vec::new(),
             trusted_proxies: Vec::new(),
+            language: None,
         }
     }
 }
@@ -2238,6 +2552,11 @@ impl WebConfig {
         }
         if let Err(e) = self.proxies() {
             problems.push(e);
+        }
+        if let Some(bad) = self.language.as_ref().filter(|l| !valid_language_code(l)) {
+            problems.push(format!(
+                "web.language {bad:?} is not a language code like fr, en or pt-br"
+            ));
         }
         let auth = self
             .resolve_auth(env)
@@ -2880,6 +3199,15 @@ impl Config {
             config.webhooks = managed.webhooks;
         }
         config.managed_webhooks_file = Some(webhooks_path);
+        let mcp_path = path.with_file_name(MANAGED_MCP_FILE);
+        if mcp_path.is_file() {
+            let managed: ManagedMcpFile = parse_toml(
+                &read_managed(&mcp_path, MANAGED_MCP_FILE)?,
+                Some(MANAGED_MCP_FILE),
+            )?;
+            config.mcp = managed.mcp;
+        }
+        config.managed_mcp_file = Some(mcp_path);
         let settings_path = path.with_file_name(MANAGED_SETTINGS_FILE);
         if settings_path.is_file() {
             let managed: ManagedSettings = parse_toml(
@@ -2991,6 +3319,7 @@ impl Config {
         problems.extend(self.mqtt.problems(&env));
         problems.extend(self.ai.problems(&env));
         problems.extend(self.updates.problems());
+        problems.extend(self.mcp.problems());
         for w in &self.webhooks {
             problems.extend(w.problems());
         }
@@ -3074,6 +3403,30 @@ mod tests {
             panic!("expected Invalid, got {err:?}");
         };
         assert!(problems.len() >= 5, "{problems:#?}");
+    }
+
+    #[test]
+    fn mcp_is_off_by_default_and_checked() {
+        let c = Config::from_toml_with_env("", no_env).expect("empty");
+        assert_eq!(c.mcp, McpConfig::default());
+        assert!(!c.mcp.enabled);
+        assert_eq!(c.mcp.level, McpLevel::Read);
+        let c = Config::from_toml_with_env(
+            "[mcp]\nenabled = true\nlevel = \"act\"\ndisabled_tools = [\"get_logs\"]\n",
+            no_env,
+        )
+        .expect("valid");
+        assert_eq!(c.mcp.level, McpLevel::Act);
+        assert!(McpLevel::Read < McpLevel::Act && McpLevel::Act < McpLevel::Admin);
+        let err = Config::from_toml_with_env(
+            "[mcp]\nmax_image_px = 10\ndisabled_tools = [\"Bad-Name\", \"a\", \"a\"]\n",
+            no_env,
+        )
+        .expect_err("invalid");
+        let ConfigError::Invalid(problems) = err else {
+            panic!("expected Invalid, got {err:?}");
+        };
+        assert_eq!(problems.len(), 3, "{problems:#?}");
     }
 
     #[test]

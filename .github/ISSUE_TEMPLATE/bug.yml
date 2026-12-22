@@ -15,7 +15,7 @@ body:
     attributes:
       label: RustNVR version
       description: Settings → System, or `rustnvr --version`
-      placeholder: "2026.12.01"
+      placeholder: "2026.12.02"
     validations:
       required: true
   - type: dropdown

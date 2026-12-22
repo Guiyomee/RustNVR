@@ -1,11 +1,12 @@
 import { Save } from 'lucide-react'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { describeError } from '../../api/client'
 import { useReadOnly } from '../../auth/AuthGate'
 import { getSettings, setSettings } from '../../api/endpoints'
 import { useCapability, useIsDemo, useLive } from '../../data/DataContext'
 import { useAsync } from '../../hooks/useAsync'
 import type { GeneralSettings, HwAccel } from '../../types/api'
+import { AdvancedFold } from '../ui/AdvancedFold'
 import { Button } from '../ui/Button'
 import { ErrorState, LoadingState } from '../ui/States'
 import { ConfigKey } from './SettingsSection'
@@ -21,17 +22,19 @@ interface FieldDef {
   min: number
   max: number
   unit: string
+  /** Rarely useful: folded under « Réglages avancés ». */
+  advanced?: boolean
 }
 
 const FIELDS: Record<GeneralSection, FieldDef[]> = {
   recording: [
-    { key: 'recording.segment_seconds', label: t('generalSettingsForm.segmentLength'), help: t('generalSettingsForm.fileSizeCutOnA'), min: 5, max: 3600, unit: 's' },
-    { key: 'recording.fragment_millis', label: t('generalSettingsForm.fragmentLength'), help: t('generalSettingsForm.atMost2ThisLength'), min: 100, max: 10000, unit: 'ms' },
     { key: 'recording.pre_roll_seconds', label: t('generalSettingsForm.beforeMotion'), help: t('generalSettingsForm.onMotionRecordingVideoKept'), min: 0, max: 60, unit: 's' },
     { key: 'recording.post_roll_seconds', label: t('generalSettingsForm.afterMotion'), help: t('generalSettingsForm.onMotionRecordingVideoKept2'), min: 0, max: 600, unit: 's' },
-    { key: 'recording.queue_frames', label: t('generalSettingsForm.frameQueue'), help: t('generalSettingsForm.framesWaitingBeforeTheRecorder'), min: 8, max: 8192, unit: 'images' },
-    { key: 'recording.max_timestamp_jump_seconds', label: t('generalSettingsForm.maxTimestampJump'), help: t('generalSettingsForm.beyondItANewSegment'), min: 1, max: 300, unit: 's' },
-    { key: 'recording.retry_after_error_seconds', label: t('generalSettingsForm.retryAfterError'), help: t('generalSettingsForm.delayAfterAWriteError'), min: 1, max: 600, unit: 's' },
+    { key: 'recording.segment_seconds', label: t('generalSettingsForm.segmentLength'), help: t('generalSettingsForm.fileSizeCutOnA'), min: 5, max: 3600, unit: 's' },
+    { key: 'recording.fragment_millis', label: t('generalSettingsForm.fragmentLength'), help: t('generalSettingsForm.atMost2ThisLength'), min: 100, max: 10000, unit: 'ms', advanced: true },
+    { key: 'recording.queue_frames', label: t('generalSettingsForm.frameQueue'), help: t('generalSettingsForm.framesWaitingBeforeTheRecorder'), min: 8, max: 8192, unit: 'images', advanced: true },
+    { key: 'recording.max_timestamp_jump_seconds', label: t('generalSettingsForm.maxTimestampJump'), help: t('generalSettingsForm.beyondItANewSegment'), min: 1, max: 300, unit: 's', advanced: true },
+    { key: 'recording.retry_after_error_seconds', label: t('generalSettingsForm.retryAfterError'), help: t('generalSettingsForm.delayAfterAWriteError'), min: 1, max: 600, unit: 's', advanced: true },
   ],
   motion: [
     { key: 'motion.fps', label: t('generalSettingsForm.analysedPictures'), help: t('generalSettingsForm.perSecondMoreMoreResponsive'), min: 1, max: 15, unit: 'i/s' },
@@ -91,8 +94,12 @@ function HwStatus({ hw }: { hw: HwAccel }) {
   )
 }
 
-/** Editable general settings of one section (saved in settings.ui.toml). */
-export function GeneralSettingsForm({ section }: { section: GeneralSection }) {
+/**
+ * Editable general settings of one section (saved in settings.ui.toml).
+ * Rare fields, and `advancedExtra` (shown with them), are folded under
+ * « Réglages avancés ».
+ */
+export function GeneralSettingsForm({ section, advancedExtra }: { section: GeneralSection; advancedExtra?: { count: number; node: ReactNode } }) {
   const demo = useIsDemo()
   const writable = useCapability('settings_write') === true
   const viewerReason = useReadOnly()
@@ -120,6 +127,26 @@ export function GeneralSettingsForm({ section }: { section: GeneralSection }) {
   const currentHw = s.live_hwaccel ?? 'auto'
   const changed =
     fields.some((f) => value(f) !== String(read(s, f.key))) || (transcode !== null && transcode !== s.live_transcode) || (hwaccel !== null && hwaccel !== currentHw)
+
+  const common = fields.filter((f) => !f.advanced)
+  const rare = fields.filter((f) => f.advanced)
+  const field = (f: FieldDef) => (
+    <label key={f.key} className="text-xs font-medium text-muted">
+      {f.label} ({f.unit})
+      <input
+        className="mt-1 h-9 w-full rounded-md border border-line bg-bg-2 px-3 text-sm text-fg outline-none focus:border-accent"
+        inputMode="numeric"
+        value={value(f)}
+        onChange={(e) => {
+          setDraft((d) => ({ ...d, [f.key]: e.target.value }))
+          setError(null)
+        }}
+      />
+      <span className="mt-1 block font-normal">
+        {f.help} {f.min}–{f.max}. <ConfigKey name={f.key.includes('.') ? f.key : f.key === 'low_space_percent' ? 'storage.low_space_percent' : 'live.max_bitrate_kbps'} />
+      </span>
+    </label>
+  )
 
   const save = async () => {
     setBusy(true)
@@ -175,25 +202,14 @@ export function GeneralSettingsForm({ section }: { section: GeneralSection }) {
           {hwState && <HwStatus hw={hwState} />}
         </div>
       )}
-      <div className="grid gap-3 sm:grid-cols-2">
-        {fields.map((f) => (
-          <label key={f.key} className="text-xs font-medium text-muted">
-            {f.label} ({f.unit})
-            <input
-              className="mt-1 h-9 w-full rounded-md border border-line bg-bg-2 px-3 text-sm text-fg outline-none focus:border-accent"
-              inputMode="numeric"
-              value={value(f)}
-              onChange={(e) => {
-                setDraft((d) => ({ ...d, [f.key]: e.target.value }))
-                setError(null)
-              }}
-            />
-            <span className="mt-1 block font-normal">
-              {f.help} {f.min}–{f.max}. <ConfigKey name={f.key.includes('.') ? f.key : f.key === 'low_space_percent' ? 'storage.low_space_percent' : 'live.max_bitrate_kbps'} />
-            </span>
-          </label>
-        ))}
-      </div>
+      <div className="grid gap-3 sm:grid-cols-2">{common.map(field)}</div>
+      {(rare.length > 0 || advancedExtra) && (
+        // A wrong value in a folded field opens the fold: the save button names it.
+        <AdvancedFold count={rare.length + (advancedExtra?.count ?? 0)} forceOpen={invalid?.advanced === true}>
+          {rare.length > 0 && <div className="grid gap-3 sm:grid-cols-2">{rare.map(field)}</div>}
+          {advancedExtra?.node}
+        </AdvancedFold>
+      )}
       {error && <p className="rounded-md border border-err/40 bg-err/10 px-3 py-2 text-sm text-err">{error}</p>}
       <div className="flex flex-wrap items-center gap-3">
         <Button

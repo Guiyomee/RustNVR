@@ -2,7 +2,9 @@ import { LoaderCircle, TriangleAlert, Volume2, VolumeX } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { API_BASE, UNAUTHORIZED_EVENT } from '../../api/client'
 import type { LiveStream } from '../../api/endpoints'
+import { playLive, useLiveSound } from '../../hooks/useLiveSound'
 import { t } from '../../lib/i18n'
+import { useTalking } from '../../lib/talk'
 
 type Status = { kind: 'connecting' } | { kind: 'playing' } | { kind: 'error'; message: string }
 
@@ -15,11 +17,10 @@ type Status = { kind: 'connecting' } | { kind: 'playing' } | { kind: 'error'; me
 export function WebrtcPlayer({ cameraId, stream, large = false, audio = false }: { cameraId: string; stream?: LiveStream; large?: boolean; audio?: boolean }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const [status, setStatus] = useState<Status>({ kind: 'connecting' })
-  // Muted until the viewer turns the sound on (browsers block autoplay with sound).
-  const [muted, setMuted] = useState(true)
-  useEffect(() => {
-    if (videoRef.current) videoRef.current.muted = muted
-  }, [muted])
+  // Talking through this camera: its sound is cut (else the voice comes back).
+  const talking = useTalking(cameraId)
+  // Heard at once unless turned off last time (kept in this browser).
+  const { heard, toggle, refused } = useLiveSound(videoRef, talking)
 
   useEffect(() => {
     const video = videoRef.current
@@ -34,7 +35,7 @@ export function WebrtcPlayer({ cameraId, stream, large = false, audio = false }:
     if (audio) pc.addTransceiver('audio', { direction: 'recvonly' })
     pc.ontrack = (e) => {
       video.srcObject = e.streams[0] ?? new MediaStream([e.track])
-      void video.play().catch(() => undefined)
+      playLive(video, refused)
     }
     pc.oniceconnectionstatechange = () => {
       if (closed) return
@@ -86,7 +87,7 @@ export function WebrtcPlayer({ cameraId, stream, large = false, audio = false }:
       window.clearTimeout(timer)
       pc.close()
     }
-  }, [cameraId, stream, audio])
+  }, [cameraId, stream, audio, refused])
 
   return (
     <div className="relative h-full w-full bg-black">
@@ -102,12 +103,13 @@ export function WebrtcPlayer({ cameraId, stream, large = false, audio = false }:
       {status.kind === 'playing' && audio && (
         <button
           type="button"
-          onClick={() => setMuted((m) => !m)}
-          aria-label={muted ? t('webrtcPlayer.turnLiveSoundOn') : t('webrtcPlayer.muteLiveSound')}
-          title={muted ? t('webrtcPlayer.turnSoundOn') : t('common.mute')}
+          data-live-sound
+          onClick={toggle}
+          aria-label={heard ? t('webrtcPlayer.muteLiveSound') : t('webrtcPlayer.turnLiveSoundOn')}
+          title={heard ? t('common.mute') : t('webrtcPlayer.turnSoundOn')}
           className="absolute right-2 bottom-2 rounded bg-black/60 p-1.5 text-white hover:bg-black/80"
         >
-          {muted ? <VolumeX className="size-4" /> : <Volume2 className="size-4" />}
+          {heard ? <Volume2 className="size-4" /> : <VolumeX className="size-4" />}
         </button>
       )}
       {status.kind === 'connecting' && (

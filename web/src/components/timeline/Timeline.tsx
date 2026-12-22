@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, type MouseEvent } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { withBase } from '../../lib/build'
 import { formatTime } from '../../lib/format'
 import type { Period } from './periods'
@@ -36,6 +36,12 @@ export interface TimelineProps {
   onSelect?: (rowId: string, t: number) => void
   /** Highlight one row (playback). */
   activeRow?: string | null
+  /**
+   * Picture of a row at a time (playback): shown above the pointer while it
+   * moves over the recorded parts or drags, `onSelect` being called on
+   * release. `null`: no picture there.
+   */
+  preview?: (rowId: string, t: number) => string | null
 }
 
 const HOUR = 3_600_000
@@ -52,14 +58,54 @@ function covers(periods: Period[] | undefined, t: number): boolean {
 }
 
 /**
+ * The picture at `url` once loaded, the previous one staying meanwhile.
+ * One picture is asked at a time, after the pointer rests 120 ms: the
+ * server makes each one with FFmpeg.
+ */
+function useScrubPicture(url: string | null): string | null {
+  const [shown, setShown] = useState<string | null>(null)
+  const wanted = useRef<string | null>(null)
+  const busy = useRef(false)
+  const load = useRef(() => {})
+  load.current = () => {
+    const next = wanted.current
+    if (busy.current || !next) return
+    busy.current = true
+    const img = new Image()
+    const done = (ok: boolean) => {
+      busy.current = false
+      if (ok && wanted.current !== null) setShown(next)
+      if (wanted.current && wanted.current !== next) load.current()
+    }
+    img.onload = () => done(true)
+    img.onerror = () => done(false)
+    img.src = next
+  }
+  useEffect(() => {
+    wanted.current = url
+    if (!url) {
+      setShown(null)
+      return
+    }
+    const timer = setTimeout(() => load.current(), 120)
+    return () => clearTimeout(timer)
+  }, [url])
+  return url ? shown : null
+}
+
+/**
  * Horizontal timeline, one row per camera. Pure presentation: data and
  * navigation state come from the parent (TimelineCard, Playback page).
  */
-export const Timeline = memo(function Timeline({ rows, start, end, recordings, motion, events, bookmarks, now, cursor, onSelect, activeRow }: TimelineProps) {
+export const Timeline = memo(function Timeline({ rows, start, end, recordings, motion, events, bookmarks, now, cursor, onSelect, activeRow, preview }: TimelineProps) {
   const span = end - start
   const pct = (t: number) => ((t - start) / span) * 100
-  const [hover, setHover] = useState<{ row: string; t: number; x: number } | null>(null)
+  const [hover, setHover] = useState<{ row: string; t: number; x: number; left: number; top: number } | null>(null)
   const [peek, setPeek] = useState<{ marker: TimelineMarker; x: number; y: number } | null>(null)
+  /** Row being dragged (pointer held down on it). */
+  const dragging = useRef<string | null>(null)
+  const previewUrl = hover && preview && !peek && hover.t <= now ? preview(hover.row, hover.t) : null
+  const picture = useScrubPicture(previewUrl)
 
   const ticks = useMemo(() => {
     const step = tickStep(span)
@@ -70,10 +116,13 @@ export const Timeline = memo(function Timeline({ rows, start, end, recordings, m
     return out
   }, [start, end, span])
 
-  const pointer = (rowId: string) => (e: MouseEvent<HTMLDivElement>) => {
+  /** Follows the pointer over a row; returns the time under it. */
+  const place = (rowId: string, e: PointerEvent<HTMLDivElement>) => {
     const r = e.currentTarget.getBoundingClientRect()
     const x = Math.max(0, Math.min(r.width, e.clientX - r.left))
-    setHover({ row: rowId, t: start + (x / r.width) * span, x: (x / r.width) * 100 })
+    const t = start + (x / r.width) * span
+    setHover({ row: rowId, t, x: (x / r.width) * 100, left: r.left + x, top: r.top })
+    return t
   }
 
   const clip = (p: Period) => {
@@ -104,13 +153,29 @@ export const Timeline = memo(function Timeline({ rows, start, end, recordings, m
                 {row.label}
               </div>
               <div
-                className={`relative h-7 flex-1 overflow-hidden rounded bg-bg-2 ${onSelect ? 'cursor-pointer' : ''} ${activeRow === row.id ? 'ring-1 ring-accent/60' : ''}`}
-                onMouseMove={pointer(row.id)}
-                onMouseLeave={() => setHover(null)}
-                onClick={(e) => {
-                  if (!onSelect) return
-                  const r = e.currentTarget.getBoundingClientRect()
-                  onSelect(row.id, start + ((e.clientX - r.left) / r.width) * span)
+                className={`relative h-7 flex-1 overflow-hidden rounded bg-bg-2 ${onSelect ? 'cursor-pointer' : ''} ${preview ? 'touch-pan-y' : ''} ${activeRow === row.id ? 'ring-1 ring-accent/60' : ''}`}
+                onPointerDown={(e) => {
+                  if (!onSelect || e.button !== 0) return
+                  e.currentTarget.setPointerCapture(e.pointerId)
+                  dragging.current = row.id
+                  place(row.id, e)
+                }}
+                onPointerMove={(e) => {
+                  if (dragging.current === null || dragging.current === row.id) place(row.id, e)
+                }}
+                onPointerUp={(e) => {
+                  if (dragging.current !== row.id) return
+                  dragging.current = null
+                  const t = place(row.id, e)
+                  if (e.pointerType !== 'mouse') setHover(null)
+                  onSelect?.(row.id, t)
+                }}
+                onPointerCancel={() => {
+                  dragging.current = null
+                  setHover(null)
+                }}
+                onPointerLeave={() => {
+                  if (dragging.current === null) setHover(null)
                 }}
               >
                 {ticks.map((t) => (
@@ -164,7 +229,7 @@ export const Timeline = memo(function Timeline({ rows, start, end, recordings, m
                 {hover?.row === row.id && (
                   <>
                     <div className="pointer-events-none absolute inset-y-0 w-px bg-fg/50" style={{ left: `${hover.x}%` }} />
-                    <div
+                    {!previewUrl && <div
                       className={`pointer-events-none absolute top-1/2 z-10 -translate-y-1/2 rounded border border-line bg-bg px-1.5 py-0.5 text-[11px] whitespace-nowrap shadow ${
                         hover.x > 70 ? '-translate-x-[calc(100%+6px)]' : 'translate-x-1.5'
                       }`}
@@ -176,7 +241,7 @@ export const Timeline = memo(function Timeline({ rows, start, end, recordings, m
                         {hover.t > now ? 'futur' : covers(rec, hover.t) ? t('timeline.recorded') : t('timeline.notRecorded')}
                         {covers(motion?.[row.id], hover.t) ? t('timeline.motion') : ''}
                       </span>
-                    </div>
+                    </div>}
                   </>
                 )}
               </div>
@@ -185,6 +250,22 @@ export const Timeline = memo(function Timeline({ rows, start, end, recordings, m
         })}
       </div>
 
+      {hover && previewUrl && (
+        <div
+          className="pointer-events-none fixed z-50 w-48 -translate-x-1/2 -translate-y-full overflow-hidden rounded-md border border-line bg-bg shadow-lg"
+          style={{ left: Math.min(Math.max(hover.left, 100), window.innerWidth - 100), top: hover.top - 6 }}
+        >
+          {picture ? <img src={picture} alt="" className="aspect-video w-full bg-bg-2 object-cover" /> : <div className="aspect-video w-full animate-pulse bg-bg-2" />}
+          <p className="px-1.5 py-0.5 text-[11px]">
+            <span className="tabular">{formatTime(hover.t, true)}</span>
+            <span className="text-muted">
+              {' · '}
+              {t('timeline.recorded')}
+              {covers(motion?.[hover.row], hover.t) ? t('timeline.motion') : ''}
+            </span>
+          </p>
+        </div>
+      )}
       {peek?.marker.thumbnail && (
         <div
           className="pointer-events-none fixed z-50 w-40 -translate-x-1/2 -translate-y-full overflow-hidden rounded-md border border-line bg-bg shadow-lg"

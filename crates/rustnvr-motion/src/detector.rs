@@ -293,6 +293,13 @@ impl Detector {
         }
     }
 
+    /// Takes the next picture as the background, as at the start: the
+    /// whole picture changed (a motorised camera turned).
+    pub fn relearn(&mut self) {
+        self.background.clear();
+        self.previous.clear();
+    }
+
     /// Counts changed pixels only in patches of at least `pixels` touching
     /// pixels (0 or 1: all of them).
     pub fn set_min_blob(&mut self, pixels: usize) {
@@ -469,6 +476,16 @@ mod tests {
             ignore_specks: false,
             objects_required: false,
             drop_video_without_objects: false,
+            onvif_detections: Vec::new(),
+            detected_by: rustnvr_core::DetectedBy::Rustnvr,
+            no_ai: false,
+            keep_counts: false,
+            confirm_people: false,
+            ignore_parked: false,
+            motion_while_turning: false,
+            vision: false,
+            vision_objects: Vec::new(),
+            vision_check: false,
         }
     }
 
@@ -576,6 +593,21 @@ mod tests {
         assert!(!filtered.process(&specks()).motion, "specks ignored");
         let a = filtered.process(&picture(Some((10, 10)), 0));
         assert!(a.motion && a.score > 0.02, "an object still counts: {a:?}");
+    }
+
+    #[test]
+    fn the_background_is_learnt_again_after_the_camera_turned() {
+        let mut d = Detector::new(W, H, 5, &settings(Vec::new()));
+        d.process(&picture(None, 0));
+        // The camera turned: a bright square where there was none, seen as
+        // motion until the slow background takes it in.
+        assert!(d.process(&picture(Some((60, 30)), 0)).motion);
+        d.relearn();
+        // The new view is the background at once.
+        assert!(!d.process(&picture(Some((60, 30)), 0)).motion);
+        assert!(!d.process(&picture(Some((60, 30)), 0)).motion);
+        // And what moves in it is seen.
+        assert!(d.process(&picture(Some((10, 10)), 0)).motion);
     }
 
     #[test]

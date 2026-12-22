@@ -168,6 +168,61 @@ async fn add_edit_test_and_delete_a_camera_from_the_api() {
     assert_eq!(status, 200, "{report}");
     assert_eq!(report["video"]["codec"], "h264");
 
+    // Duplicate: the copy takes the detection settings, its zones, masks
+    // and lines only when asked, and never the password.
+    let (_, mut motion) = http(addr, "GET", "/api/v1/cameras/nouvelle/motion", None).await;
+    motion["enabled"] = false.into();
+    motion["sensitivity"] = 37.into();
+    motion["zones"] = serde_json::json!([
+        {"name": "Allée", "points": [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]], "sensitivity": 50}
+    ]);
+    motion["masks"] = serde_json::json!([{"name": "Voisin", "rect": [0.0, 0.0, 0.5, 0.5]}]);
+    motion["lines"] = serde_json::json!([{"name": "Portail", "a": [0.1, 0.5], "b": [0.9, 0.5]}]);
+    let (status, body) = http(
+        addr,
+        "PUT",
+        "/api/v1/cameras/nouvelle/motion",
+        Some(&motion.to_string()),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    // A webhook limited to the source covers its copies; one limited to
+    // another camera does not change.
+    let hooks = r#"[{"name":"Source","url":"https://example.com/a","enabled":false,"cameras":["nouvelle"]},
+        {"name":"Autre","url":"https://example.com/b","enabled":false,"cameras":["fixe"]}]"#;
+    let (status, body) = http(addr, "PUT", "/api/v1/webhooks", Some(hooks)).await;
+    assert_eq!(status, 200, "{body}");
+    let count = |v: &serde_json::Value| v.as_array().map_or(0, Vec::len);
+    for (id, zones) in [("copie", false), ("copie-zones", true)] {
+        let copy = format!(
+            r#"{{"id":"{id}","name":"Copie","main":{{"url":"{url}","username":"u"}},"copy_from":"nouvelle","copy_zones":{zones}}}"#
+        );
+        let (status, cam) = http(addr, "POST", "/api/v1/cameras", Some(&copy)).await;
+        assert_eq!(status, 201, "{cam}");
+        assert_eq!(cam["edit"]["has_password"], false, "password copied: {cam}");
+        let (_, copied) = http(addr, "GET", &format!("/api/v1/cameras/{id}/motion"), None).await;
+        assert_eq!(copied["sensitivity"], 37, "{copied}");
+        let n = usize::from(zones);
+        assert_eq!(count(&copied["zones"]), n, "{copied}");
+        assert_eq!(count(&copied["masks"]), n, "{copied}");
+        assert_eq!(count(&copied["lines"]), n, "{copied}");
+        let (_, hooks) = http(addr, "GET", "/api/v1/webhooks", None).await;
+        let cameras = |i: usize| hooks[i]["cameras"].to_string();
+        assert!(cameras(0).contains(&format!("\"{id}\"")), "{hooks}");
+        assert_eq!(cameras(1), r#"["fixe"]"#, "{hooks}");
+        let (status, _) = http(addr, "DELETE", &format!("/api/v1/cameras/{id}"), None).await;
+        assert_eq!(status, 204);
+    }
+    let orphan = format!(
+        r#"{{"id":"orpheline","name":"X","main":{{"url":"{url}"}},"copy_from":"inconnue"}}"#
+    );
+    let (status, _) = http(addr, "POST", "/api/v1/cameras", Some(&orphan)).await;
+    assert_eq!(status, 404, "unknown source");
+    let (status, _) = http(addr, "GET", "/api/v1/cameras/orpheline", None).await;
+    assert_eq!(status, 404, "nothing created from an unknown source");
+    let (status, _) = http(addr, "PUT", "/api/v1/cameras/nouvelle", Some(&orphan)).await;
+    assert_eq!(status, 400, "copy_from on an update");
+
     // An arrow between the two cameras, for the journeys.
     let arrows = r#"{"links":[{"from":"nouvelle","to":"fixe"}]}"#;
     let (status, body) = http(addr, "PUT", "/api/v1/journeys/settings", Some(arrows)).await;
@@ -301,7 +356,17 @@ async fn add_edit_test_and_delete_a_camera_from_the_api() {
         let (status, body) = get_bytes(addr, &format!("{url}?thumbnail=1")).await;
         assert_eq!(status, 200);
         assert!(body.starts_with(&[0xff, 0xd8]), "a JPEG");
+        // The picture at a given second (timeline preview, page Lecture).
+        let long = recs[0]["end_ms"].as_i64().unwrap() - recs[0]["start_ms"].as_i64().unwrap();
+        if long >= 2_000 {
+            let (status, body) = get_bytes(addr, &format!("{url}?thumbnail=1&at=1")).await;
+            assert_eq!(status, 200);
+            assert!(body.starts_with(&[0xff, 0xd8]), "a JPEG at 1 s");
+        }
     }
+    // A second that is not a whole number is refused.
+    let (status, _) = get_bytes(addr, &format!("{url}?thumbnail=1&at=1.5")).await;
+    assert_eq!(status, 400);
 
     // Deleting a recording by hand: never in a protected period.
     let (start, end) = (

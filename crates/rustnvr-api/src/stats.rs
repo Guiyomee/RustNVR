@@ -123,7 +123,17 @@ pub(crate) async fn stats(
     principal: Option<axum::Extension<crate::auth::Principal>>,
     Query(q): Query<StatsQuery>,
 ) -> Result<Json<StatsDto>, ApiError> {
-    let days = q.days.unwrap_or(7);
+    Ok(Json(
+        stats_for(&state, principal.as_deref(), q.days.unwrap_or(7)).await?,
+    ))
+}
+
+/// Event counts of the last `days` (7 or 30) on the cameras `principal` sees.
+pub(crate) async fn stats_for(
+    state: &ApiState,
+    principal: Option<&crate::auth::Principal>,
+    days: u32,
+) -> Result<StatsDto, ApiError> {
     if days != 7 && days != 30 {
         return Err(ApiError::bad_request("days : 7 ou 30"));
     }
@@ -136,13 +146,8 @@ pub(crate) async fn stats(
         .event_summaries(now - i64::from(days) * DAY_MS, now + 1)
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
-    events.retain(|(camera, ..)| crate::auth::sees(principal.as_ref(), camera));
-    Ok(Json(compute(
-        &events,
-        days,
-        now,
-        &jiff::tz::TimeZone::system(),
-    )))
+    events.retain(|(camera, ..)| principal.is_none_or(|p| p.sees(camera)));
+    Ok(compute(&events, days, now, &jiff::tz::TimeZone::system()))
 }
 
 /// Crossings of one line.

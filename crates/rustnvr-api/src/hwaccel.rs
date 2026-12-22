@@ -98,7 +98,7 @@ pub(crate) fn input_args(hw: Option<&HwEncoder>) -> Vec<String> {
 /// find ref with POC 0 », where the processor's decoder carries on), the
 /// card still encodes, which is the heavy part. That message mostly came
 /// from `-fflags nobuffer`, which threw away the first key frame (removed
-/// after 2026.12.01); this fallback stays for the streams that still fail.
+/// in 2026.12.02); this fallback stays for the streams that still fail.
 pub(crate) fn encoder_only_input_args(hw: Option<&HwEncoder>) -> Vec<String> {
     match hw {
         Some(hw) if hw.api == HwApi::Vaapi => vec![

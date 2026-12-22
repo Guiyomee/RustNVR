@@ -371,10 +371,26 @@ impl ApiState {
     }
 }
 
-/// The principal of a request, if its credentials are valid.
-async fn identify(state: &ApiState, headers: &HeaderMap) -> Option<Principal> {
+/// Result of [`identify`].
+enum Identified {
+    /// Valid credentials, or open access.
+    Yes(Principal),
+    /// No credentials, or wrong ones.
+    No,
+    /// Too many failures with these Basic credentials, from this address
+    /// or on this account: seconds to wait.
+    Blocked(u64),
+}
+
+/// The principal of a request coming from `client`: open access, its
+/// session cookie, its API token, then its Basic credentials. Basic
+/// passwords are the ones guessed by trying: they go through the failure
+/// counter of the login page (by address and by account) on every route
+/// that reads them, `/auth/status` included. Only the credentials actually
+/// checked count: Basic ones next to a valid session are not looked at.
+async fn identify(state: &ApiState, headers: &HeaderMap, client: &str) -> Identified {
     if !state.auth_required() {
-        return Some(Principal::new(None, "admin", None));
+        return Identified::Yes(Principal::new(None, "admin", None));
     }
     let db = state.database.get();
     if let (Some(db), Some(token)) = (db, cookie(headers, SESSION_COOKIE))
@@ -382,22 +398,54 @@ async fn identify(state: &ApiState, headers: &HeaderMap) -> Option<Principal> {
             .session_user(&token_hash(&token), unix_ms(SystemTime::now()))
             .await
     {
-        return Some(Principal::new(Some(username), &role, cameras));
+        return Identified::Yes(Principal::new(Some(username), &role, cameras));
     }
     let has_users = state.has_users.load(std::sync::atomic::Ordering::Relaxed);
     if let (Some(db), true) = (db, has_users)
         && let Some(token) = bearer(headers)
     {
-        return token_principal(db, &token, None).await;
+        return token_principal(db, &token, None)
+            .await
+            .map_or(Identified::No, Identified::Yes);
     }
-    let (user, password) = basic_credentials(headers)?;
-    if let Some(db) = db
+    let Some((user, password)) = basic_credentials(headers) else {
+        return Identified::No;
+    };
+    let keys = [format!("ip:{client}"), format!("user:{user}")];
+    if let Some(wait) = state.login_guard.blocked(&keys) {
+        return Identified::Blocked(wait);
+    }
+    match basic_principal(state, user.clone(), password).await {
+        Some(principal) => {
+            state.login_guard.succeeded(&keys);
+            Identified::Yes(principal)
+        }
+        None => {
+            state.login_guard.failed(&keys);
+            tracing::warn!(%client, "failed Basic authentication");
+            state.audit(Some(&user), client, "login_failed", 401).await;
+            Identified::No
+        }
+    }
+}
+
+/// The account of Basic credentials, if they are right: a password or an
+/// API token of an account, or the credentials of the configuration file.
+async fn basic_principal(state: &ApiState, user: String, password: String) -> Option<Principal> {
+    let has_users = state.has_users.load(std::sync::atomic::Ordering::Relaxed);
+    if let Some(db) = state.database.get()
         && has_users
     {
         if password.starts_with(API_TOKEN_PREFIX) {
             return token_principal(db, &password, Some(&user)).await;
         }
-        let (hash, role) = db.user_secret(&user).await.ok()??;
+        let Some((hash, role)) = db.user_secret(&user).await.ok().flatten() else {
+            // Same cost as a real check: do not reveal which accounts exist.
+            if let Ok(_slot) = password_slots().acquire().await {
+                let _ = tokio::task::spawn_blocking(move || hash_password(&password)).await;
+            }
+            return None;
+        };
         if !check_password(hash, password).await {
             return None;
         }
@@ -507,8 +555,13 @@ fn public(path: &str) -> bool {
 /// and opening a WebRTC live view (a POST, but it changes nothing).
 fn viewer_may(method: &Method, path: &str) -> bool {
     matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
+        // The MCP endpoint: each tool is weighed against the account there
+        // (`mcp::authz`), a viewer or a read-only token only reads.
+        || path == MCP_PATH
         // Their own session, password, second step and tokens.
         || path.starts_with("/api/v1/auth/")
+        // What they have seen of the « Quoi de neuf ».
+        || (*method == Method::POST && path == "/api/v1/whats-new/seen")
         || (*method == Method::POST
             && path
                 .strip_prefix("/api/v1/cameras/")
@@ -516,6 +569,26 @@ fn viewer_may(method: &Method, path: &str) -> bool {
                     p.strip_suffix("/live/webrtc")
                         .or_else(|| p.strip_suffix("/export"))
                 })
+                .is_some_and(|id| !id.is_empty() && !id.contains('/')))
+        // Playing a sound through a camera: the « parler » right is checked
+        // there (`talk::may_talk`).
+        || (*method == Method::POST
+            && path
+                .strip_prefix("/api/v1/cameras/")
+                .and_then(|p| p.split_once("/sounds/"))
+                .is_some_and(|(id, rest)| {
+                    !id.is_empty()
+                        && !id.contains('/')
+                        && (rest == "stop"
+                            || rest
+                                .strip_suffix("/play")
+                                .is_some_and(|s| !s.is_empty() && !s.contains('/')))
+                }))
+        // Saying a text through a loudspeaker: same rights as talking.
+        || (*method == Method::POST
+            && path
+                .strip_prefix("/api/v1/cameras/")
+                .and_then(|p| p.strip_suffix("/say"))
                 .is_some_and(|id| !id.is_empty() && !id.contains('/')))
         // Exporting a journey changes nothing either.
         || (*method == Method::POST
@@ -535,8 +608,12 @@ fn admin_only_read(path: &str) -> bool {
             | "/api/v1/storage/destinations"
             | "/api/v1/devices/video"
             | "/api/v1/audit"
+            | "/api/v1/mcp/settings"
     )
 }
+
+/// Path of the MCP endpoint.
+const MCP_PATH: &str = "/api/v1/mcp";
 
 /// The camera a route is about, from its path: `/cameras/{id}…`,
 /// `/recordings/{destination}/{camera}/…` and `/ai/captures/{camera}/…`.
@@ -565,14 +642,17 @@ fn audited(method: &Method, path: &str) -> bool {
     let Some(route) = path.strip_prefix("/api/v1") else {
         return false;
     };
+    // The MCP server writes `mcp:<tool>` itself, for the tools that act.
     !(matches!(
         route,
-        "/auth/login"
+        "/mcp"
+            | "/auth/login"
             | "/auth/setup"
             | "/cameras/probe"
             | "/cameras/usb/preview"
             | "/ai/test"
             | "/ai/probe"
+            | "/ai/vision/models"
             | "/webhooks/test"
             | "/updates/check"
             | "/backup/inspect"
@@ -704,60 +784,28 @@ pub(crate) async fn require_auth(
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| state.client_ip(c.0.ip(), req.headers()).to_string())
         .unwrap_or_default();
-    // Basic credentials, accepted on every route, are guessed like the login
-    // page: same lockout (by address and by account).
-    let basic_user = basic_credentials(req.headers()).map(|(user, _)| user);
-    let basic_keys = basic_user
-        .as_ref()
-        .map(|user| [format!("ip:{client}"), format!("user:{user}")]);
-    if let Some(keys) = &basic_keys
-        && state.auth_required()
-        && let Some(wait) = state.login_guard.blocked(keys)
-    {
-        return ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            "too_many_attempts",
-            format!(
-                "trop de tentatives : réessayez dans {} min",
-                wait.div_ceil(60)
-            ),
-        )
-        .into_response();
-    }
-    let identified = identify(&state, req.headers()).await;
-    if let Some(keys) = &basic_keys
-        && state.auth_required()
-    {
-        match &identified {
-            // A session cookie may come with stale Basic credentials.
-            Some(_) => state.login_guard.succeeded(keys),
-            None => {
-                state.login_guard.failed(keys);
-                tracing::warn!(%client, "failed Basic authentication");
-                state
-                    .audit(basic_user.as_deref(), &client, "login_failed", 401)
-                    .await;
+    let principal = match identify(&state, req.headers(), &client).await {
+        Identified::Yes(principal) => principal,
+        Identified::Blocked(wait) => return too_many_attempts(wait).into_response(),
+        Identified::No => {
+            tracing::debug!(%path, "rejected unauthenticated request");
+            let mut response = ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "authentication required",
+            )
+            .into_response();
+            // Without accounts (configuration credentials only), let browsers
+            // ask for them as before; with accounts, the interface shows its
+            // login page instead of the browser prompt.
+            if state.database.get().is_none() {
+                response.headers_mut().insert(
+                    header::WWW_AUTHENTICATE,
+                    HeaderValue::from_static("Basic realm=\"RustNVR\", charset=\"UTF-8\""),
+                );
             }
+            return response;
         }
-    }
-    let Some(principal) = identified else {
-        tracing::debug!(%path, "rejected unauthenticated request");
-        let mut response = ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "authentication required",
-        )
-        .into_response();
-        // Without accounts (configuration credentials only), let browsers
-        // ask for them as before; with accounts, the interface shows its
-        // login page instead of the browser prompt.
-        if state.database.get().is_none() {
-            response.headers_mut().insert(
-                header::WWW_AUTHENTICATE,
-                HeaderValue::from_static("Basic realm=\"RustNVR\", charset=\"UTF-8\""),
-            );
-        }
-        return response;
     };
     let method = req.method().clone();
     let username = principal.username.clone();
@@ -864,15 +912,35 @@ pub(crate) struct StatusDto {
 
 pub(crate) async fn status(
     State(state): State<Arc<ApiState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Json<StatusDto> {
     let has_users = state.has_users.load(std::sync::atomic::Ordering::Relaxed);
+    let client = state.client_ip(peer.ip(), &headers).to_string();
+    // Basic credentials here are counted like anywhere else: this public
+    // route must not let a password be guessed without limit.
+    let user = match identify(&state, &headers, &client).await {
+        Identified::Yes(principal) => Some(principal),
+        Identified::No | Identified::Blocked(_) => None,
+    };
     Json(StatusDto {
         required: state.auth_required(),
         accounts: state.database.get().is_some(),
         setup: state.database.get().is_some() && !has_users,
-        user: identify(&state, &headers).await,
+        user,
     })
+}
+
+/// The answer to credentials guessed too many times: wait `seconds`.
+fn too_many_attempts(seconds: u64) -> ApiError {
+    ApiError::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "too_many_attempts",
+        format!(
+            "trop de tentatives : réessayez dans {} min",
+            seconds.div_ceil(60)
+        ),
+    )
 }
 
 #[derive(Deserialize)]
@@ -930,14 +998,7 @@ pub(crate) async fn login(
     let client = state.client_ip(peer.ip(), &headers).to_string();
     let keys = [format!("ip:{client}"), format!("user:{}", input.username)];
     if let Some(wait) = state.login_guard.blocked(&keys) {
-        return Err(ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            "too_many_attempts",
-            format!(
-                "trop de tentatives : réessayez dans {} min",
-                wait.div_ceil(60)
-            ),
-        ));
+        return Err(too_many_attempts(wait));
     }
     let secret = db
         .user_secret(&input.username)
@@ -1083,13 +1144,20 @@ pub(crate) async fn setup(
             "un compte existe déjà",
         ));
     }
+    let client = state.client_ip(peer.ip(), &headers).to_string();
     // With configuration credentials, only their owner may create accounts.
-    if state.auth.is_some() && identify(&state, &headers).await.is_none() {
-        return Err(ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "authentication required",
-        ));
+    if state.auth.is_some() {
+        match identify(&state, &headers, &client).await {
+            Identified::Yes(_) => {}
+            Identified::Blocked(wait) => return Err(too_many_attempts(wait)),
+            Identified::No => {
+                return Err(ApiError::new(
+                    StatusCode::UNAUTHORIZED,
+                    "unauthorized",
+                    "authentication required",
+                ));
+            }
+        }
     }
     check_username(&input.username)?;
     check_new_password(&input.password)?;
@@ -1105,9 +1173,9 @@ pub(crate) async fn setup(
             "identifiant déjà utilisé",
         ));
     }
+    new_account_seen(db, &input.username).await;
     state.set_has_users(true);
     tracing::info!(user = %input.username, "first administrator created");
-    let client = state.client_ip(peer.ip(), &headers).to_string();
     state
         .audit(Some(&input.username), &client, "POST /auth/setup", 200)
         .await;
@@ -1169,6 +1237,8 @@ pub(crate) struct UserDto {
     cameras: Option<Vec<String>>,
     /// The two-step login is on.
     totp: bool,
+    /// May talk through the cameras (viewers; administrators always may).
+    talk: bool,
 }
 
 /// `GET /users` (admin).
@@ -1200,6 +1270,7 @@ pub(crate) async fn users(
                 created_ms: u.created_ms,
                 cameras: u.cameras,
                 totp: u.totp,
+                talk: u.talk,
             })
             .collect(),
     ))
@@ -1217,6 +1288,10 @@ pub(crate) struct UserInput {
     /// Cameras a viewer sees: absent, unchanged; `null`, all of them.
     #[serde(default, deserialize_with = "given")]
     cameras: Option<Option<Vec<String>>>,
+    /// May talk through the cameras: absent, unchanged (no right for a new
+    /// account).
+    #[serde(default)]
+    talk: Option<bool>,
 }
 
 /// A field that was sent, `null` included (told apart from an absent one).
@@ -1269,6 +1344,14 @@ async fn admins(state: &ApiState) -> Result<usize, ApiError> {
         .count())
 }
 
+/// A new account starts with the « Quoi de neuf » of the running release
+/// seen: nothing to tell it.
+async fn new_account_seen(db: &rustnvr_storage::Database, username: &str) {
+    if let Err(e) = crate::whats_new::mark_seen(db, username).await {
+        tracing::warn!(error = %e, "cannot record the release seen by a new account");
+    }
+}
+
 /// `POST /users` (admin).
 pub(crate) async fn create_user(
     State(state): State<Arc<ApiState>>,
@@ -1298,8 +1381,14 @@ pub(crate) async fn create_user(
             "identifiant déjà utilisé",
         ));
     }
+    new_account_seen(db, &username).await;
     if cameras.is_some() {
         db.set_user_cameras(&username, cameras.as_deref())
+            .await
+            .map_err(|e| ApiError::unavailable(e.to_string()))?;
+    }
+    if input.talk == Some(true) {
+        db.set_user_talk(&username, true)
             .await
             .map_err(|e| ApiError::unavailable(e.to_string()))?;
     }
@@ -1357,6 +1446,12 @@ pub(crate) async fn update_user(
             .await
             .map_err(|e| ApiError::unavailable(e.to_string()))?;
     }
+    // Read when talking starts: in effect at the next press.
+    if let Some(talk) = input.talk {
+        db.set_user_talk(&name, talk)
+            .await
+            .map_err(|e| ApiError::unavailable(e.to_string()))?;
+    }
     if hash.is_some() || role.is_some() {
         // Sessions carry the old rights: log the account out everywhere.
         let _ = db.delete_sessions_of(&name).await;
@@ -1402,6 +1497,8 @@ pub(crate) struct AuditQuery {
     /// Lines older than this one (the `id` of the last line received).
     before: Option<i64>,
     limit: Option<u32>,
+    /// Only the actions starting so (`mcp:`: the MCP tools that acted).
+    action: Option<String>,
 }
 
 /// A line of the activity log.
@@ -1438,7 +1535,11 @@ pub(crate) async fn audit(
         .get()
         .ok_or_else(|| ApiError::unavailable("the activity log needs the database"))?;
     let list = db
-        .audit(q.before, q.limit.unwrap_or(100).clamp(1, 500))
+        .audit(
+            q.before,
+            q.limit.unwrap_or(100).clamp(1, 500),
+            q.action.as_deref().filter(|a| !a.is_empty()),
+        )
         .await
         .map_err(|e| ApiError::unavailable(e.to_string()))?;
     Ok(Json(
@@ -1716,6 +1817,23 @@ mod tests {
         assert!(!viewer_may(&Method::PUT, "/api/v1/journeys/settings"));
         assert!(!viewer_may(&Method::PUT, "/api/v1/cameras/a"));
         assert!(viewer_may(&Method::POST, "/api/v1/auth/logout"));
+        assert!(viewer_may(&Method::POST, "/api/v1/whats-new/seen"));
+        assert!(!viewer_may(&Method::POST, "/api/v1/whats-new"));
+        assert!(viewer_may(
+            &Method::POST,
+            "/api/v1/cameras/a/sounds/builtin-beep/play"
+        ));
+        assert!(viewer_may(&Method::POST, "/api/v1/cameras/a/sounds/stop"));
+        assert!(!viewer_may(
+            &Method::POST,
+            "/api/v1/cameras/a/sounds/x/y/play"
+        ));
+        assert!(!viewer_may(&Method::POST, "/api/v1/cameras/a/sounds//play"));
+        assert!(!viewer_may(&Method::POST, "/api/v1/sounds"));
+        assert!(!viewer_may(&Method::DELETE, "/api/v1/sounds/x"));
+        assert!(viewer_may(&Method::POST, "/api/v1/cameras/a/say"));
+        assert!(!viewer_may(&Method::POST, "/api/v1/cameras/a/b/say"));
+        assert!(!viewer_may(&Method::POST, "/api/v1/speech/install"));
         assert!(viewer_may(
             &Method::POST,
             "/api/v1/cameras/jardin/live/webrtc"

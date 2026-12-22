@@ -20,8 +20,9 @@ des identifiants HTTP Basic d'un compte (scripts), sauf `/auth/status`,
 `/auth/login`, `/auth/setup` et `/languages…` (fichiers de traduction). Les fichiers de l'interface sont publics (ils
 ne contiennent aucune donnée). Rôles : `admin` (tout) et `viewer` (lecture
 seule : `GET`, plus sa déconnexion, son mot de passe, sa double
-authentification, ses jetons et l'ouverture du
-direct WebRTC `POST /cameras/{id}/live/webrtc` ; sinon 403 ; l'interface grise
+authentification, ses jetons, l'ouverture du
+direct WebRTC `POST /cameras/{id}/live/webrtc` et le serveur MCP `POST /mcp`,
+qui n'ouvre que ses outils de lecture ; sinon 403 ; l'interface grise
 alors toutes les commandes de modification). Un lecteur ne lit pas non plus
 les réglages (`GET /settings`, `/mqtt`, `/storage/destinations`,
 `/devices/video`, `/audit`, comme déjà `/users`, `/webhooks` et `/logs` :
@@ -37,8 +38,11 @@ ouvertes suivent sous 5 s (WebSocket d'état : nouvelle liste `cameras` ;
 direct vidéo, MSE ou WebRTC, d'une caméra retirée : fermé, avec la raison
 `access to this camera withdrawn`). Toute
 requête qui modifie quelque chose et porte un en-tête `Origin` d'un autre site
-est refusée (403). 5 échecs de connexion en 15 min, par adresse ou par compte,
-bloquent les essais 15 min (429). Au démarrage, si la base n'a aucun compte et
+est refusée (403). 5 échecs de connexion en 15 min depuis une adresse, ou 20
+sur un compte, bloquent les essais 15 min (429) : page de connexion et
+identifiants Basic sur toute route, `/auth/status` compris (qui répond alors
+`user: null`). Des identifiants Basic envoyés avec une session valide ne sont
+pas vérifiés et ne changent pas ce compte. Au démarrage, si la base n'a aucun compte et
 que `web.username` / mot de passe sont configurés, ce compte est créé comme
 administrateur. Sans compte ni `web.username`, l'accès est libre (et
 l'interface propose de créer le premier administrateur) ; le serveur écoute
@@ -82,10 +86,10 @@ mots de passe, ni double authentification, ni jetons.
 | `POST /auth/tokens` | session | `{ "name" (1 à 60 caractères), "read_only"? }` → le jeton créé, avec `"token"` (seule fois où il est donné) ; 50 par compte |
 | `DELETE /auth/tokens/{id}` | session | révoque un jeton du compte ; 404 sinon |
 | `DELETE /users/{nom}/totp` | admin | retire la double authentification d'un compte (téléphone et codes de secours perdus) |
-| `GET /users` · `POST /users` | admin | `[{ "username", "role", "created_ms", "cameras", "totp" }]` ; corps `{ "username", "password", "role", "cameras"? }` |
-| `PUT /users/{nom}` · `DELETE /users/{nom}` | admin | `{ "password"?, "role"?, "cameras"? }` ; mot de passe ou rôle changé : ferme ses sessions ; `cameras` (lecteur) : liste d'identifiants existants, ou `null` pour toutes (400 pour une caméra inconnue), appliqué tout de suite ; 409 pour le dernier administrateur |
+| `GET /users` · `POST /users` | admin | `[{ "username", "role", "created_ms", "cameras", "totp", "talk" }]` ; corps `{ "username", "password", "role", "cameras"?, "talk"? }` |
+| `PUT /users/{nom}` · `DELETE /users/{nom}` | admin | `{ "password"?, "role"?, "cameras"?, "talk"? }` ; `talk` (lecteur, *après la 2026.12.02*) : droit de parler par les caméras, lu au début de chaque prise de parole (faux par défaut ; un administrateur peut toujours) ; mot de passe ou rôle changé : ferme ses sessions ; `cameras` (lecteur) : liste d'identifiants existants, ou `null` pour toutes (400 pour une caméra inconnue), appliqué tout de suite ; 409 pour le dernier administrateur |
 | `GET /usage?period=1h\|24h\|7d` | session | consommation au fil du temps (`capabilities.usage`, avec la base), voir plus bas |
-| `GET /audit?before=&limit=` | admin | journal d'activité, du plus récent au plus ancien : `[{ "id", "at_ms", "username" \| null, "client", "action", "status" }]` ; `limit` 100 par défaut, 500 au plus ; `before` : `id` de la dernière ligne reçue, pour la page suivante |
+| `GET /audit?before=&limit=&action=` | admin | journal d'activité, du plus récent au plus ancien : `[{ "id", "at_ms", "username" \| null, "client", "action", "status" }]` ; `limit` 100 par défaut, 500 au plus ; `before` : `id` de la dernière ligne reçue, pour la page suivante ; `action` : seulement les lignes dont l'action commence par ce texte (`mcp:` pour les outils MCP) |
 
 **Consommation au fil du temps** (`capabilities.usage`, avec la base de
 données). Toutes les 2 s, RustNVR relève le serveur (processeur et mémoire de
@@ -125,7 +129,11 @@ l'adresse du client (celle que donne le proxy déclaré dans
 `web.trusted_proxies`) et le code HTTP de la réponse (une tentative refusée à
 un lecteur est notée avec son 403). Ne sont pas notés : les lectures (`GET`),
 l'ouverture du direct, les déplacements PTZ, les tests de connexion et la
-recherche sur le réseau. Gardé 180 jours et 50 000 lignes au plus.
+recherche sur le réseau. Le serveur MCP (`POST /mcp`) n'est pas noté comme une
+route : chaque appel d'un outil de niveau `act` ou `admin` (réussi, refusé ou
+en échec) donne une ligne `mcp:<outil>` (par exemple
+`mcp:set_detection_paused`) ; ses lectures ne sont pas notées. Gardé 180 jours
+et 50 000 lignes au plus.
 
 **Erreurs.** Code HTTP approprié et corps :
 
@@ -175,15 +183,30 @@ secret. Les fichiers livrés avec l'interface (`web/src/locales/`, installés
 dans `<static_dir>/lang/` avec leur liste `lang/index.json`) sont de simples
 fichiers statiques, hors de ces routes.
 
-- `GET /languages` → `{ "languages": [ { "code": "da", "name": "Dansk", "translated": 1840 } ] }`,
+- `GET /languages` → `{ "languages": [ { "code": "da", "name": "Dansk", "translated": 1840 } ], "server": "fr" }`,
   trié par code ; `code` : nom du fichier sans `.json` (`da`, `pt-br`,
   `zh-hant`… : 2 ou 3 lettres minuscules, puis éventuellement `-` et 2 à 8
   lettres ou chiffres ; `fr` et `en` compris, pour changer quelques mots) ;
   `name` : le texte de la clé `language.name` (nom de la langue dans la
   sienne), absent si le fichier n'en a pas ; `translated` : textes non vides. Un fichier illisible ou qui n'est pas un objet de textes est
   ignoré (avertissement dans le journal). Sans dossier : liste vide.
+  `server` *(après la 2026.12.02)* : la langue de RustNVR lui-même
+  (`web.language`), `null` si aucune n'est choisie ; l'interface la prend
+  quand le navigateur n'a pas choisi la sienne.
 - `GET /languages/{code}` → l'objet du fichier ; 404 `not_found` si le code
   est invalide ou le fichier absent, 400 s'il est illisible.
+
+### `PUT /api/v1/settings/language` *(après la 2026.12.02)*
+
+Administrateurs. Corps `{ "language": "en" }` ou `{ "language": null }`
+(non choisie). Choisit la langue de RustNVR lui-même, gardée dans
+`settings.ui.toml` (elle y remplace `web.language` de `config.toml`) : noms
+des entités Home Assistant (clés `homeAssistant.*` des fichiers de traduction,
+l'anglais là où la langue n'a pas de texte ; non choisie : en français) et
+langue des navigateurs qui n'en ont pas choisi. Le client MQTT se reconnecte
+et annonce de nouveau les entités : leurs noms changent, pas leurs
+identifiants. → la réponse de `GET /languages`. 400 si le code est invalide
+ou si aucun fichier de traduction (livré ou ajouté) ne porte ce code.
 
 ### `GET /api/v1/capabilities`
 
@@ -195,8 +218,12 @@ Ce que le serveur sait réellement faire. L'interface s'en sert pour afficher
   "motion_detection": true, "camera_management": true, "camera_probe": true,
   "recordings": true, "export": true, "protect": true, "bookmarks": true, "journeys": true, "retention": true, "settings_write": true,
   "mqtt": true, "ai": false, "users": true, "audit": true, "usage": true, "backup": true, "ptz": true,
-  "usb_cameras": true, "restream_port": 8554, "restream_local_only": false }
+  "talk": true, "usb_cameras": true, "restream_port": 8554, "restream_local_only": false, "mcp": false, "mcp_available": true }
 ```
+
+`mcp` : le serveur MCP répond sur `POST /mcp` (activé, base de données et au
+moins un compte). `mcp_available` : il peut être activé ici (base et comptes),
+voir `/mcp/settings`.
 
 `restream_port` : port de la republication RTSP tant qu'elle est servie
 (`null` sinon) ; les caméras sont à `rtsp://<hôte>:<port>/<id>` et
@@ -210,6 +237,9 @@ seulement.
 
 `ptz` : pilotage des caméras motorisées (`/cameras/{id}/ptz`, voir plus bas),
 pour les caméras dont `ptz` vaut `true`.
+
+`talk` *(après la 2026.12.02)* : parler par le haut-parleur des caméras
+(`/cameras/{id}/talk`, voir plus bas, qui dit si une caméra en a un).
 
 `export` : FFmpeg fonctionne (export d'un extrait, voir plus bas).
 
@@ -346,9 +376,11 @@ des seuils (couleur moyenne ≤ 2,5 : nuit, ≥ 5 : jour). `codec`, `width`, `he
 renseignés qu'en `online`. `recorder` est `null` si l'enregistrement est
 désactivé. 404 si la caméra n'existe pas.
 
-`motion` : `{ "enabled", "off_schedule", "paused", "running", "active", "error",
+`motion` : `{ "enabled", "camera_only", "off_schedule", "paused", "running", "active", "error",
 "picture" }` — détection
-activée pour cette caméra, hors des plages de sa programmation en ce moment
+activée pour cette caméra, seules les détections de la caméra ouvrent les
+événements (après la 2026.12.02 : `detected_by` = `camera`, RustNVR n'analyse
+pas l'image et `running` reste faux), hors des plages de sa programmation en ce moment
 (arrêtée jusqu'à la suivante), détection en pause sur toutes les caméras (voir
 `PUT /detection/pause`), images en cours d'analyse, événement en cours,
 dernière erreur du décodeur, et ce qui ne va pas dans l'image alors que le
@@ -361,7 +393,9 @@ d'un coup uniforme depuis 1 min : objectif couvert, lumière éteinte) ou
 `cameras.ui.toml`) ; `edit` donne alors ses réglages modifiables
 (`main_url`, `sub_url`, `username`, `has_password`, `transport`,
 `onvif_port`), **jamais le mot de passe**. Pour les caméras de `config.toml`,
-`edit` est `null`.
+`edit` est `null`. `edit` est réservé aux administrateurs : `null` pour un
+lecteur ou un jeton en lecture seule (`GET /cameras`, `GET /cameras/{id}` et
+WebSocket), qui ne voient jamais le chemin RTSP ni l'utilisateur.
 
 La liste suit l'ordre choisi dans l'interface (`PUT /camera-order`), puis
 celui de la configuration pour les caméras qui n'y sont pas.
@@ -522,6 +556,20 @@ d'un autre site ne peut pas les déclencher sans contrôle CORS préalable).
   applique pas. Dans `GET /cameras` : `endpoint` vaut `usb:/dev/video0` et
   `edit.usb` reprend ces réglages (`main_url` vide). Sans `main` ni `usb` :
   400.
+- **Copie d'une caméra** (`POST` seulement) : `"copy_from": "jardin"` fait de
+  la nouvelle caméra une copie de `jardin`. Le corps porte ses propres
+  réglages comme pour toute création (l'interface le préremplit avec ceux de
+  la source) ; le serveur y ajoute les réglages de détection de la source
+  (`GET /cameras/{id}/motion` : objets, IA, « Déclenché par », détections
+  ONVIF, programmation, timelapses…), les webhooks limités à la source (la
+  copie s'ajoute à leur liste `cameras`) et l'accès des comptes Lecteur
+  limités à certaines caméras qui voient la source. Ses zones, masques et
+  lignes de passage, dessinés sur son image, ne sont repris qu'avec
+  `"copy_zones": true` (défaut `false` ; l'interface l'envoie coché par
+  défaut). Les mots de passe ne sont jamais copiés : ceux du
+  corps comptent. Source inconnue : 404 et rien n'est créé ; un échec de la
+  copie des réglages, après la création, est seulement journalisé. Dans
+  `PUT` : 400.
 - `DELETE` arrête et retire la caméra (204) ; ses enregistrements restent sur
   le disque.
 
@@ -684,7 +732,10 @@ pas. Un segment encore en écriture (`.mp4.part`) n'a pas de nom valide : 400.
 `?thumbnail=1` : sa première image en JPEG, 320 px de large (page Vidéos),
 faite une fois par FFmpeg (deux à la fois au plus) et gardée une semaine
 (300 Mo au plus, dans `<data_dir>/recording-pictures`) ; 500 si FFmpeg n'en
-tire rien.
+tire rien. Avec `&at=<secondes>` (entier, 0 à 86400) : l'image à cette
+seconde du segment (aperçu de la frise de Lecture), faite et gardée de la
+même façon ; 400 si `at` n'est pas un entier dans ces bornes, 500 au-delà de
+la fin du segment.
 
 `?transcode=h264` : copie H.264 du segment (image convertie par FFmpeg, au plus
 1280 px de large ; son copié), pour un navigateur qui ne décode pas le H.265.
@@ -820,7 +871,7 @@ au bout de 30 jours. Deux essais au plus par jour et par caméra.
 
 ### `GET /api/v1/cameras/{id}/timelapse-rules/{rule}` · `GET|POST|DELETE …/{rule}/{name}`
 
-Après la 2026.12.01. Vidéos d'un time-lapse au choix d'une caméra (`rule` :
+Depuis la 2026.12.02. Vidéos d'un time-lapse au choix d'une caméra (`rule` :
 `id` d'une entrée de `timelapses` de ses réglages de détection). `{name}` est
 la période de la vidéo : `AAAA-MM-JJ` (jour), `AAAA-Wss` (semaine ISO, du
 lundi au dimanche), `AAAA-MM` (mois), `AAAA-Qn` (trimestre, 1 à 4),
@@ -918,6 +969,80 @@ avec la réponse SDP du serveur.
   s'arrête, ou après 20 s sans connexion établie ;
 - erreurs : 400 (offre SDP invalide ou refusée, flux inconnu), 404 (caméra
   inconnue ou sans flux), 503 (pas d'image récente, conversion indisponible), au format d'erreur habituel.
+
+### `GET /api/v1/cameras/{id}/talk` · `GET /api/v1/cameras/{id}/talk/ws` (WebSocket) *(après la 2026.12.02)*
+
+Parler par le haut-parleur d'une caméra (capacité `talk`), par le
+« backchannel » ONVIF : la caméra annonce une piste audio `a=sendonly` quand
+le DESCRIBE porte `Require: www.onvif.org/ver20/backchannel`. RustNVR ouvre
+pour cela une connexion RTSP à lui, séparée de l'enregistrement (DESCRIBE,
+SETUP de cette piste en TCP, PLAY sur une seule connexion), et y envoie du
+G.711 (µ-law ou A-law, 8 kHz) en paquets RTP de 20 ms.
+
+`GET /cameras/{id}/talk` :
+
+```json
+{ "available": true, "codec": "G.711 µ-law", "reason": null, "allowed": true, "busy": false }
+```
+
+- `available` : la caméra annonce une piste utilisable (G.711 à 8 kHz) et
+  accepte de l'ouvrir ; sinon `reason` dit pourquoi (pas de piste, autre
+  codec, SETUP refusé, caméra injoignable). La caméra est interrogée une fois
+  (DESCRIBE, SETUP de la piste puis TEARDOWN aussitôt, sans son : une EZVIZ
+  H8c annonce la piste mais refuse le SETUP), puis la réponse est gardée
+  10 min ;
+- `allowed` : ce compte peut parler (administrateur, ou lecteur avec le droit
+  `talk`, jamais un jeton en lecture seule) ;
+- `busy` : quelqu'un parle déjà par cette caméra ;
+- 404 : caméra inconnue ou cachée à ce compte.
+
+`GET /cameras/{id}/talk/ws` (WebSocket) : le client envoie des messages
+binaires d'échantillons 16 bits little-endian, mono, à 8 kHz (de préférence
+par 20 ms) ; le serveur répond le texte `{"type":"ready","codec":"G.711 µ-law"}`
+quand la caméra a accepté, puis transmet. Une personne à la fois par caméra.
+Le serveur ferme avec une raison quand la caméra refuse ou coupe, après 30 s
+sans son, ou à l'arrêt de RustNVR. Erreurs avant la connexion : 403 (pas le
+droit), 404 (caméra inconnue, cachée ou sans flux RTSP), 409 (quelqu'un
+parle déjà), 503 (gestion des caméras indisponible). Au plus 1 s de son en
+attente : au-delà, le plus ancien est jeté.
+
+### Sons pour les haut-parleurs *(après la 2026.12.02)*
+
+Des messages enregistrés, joués par le haut-parleur d'une caméra (même
+liaison que « Parler », capacité `talk`). Bibliothèque dans le dossier
+`sounds/` à côté de `config.toml` : chaque son y est un WAV 8 kHz mono
+16 bits (`<id>.wav`), avec `index.json` pour les noms. Trois sons sont
+fournis par RustNVR, fabriqués par le code (`builtin-chime`,
+`builtin-beep`, `builtin-alarm`) : ni renommés ni supprimés.
+
+| Route | Accès | Rôle |
+|---|---|---|
+| `GET /sounds` | tous | `{ "sounds": [{ "id", "name", "duration_ms", "builtin" }], "max_seconds": 60, "max_bytes": 10485760, "any_format": true, "writable": true }` ; `any_format` : FFmpeg présent (sinon WAV 16 bits seulement) ; `writable` : un dossier où garder les sons |
+| `POST /sounds?name=…` | admin | le fichier est le corps (type `audio/*`, `video/*` ou `application/octet-stream`, sinon 415 ; 10 Mo au plus, sinon 413) ; converti une fois (FFmpeg : MP3, WAV, OGG, M4A, FLAC, WebM…), silences coupés au début et à la fin, ramené au même niveau ; 201 avec le son ; 400 : illisible, silence, plus de 60 s, 50 sons déjà ; 409 : nom déjà pris (sans tenir compte de la casse), aussi celui d'un son de RustNVR dans une de ses langues (« Chime », « Carillon »…) ; 503 : pas de dossier |
+| `PUT /sounds/{id}` | admin | `{ "name" }` ; 400 pour un son de RustNVR ; 409 : nom pris (comme pour l'ajout) |
+| `DELETE /sounds/{id}` | admin | 204 ; 400 pour un son de RustNVR |
+| `GET /sounds/{id}/audio` | tous | le son en WAV (`audio/wav`), pour l'écouter |
+| `POST /cameras/{id}/sounds/{son}/play` | droit `talk` | ouvre le haut-parleur, répond 202 `{ "duration_ms" }` une fois la caméra d'accord, puis envoie le son en temps réel ; 403 (pas le droit), 404 (caméra ou son inconnu), 409 (quelqu'un parle déjà par la caméra), 502 (la caméra refuse d'ouvrir son haut-parleur) |
+| `POST /cameras/{id}/sounds/stop` | droit `talk` | arrête le son en cours (pas quelqu'un qui parle) ; 204 |
+
+Un changement de la bibliothèque, ou d'une caméra qui se révèle avoir (ou
+ne plus avoir) un haut-parleur, envoie `cameras_changed` : Home Assistant
+reçoit les nouvelles options (voir docs/MQTT.md).
+
+**Synthèse vocale** *(après la 2026.12.02)* : un texte dit par le
+haut-parleur. Rien n'est livré : Piper (rhasspy/piper 2023.11.14-2, MIT ;
+espeak-ng dedans, GPL-3) et la voix de la langue de RustNVR (français
+SIWIS CC BY 4.0, anglais LJSpeech domaine public, danois Talesyntese CC0 ;
+anglais pour les autres langues) sont téléchargés à la demande dans
+`<data_dir>/speech`, depuis des adresses fixées dans le code et vérifiés
+par leur taille et leur SHA-256 (environ 90 Mo). Piper tourne comme un
+programme à part, sans Internet ensuite.
+
+| Route | Accès | Rôle |
+|---|---|---|
+| `GET /speech` | tous | `{ "supported", "installed", "installing", "voice", "voice_language", "license", "download_bytes", "error" }` ; `supported` : Linux x86-64 ou ARM 64 bits ; `download_bytes` : ce qu'une installation téléchargerait maintenant (0 si installée) ; `error` : pourquoi la dernière installation a échoué |
+| `POST /speech/install` | admin | lance le téléchargement en arrière-plan, 202 ; 409 s'il est déjà en cours ; `GET /speech` dit quand c'est fini (`cameras_changed` part alors sur le bus) |
+| `POST /cameras/{id}/say` | droit `talk` | `{ "text" }` (une ligne, 200 caractères au plus) ; Piper le dit (une seconde ou deux), puis comme `…/sounds/{son}/play` : 202 `{ "duration_ms" }` une fois la caméra d'accord ; 400 (texte vide ou trop long, synthèse pas installée), 403, 404, 409, 502 comme pour un son ; `POST …/sounds/stop` l'arrête |
 
 ### `GET /api/v1/storage`
 
@@ -1033,6 +1158,15 @@ la reprend (`false`) ; répond `{ "paused": … }`. Gardé au redémarrage (fich
 interrupteur Home Assistant « Détection (toutes les caméras) »). Visible dans
 `motion.paused` de chaque caméra. Administrateur seulement.
 
+### `POST /api/v1/cameras/{id}/events`
+
+Corps `{ "seconds": 30 }` (1 à 3600, 30 par défaut) : démarre un événement
+manuel sur la caméra, comme `<p>/<caméra>/event/create` en MQTT (mêmes
+bornes, même enregistrement) ; répond `201 { "id": "…" }`, l'identifiant de
+l'événement. 400 si la caméra n'est pas en ligne ou si la durée est hors
+bornes, 404 pour une caméra inconnue. Administrateur seulement ; noté au
+journal d'activité.
+
 ### `PUT /api/v1/cameras/{id}/audio`
 
 Corps `{ "enabled": false }` : enregistre le son de la caméra, ou non, et
@@ -1056,6 +1190,44 @@ puis gardée ; `?refresh=1` la relit. 400 avec la raison sans port ONVIF ou
 sans réponse ONVIF. La fiche sert aussi à Home Assistant : fabricant, modèle,
 firmware (`sw_version`) et numéro de série de l'appareil de la caméra, à la
 place de « RustNVR / Caméra ».
+
+### `GET /api/v1/cameras/{id}/onvif/detections`
+
+(Après la 2026.12.02.) Ce que la caméra détecte elle-même, lu dans ses
+événements ONVIF : les sujets qu'elle liste (`GetEventProperties`), puis
+quelques secondes d'abonnement (`CreatePullPointSubscription`,
+`PullMessages`), car certaines caméras envoient des sujets qu'elles ne
+listent pas (la sonnette Reolink ne liste que le mouvement mais envoie
+personne, véhicule, animal, visage, visiteur, colis). Lu au démarrage pour
+chaque caméra dont le port ONVIF est réglé, puis gardé ; `?refresh=1` relit
+(quelques secondes).
+
+```json
+{ "read_ms": 1797362874000,
+  "detections": [
+    { "topic": "RuleEngine/MyRuleDetector/PeopleDetect", "kind": "person",
+      "announced": false, "state": false } ],
+  "other_topics": 3,
+  "listening": { "connected": true, "since_ms": 1797362880000,
+                 "error": null, "active": [] } }
+```
+
+- `detections` : les sujets de détection, ceux listés dans l'ordre de la
+  caméra puis ceux envoyés sans être listés (`announced: false`) ; les
+  sujets qui ne font que regrouper les autres sont laissés de côté. `kind` :
+  `motion`, `motion_alarm`, `person`, `vehicle`, `animal`, `face`, `visitor`,
+  `package` ou `other` ; `state` : le dernier état envoyé pendant la
+  lecture (`null` : aucun).
+- `other_topics` : le nombre des autres sujets (réglage changé, stockage,
+  charge…), non montrés.
+- `listening` : l'abonnement qui fait des événements des détections
+  choisies (`onvif_detections` des réglages de détection), `null` s'il n'y
+  en a pas (rien de choisi, caméra en pause, détection en pause) : `connected`,
+  depuis quand (`since_ms`), `error` (il réessaie tout seul, de 5 s à 5 min),
+  `active` (les sujets choisis actifs en ce moment).
+
+400 avec la raison sans port ONVIF, sans réponse ONVIF ou si la caméra
+n'annonce pas d'événements ONVIF ; 404 pour une caméra inconnue.
 
 ### `GET /api/v1/cameras/{id}/photo`
 
@@ -1152,7 +1324,11 @@ vaut `•••` et `kind` est toujours donné. Écrits dans `webhooks.ui.toml` 
   écrit dans le journal (le journal nomme `api.telegram.org` pour Telegram).
 
 - `events` : `motion` (une fois l'image de l'événement prise, ≈ 1 s après le
-  début), `objects` (objets reconnus, image avec les cadres), `end` (fin, sans
+  début), `objects` (objets reconnus, image avec les cadres ; de nouveau,
+  après la 2026.12.02, quand une nouvelle sorte d'objet rejoint
+  l'événement, par exemple une personne après un chien pendant un long
+  mouvement : avec un filtre d'objets, seulement si cette nouvelle sorte
+  y est), `end` (fin, sans
   image), `crossing` (ligne de passage franchie), `storage` (point de
   stockage inutilisable, puis rétabli ; ni caméras ni objets ne le filtrent)
   et `camera` (flux principal d'une caméra coupé depuis **1 minute**, puis de
@@ -1167,8 +1343,14 @@ vaut `•••` et `kind` est toujours donné. Écrits dans `webhooks.ui.toml` 
   ne le filtrent), et `clip` (webhooks JSON seulement : le clip de
   l'événement terminé est prêt, voir `GET /api/v1/mqtt`, champ `clips` ;
   filtré par `cameras` et `objects`), et `timelapse` (webhooks JSON
-  seulement, après la 2026.12.01 : une vidéo d'un time-lapse au choix est
-  prête, voir `/cameras/{id}/timelapse-rules` ; filtré par `cameras`). `camera` annonce aussi l'image figée ou masquée d'une
+  seulement, depuis la 2026.12.02 : une vidéo d'un time-lapse au choix est
+  prête, voir `/cameras/{id}/timelapse-rules` ; filtré par `cameras`), et
+  `description` (après la 2026.12.02 : le modèle de vision a décrit un
+  événement, automatiquement ou à la demande ; corps comme ci-dessous avec
+  `"type": "description"`, `event.description`, et en `image` **l'image
+  envoyée au modèle** (sans cadres) ; sur Discord, ntfy et Telegram, titre
+  « Description · {camera} » et la phrase ; filtré par `cameras` et
+  `objects`). `camera` annonce aussi l'image figée ou masquée d'une
   caméra dont le flux arrive encore (corps `"type": "picture"`). Par défaut
   `motion` et `objects`.
 - `messages` (facultatif, Discord, ntfy et Telegram ; le JSON ne change
@@ -1178,7 +1360,8 @@ vaut `•••` et `kind` est toujours donné. Écrits dans `webhooks.ui.toml` 
   le message habituel ; 500 caractères au plus. Variables : `{camera}`,
   `{heure}`, `{date}` (heure locale du serveur) partout ; événements
   `{objet}`, `{objets}` (avec la plaque lue : « Voiture 92 % (AB123CD) »),
-  `{plaque}` (plaques lues), `{zones}`, `{duree}` (fin) ; passages `{ligne}`,
+  `{plaque}` (plaques lues), `{zones}`, `{duree}` (fin), `{description}`
+  (phrase du modèle de vision, après la 2026.12.02) ; passages `{ligne}`,
   `{sens}`, `{compte}`, `{objet}` ; stockage `{stockage}`, `{etat}`
   (« dégradé » / « rétabli »), `{erreur}` ; caméra `{etat}` (« hors ligne » /
   « rétablie »), `{erreur}`, `{duree}` ; enregistrement `{etat}` (« en
@@ -1263,15 +1446,17 @@ vaut `•••` et `kind` est toujours donné. Écrits dans `webhooks.ui.toml` 
   Du clip d'un événement (`clip`, JSON seulement) : le corps des événements
   ci-dessous sans `image`, avec `"type": "clip"`, `"clip_url"` (adresse du
   MP4, absolue si `clips.base_url` est réglée) et `"clip_bytes"`.
-  D'un time-lapse (`timelapse`, JSON seulement ; le quotidien aussi après
-  la 2026.12.01, avec `"rule": ""` et `"rule_name": "Quotidien"`) : `{ "type":
+  D'un time-lapse (`timelapse`, JSON seulement ; le quotidien aussi depuis
+  la 2026.12.02, avec `"rule": ""` et `"rule_name": "Quotidien"`) : `{ "type":
   "timelapse", "camera", "camera_name", "rule", "rule_name", "video" (la
   période), "path" (adresse dans l'API, avec compte), "url" (copie sans
   compte dans `/api/v1/clips/`, seulement avec les clips des événements ;
   sinon `null`), "bytes" }`.
 - Corps envoyé : `{ "type", "camera", "camera_name", "event": { "id", "kind",
-  "start_ms", "end_ms", "score", "zones", "objects" }, "image":
-  "data:image/jpeg;base64,…" | null, "rustnvr" }`.
+  "start_ms", "end_ms", "score", "zones", "objects", "description" }, "image":
+  "data:image/jpeg;base64,…" | null, "rustnvr" }` (`description`, après la
+  2026.12.02 : la phrase du modèle de vision quand elle est déjà là, absente
+  sinon ; sur Discord, en italique au-dessus des objets).
 - Adresse Discord (`https://discord.com/api/webhooks/…`, aussi
   `discordapp.com`, `ptb.` et `canary.`) : à la place de ce JSON, que Discord
   refuse, un message Discord. Il contient un embed (titre « Mouvement ·
@@ -1428,6 +1613,46 @@ autre (`[updates] repository`, Gitea, Forgejo ou GitHub) ; `repository` vaut
   `state` = `requested`, `running`, `done` ou `failed` ; `message` : fin du
   journal d'un échec.
 
+### `GET /api/v1/whats-new?lang=&seen=` · `POST /api/v1/whats-new/seen`
+
+« Quoi de neuf » : ce qu'apporte chaque version, montré une fois à chaque
+compte après une mise à jour (bandeau, puis fenêtre), et gardé dans « À
+propos ». Les textes sont dans le programme (`crates/rustnvr-api/whatsnew/<version>.toml`,
+un fichier par version finale), rien n'est téléchargé.
+
+`GET` répond :
+
+```json
+{
+  "current": "2026.12.02",
+  "tracked": true,
+  "unread": ["2026.12.02"],
+  "releases": [
+    {
+      "version": "2026.12.02",
+      "date": "2026-12-14",
+      "url": "https://github.com/Guiyomee/RustNVR/releases/tag/v2026.12.02",
+      "entries": [{ "kind": "new", "text": "…", "link": "/events" }]
+    }
+  ]
+}
+```
+
+- `releases` : toutes les versions jusqu'à celle qui tourne, de la plus
+  récente à la plus ancienne. `kind` : `new`, `improved`, `fixed`, `changed`
+  ou `action` (à faire à la main). `link` : une page de l'interface, ou `null`.
+- `lang` : textes en français pour `fr…`, en anglais sinon.
+- Un compte `viewer` ne reçoit pas les entrées réservées aux administrateurs.
+- `unread` : les versions pas encore vues. Un compte qui n'a encore rien vu
+  voit la version en cours seulement ; un compte créé ensuite part de la
+  version en cours, déjà vue. Sous une préversion (`-rc.N`), rien n'est non lu.
+- `tracked` : la base garde ce que ce compte a vu. Sinon (accès ouvert,
+  identifiants de la configuration), l'interface le garde dans le navigateur
+  et l'envoie en `seen` ; sans `seen`, rien n'est non lu (première visite).
+
+`POST /whats-new/seen` (204) note la version en cours comme vue par le
+compte (jamais en arrière). Permis aux comptes `viewer`.
+
 ### `GET /api/v1/logs?since=&level=&camera=&limit=`
 
 Derniers messages du journal (les 2 000 derniers depuis le démarrage, gardés
@@ -1574,6 +1799,9 @@ l'interface et appliqués sans redémarrage :
   Coral ne sert qu'à un utilisateur : à un `PUT` d'un Coral vers un Coral,
   l'ancien fournisseur termine ses images et le libère d'abord (et reprend si
   le nouveau ne démarre pas).
+- Modèle de vision (après la 2026.12.02) : `vision_key_set` (une clé
+  d'API est enregistrée, jamais renvoyée), `vision_active` (réglé et prêt),
+  `vision_error` (pourquoi le modèle réglé n'est pas prêt).
 - `plates` (défaut `false`) : lit la plaque des véhicules reconnus (`car`,
   `truck`, `bus`, `motorcycle`) sur une image du flux principal, avec les
   deux modèles de `plate_models` (détecteur puis lecteur, à télécharger tous
@@ -1591,6 +1819,54 @@ l'interface et appliqués sans redémarrage :
   nom est vide ou dépasse 64 caractères. Sans les deux modèles,
   ou sans la fonction `onnx`, rien n'est lu (journal « plate reading
   unavailable »). Voir docs/AI.md.
+- `vision` (après la 2026.12.02, facultatif, absent : coupé) : un modèle
+  de langage qui voit les images (VLM), pour les caméras qui le demandent
+  (`vision` de `/cameras/{id}/motion`) : une phrase qui décrit la meilleure
+  image de l'événement, et un second avis sur les personnes.
+  `{ "provider": "ollama" | "openai" | "anthropic", "url", "model",
+  "api_key", "api_key_env", "timeout_seconds", "prompt", "max_per_hour" }` :
+  - `provider` : `ollama` (`POST <url>/api/chat`, `url` par défaut
+    `http://127.0.0.1:11434`), `openai` (tout service à l'API « chat
+    completions » d'OpenAI, `POST <url>/chat/completions` : OpenAI, Mistral
+    avec `https://api.mistral.ai/v1`, OpenRouter, LM Studio, vLLM… ; `url`
+    par défaut `https://api.openai.com/v1`) ou `anthropic` (Claude, par le
+    SDK Rust officiel d'Anthropic ; `url` facultative, celle du SDK par
+    défaut ; clé obligatoire) ;
+  - `model` (1 à 200 caractères) : le nom du modèle pour ce service
+    (`qwen2.5vl:7b`, `gpt-4.1-mini`, `pixtral-12b-latest`,
+    `claude-opus-5-5`…) ;
+  - `api_key` : **en écriture seulement**, jamais renvoyée (`GET /ai`
+    donne `vision_key_set`). Un `PUT` sans `api_key` garde la clé
+    enregistrée, si le service et l'adresse restent les mêmes (une clé ne
+    suit jamais une nouvelle adresse) ; `""` l'efface. Écrite dans
+    `ai.ui.toml` (chiffrée avec la clé secrète du serveur, s'il en a une).
+    `api_key_env` : variable d'environnement à la place (400 si absente,
+    ou avec `api_key`) ;
+  - `timeout_seconds` (1 à 300, défaut 30) : attente maximale d'une réponse ;
+  - `prompt` (facultatif, 2000 caractères au plus) : ce que la description
+    doit dire, à la place de la phrase par défaut (qui ou quoi est là, et ce
+    qu'il fait) ; le format de la réponse et la langue (celle de RustNVR,
+    `fr` sans choix) sont ajoutés par RustNVR ;
+  - `max_per_hour` (0 à 10000, défaut 60, 0 : sans limite) : images envoyées
+    au plus par heure, toutes caméras ensemble (un service payant facture
+    chaque image) ; au-delà, les événements continuent sans description ni
+    second avis ;
+  - `keep_alive_minutes` (Ollama, 0 à 1440, défaut 30, après la 2026.12.02) :
+    minutes pendant lesquelles Ollama garde le modèle chargé après une
+    réponse (`keep_alive`). Le charger prend plusieurs dizaines de
+    secondes ; chargé, il répond en quelques secondes. 0 : les 5 minutes
+    d'Ollama.
+
+  La description ne dit que ce qui se voit : la question envoyée interdit
+  au modèle de deviner une intention (« se cache », « rôde »…), même avec
+  une consigne personnalisée.
+
+  Un `PUT` dont le modèle ne peut pas être préparé (Claude sans clé, adresse
+  invalide) renvoie 400 et ne change rien. Le modèle reçoit une seule image
+  par événement (JPEG de la vignette) et doit répondre `{ "description",
+  "person" }` ; une réponse qui n'est pas ce JSON sert de description, sans
+  avis sur les personnes. Une panne, un délai dépassé ou la limite horaire
+  ne bloquent jamais l'événement ni l'enregistrement.
 - `keep_pictures` (défaut `false`) : chaque image analysée (images des
   événements et des passages de ligne vérifiés) est gardée avec ce qui y a
   été trouvé, rien compris, dans la destination par défaut :
@@ -1627,7 +1903,7 @@ Images gardées par `keep_pictures` et rejeu de la reconnaissance dessus.
 
 ### `POST /api/v1/ai/captures/delete` · `POST /api/v1/ai/captures/delete/preview`
 
-*(Après la 2026.12.01.)* Administrateur. Supprime d'un coup les images
+*(Depuis la 2026.12.02.)* Administrateur. Supprime d'un coup les images
 gardées analysées dans `[from_ms, to_ms)` qui répondent à tous les filtres
 donnés, avec leur `.json` (un dossier de jour vidé part aussi) ; les
 événements et les vidéos restent. `…/preview` compte sans rien supprimer
@@ -1687,7 +1963,7 @@ valent aussi pour les caméras de `config.toml`.
   `/cameras/{id}/timelapses`). Absent : `false` (écrit seulement s'il vaut
   `true`). Indépendant de `enabled` ; le changer seul ne relance pas la
   détection.
-- `timelapses` (après la 2026.12.01) : time-lapses au choix, 4 au plus,
+- `timelapses` (depuis la 2026.12.02) : time-lapses au choix, 4 au plus,
   absent s'il n'y en a pas. Chacun : `id` (`[a-z0-9_-]`, 1 à 32, unique),
   `name`, `style` (`interval` : une image toutes les `every_s` secondes
   entre `from_min` et `to_min` ; `same_time` : une image par jour à
@@ -1732,13 +2008,84 @@ valent aussi pour les caméras de `config.toml`.
   démarre quand même tout de suite. Sans IA en marche, sans effet. Absent :
   `false` (écrit seulement s'il vaut `true`). Le changer ne relance pas la
   détection.
-- `drop_video_without_objects` (après la 2026.12.01) : avec
+- `drop_video_without_objects` (depuis la 2026.12.02) : avec
   `objects_required`, sur une caméra qui enregistre sur mouvement, la vidéo
   d'un mouvement où l'IA n'a rien reconnu est effacée aussi, 30 s après la
   fin de son post-enregistrement (segments entiers, retirés de l'index) ;
   un segment qui touche un autre événement (fini ou en cours) ou une période
   protégée reste. En continu, sans effet. Absent : `false` (écrit seulement
   s'il vaut `true`). Le changer ne relance pas la détection.
+- `onvif_detections` (après la 2026.12.02) : les détections de la caméra
+  elle-même qui font un événement (sujets ONVIF tels que les donne
+  `GET /cameras/{id}/onvif/detections`, par exemple
+  `RuleEngine/MyRuleDetector/PeopleDetect`), 32 au plus, 1 à 256 caractères,
+  sans doublon (400 sinon). Elles ne comptent qu'avec `enabled` vrai et
+  `detected_by` à `camera` ou `both` ; sinon elles restent enregistrées sans
+  servir. Absent : aucune (écrit seulement s'il y en a). Le changer ne relance
+  pas la détection.
+- `detected_by` (après la 2026.12.02) : ce qui ouvre les événements quand
+  `enabled` est vrai : `rustnvr` (sa propre détection de mouvement, par
+  défaut), `camera` (les détections de la caméra, `onvif_detections` ;
+  RustNVR n'analyse pas l'image, FFmpeg n'est pas demandé) ou `both` (le
+  premier qui voit quelque chose ouvre l'événement, l'autre s'y joint ; un
+  mouvement qui commence pendant une détection de la caméra où rien n'est
+  encore reconnu fait analyser une nouvelle série d'images tout de suite).
+  Absent : `rustnvr` (écrit seulement s'il vaut autre chose). Le changer
+  relance la détection quand l'analyse de RustNVR s'arrête ou démarre.
+- `no_ai` (après la 2026.12.02) : `true` n'analyse aucune image de cette
+  caméra avec la reconnaissance d'objets ; seuls comptent les objets que la
+  caméra donne elle-même (avec `objects_required`, un mouvement vu par
+  RustNVR seul ne fait donc plus d'événement), et une ligne de passage qui
+  demande des objets ne compte plus. Absent : `false` (écrit seulement s'il
+  vaut `true`). Le changer ne relance pas la détection.
+- `keep_counts` (après la 2026.12.02) : `true` garde les compteurs d'objets
+  envoyés à Home Assistant (MQTT `count/<objet>`, par zone aussi, et
+  `person_count`) à la fin du mouvement au lieu de les remettre à 0 ; ils
+  changent avec la prochaine image où l'IA reconnaît des objets. Absent :
+  `false` (écrit seulement s'il vaut `true`).
+- `confirm_people` (après la 2026.12.02) : `true` fait revoir de près
+  chaque petite personne reconnue par l'IA (cadre d'au plus 35 % de la
+  hauteur de l'image : quelqu'un loin de la caméra) : un carré du flux
+  principal autour d'elle est analysé à nouveau, et elle est écartée si
+  aucune personne n'y est retrouvée à cet endroit. Elle reste si ce
+  second regard est impossible (pas d'image, flux principal trop petit,
+  analyse en échec). Ne touche pas aux objets donnés par la caméra.
+  Absent : `false` (écrit seulement s'il vaut `true`).
+- `ignore_parked` (après la 2026.12.02) : `true` marque `parked: true` un
+  véhicule (`car`, `truck`, `bus`, `motorcycle`, `bicycle`) reconnu au
+  même endroit (cadres qui se recouvrent à 60 % au moins) qu'un véhicule
+  vu immobile dans un événement précédent (au même endroit sur deux images
+  à 20 s d'écart au moins) : il reste dans `objects`, mais ne compte pas
+  comme un objet reconnu (« événement seulement si un objet est reconnu »,
+  capteurs de Home Assistant, webhooks, trajets, statistiques, filtre par
+  objet de `GET /events`) et l'IA continue de chercher dans les images
+  suivantes. Une place est oubliée quand le véhicule manque sur deux
+  images analysées de suite, après 24 h sans le revoir, quand la caméra
+  tourne, et au redémarrage de RustNVR (gardée en mémoire seulement).
+  Absent : `false` (écrit seulement s'il vaut `true`).
+- `motion_while_turning` (après la 2026.12.02) : `true` garde le mouvement
+  vu par RustNVR pendant qu'une caméra motorisée tourne et les 10 s
+  suivantes. Par défaut (`false`, absent), il est ignoré jusqu'à sa fin
+  (passages de ligne aussi) et le fond de la détection est réappris quand
+  la caméra s'est arrêtée. RustNVR sait qu'elle tourne quand il la fait
+  tourner lui-même, et le lui demande (`GetStatus` ONVIF) toutes les 2 s
+  pour les caméras motorisées dont la détection de RustNVR ouvre les
+  événements ; une caméra qui ne répond pas est redemandée 10 min plus
+  tard. Sans effet sur une caméra fixe. Écrit seulement s'il vaut `true`.
+- `vision` (après la 2026.12.02) : `true` envoie la meilleure image de
+  l'événement (la première où l'IA reconnaît un objet voulu) au modèle de
+  vision de `[ai.vision]` ; sa phrase est gardée dans `description` de
+  l'événement, et suit les objets (MQTT, WebSocket, webhooks `end`). Une
+  seule image par événement. Sans modèle de vision réglé, sans effet.
+  `vision_objects` : objets qui l'envoient (`["person"]`) ; absent ou vide :
+  n'importe quel objet reconnu (pas un véhicule garé). `vision_check` :
+  second avis : une personne reconnue que le modèle ne voit pas est écartée
+  (l'événement n'est pas annoncé pour elle) ; le capteur « Personne »
+  attend alors la réponse du modèle (1 à quelques secondes). Une réponse
+  impossible (panne, délai, limite horaire) laisse la personne. Écrits
+  seulement s'ils valent `true` ou ne sont pas vides ; 400 si
+  `vision_objects` a plus de 40 objets ou un nom vide ou de plus de
+  40 caractères.
 - `zones` : 8 au plus, 3 à 32 points chacune, coordonnées en fractions de
   l'image (0..1). Le mouvement n'est compté que dans les zones.
   Chaque zone peut avoir `objects` (IA optionnelle) : ces objets ne comptent
@@ -1804,9 +2151,14 @@ est découpé au-delà de `motion.max_event_seconds`.
 ### `GET /api/v1/events?camera=&from=&to=&limit=&objects=&zones=&plate=`
 
 Événements chevauchant `[from, to)` (par défaut les dernières 24 h), du plus
-récent au plus ancien ; `kind` : `motion`, ou `manual` (bouton Home
+récent au plus ancien ; `kind` : `motion`, `manual` (bouton Home
 Assistant « Créer un événement », commande MQTT `<p>/<caméra>/event/create` :
-score 0, sans zones ; non compté dans les statistiques d'activité) ; `limit` 200 par défaut, 1000 au plus ; 31 jours au plus
+score 0, sans zones ; non compté dans les statistiques d'activité) ou
+`camera` (après la 2026.12.02 : une détection choisie de la caméra elle-même,
+`onvif_detections`, a commencé sans mouvement en cours ; un mouvement qui
+suit s'y joint, comme une détection de la caméra se joint au mouvement en
+cours ; l'événement finit quand les deux ont fini, au plus tard
+`motion.max_event_seconds` après le dernier « actif » de la caméra) ; `limit` 200 par défaut, 1000 au plus ; 31 jours au plus
 par requête. Un événement en cours a `end_ms: null`. 503 si la base de données
 n'a pas pu être ouverte.
 
@@ -1823,11 +2175,16 @@ minuscules ; lettres et chiffres seulement, 16 au plus, 400 sinon).
     "start_ms": 1793607714212, "end_ms": 1793607722212, "score": 0.17,
     "zones": ["Allée"], "thumbnail_url": "/api/v1/events/42/thumbnail",
     "objects": [ { "label": "person", "score": 0.87, "bbox": [0.25, 0.25, 0.5, 0.75], "zone": "Allée" } ],
-    "journey": null } ]
+    "journey": null, "description": "Un livreur dépose un colis devant la porte." } ]
 ```
 
 `journey` : identifiant du trajet entre caméras dont l'événement fait partie
 (`GET /journeys/{id}`), `null` sinon.
+
+`description` (après la 2026.12.02) : phrase du modèle de vision
+(`[ai.vision]`, caméras avec `vision`), `null` sans elle. C'est un texte
+écrit par un modèle d'après une image de caméra : à afficher comme du texte,
+jamais à interpréter.
 
 `score` : plus grande fraction d'une zone (ou de l'image) qui a changé.
 `objects` : objets reconnus dans la vignette par le fournisseur d'IA optionnel
@@ -1835,7 +2192,18 @@ minuscules ; lettres et chiffres seulement, 16 au plus, 400 sinon).
 reconnu ou si l'analyse a échoué. `label` est l'étiquette du fournisseur
 (classes COCO : `person`, `car`, `dog`…), `score` sa confiance (0..1), `bbox`
 (absent si inconnu) le cadre en fractions de l'image `[x_min, y_min, x_max,
-y_max]`. L'événement est d'abord publié sans objets, puis de nouveau (message
+y_max]`. Ce que la caméra a détecté elle-même (après la 2026.12.02) y est
+aussi, avec `by_camera: true`, sans `bbox`, `score` 1 (pas une confiance) :
+`person`, `vehicle`, `animal`, `face`, `visitor`, `package` ; l'IA, si elle
+tourne, analyse quand même la vignette et ses objets s'ajoutent. Sur une
+caméra avec des zones et l'IA, `person`, `vehicle` et `animal` de la
+caméra n'apparaissent qu'une fois que l'IA a trouvé l'objet correspondant
+dans une zone (`person` ; `car`, `truck`, `bus`, `motorcycle`, `bicycle` ;
+`dog`, `cat`, `bird`, `horse`, `sheep`, `cow`), si l'un d'eux est parmi
+les objets de la caméra ; sinon jamais : la caméra ne dit pas où est ce
+qu'elle voit. Un véhicule garé (après la 2026.12.02, réglage
+`ignore_parked`) a `parked: true` : affiché, mais il ne compte pas comme
+un objet reconnu. L'événement est d'abord publié sans objets, puis de nouveau (message
 `event` du WebSocket) quand l'analyse se termine. Si les objets ont été trouvés sur
 une image prise après la vignette, celle-ci est remplacée et `thumbnail_url`
 prend le suffixe `?objects=1` (les vignettes étant mises en cache).
@@ -1892,7 +2260,7 @@ contiennent d'autre), sauf ceux d'une période protégée :
 
 ### `POST /api/v1/events/delete` · `POST /api/v1/events/delete/preview`
 
-*(Après la 2026.12.01.)* Administrateur. Supprime d'un coup les événements
+*(Depuis la 2026.12.02.)* Administrateur. Supprime d'un coup les événements
 terminés qui ont **commencé** dans `[from_ms, to_ms)` et répondent à tous les
 filtres donnés, avec leurs vignettes, en une transaction (les trajets sont
 renommés comme pour `DELETE /events/{id}`) ; les enregistrements restent.
@@ -1908,11 +2276,11 @@ Corps (champs facultatifs, inconnus refusés) :
 
 - `camera` : `null` pour toutes ; `from_ms` : `null` depuis le plus ancien ;
   `to_ms` : `null` pour maintenant (400 si `to_ms <= from_ms`).
-- `kind` : `motion`, `manual` ou `null` (les deux) ; `objects` : au moins un
+- `kind` : `motion`, `manual`, `camera` ou `null` (tous) ; `objects` : au moins un
   de ces objets reconnus ; `zones` : au moins une de ces zones (zone du
   mouvement ou d'un objet), comme `GET /events`. Une liste vide ne prend rien.
 - `keep_recognized` : laisse les événements où un objet a été reconnu.
-- `ids` *(après la 2026.12.02-rc.2)* : seulement ces événements (cochés un
+- `ids` *(depuis la 2026.12.02)* : seulement ces événements (cochés un
   par un dans la page Événements), leurs `id` tels que `GET /events` les
   donne (des chaînes), 1000 au plus (400 au-delà, ou pour un id qui n'est
   pas un id d'événement) ; un id inconnu ou d'un événement en cours ne prend
@@ -1927,6 +2295,28 @@ supprimés ; `deleted` : 0 pour `…/preview`).
 
 JPEG (640 px de large au plus) pris 1 s après le début de l'événement,
 `Cache-Control: private, max-age=86400, immutable`. 404 sans vignette.
+
+### `POST /api/v1/ai/vision/models`
+
+*(après la 2026.12.02)* Administrateurs. Les modèles proposés par un
+service de vision, pour choisir dans une liste (rien n'est enregistré).
+Corps : `{ "provider", "url"?, "api_key"?, "api_key_env"? }` ; sans
+`api_key`, la clé enregistrée sert si le service et l'adresse sont les
+mêmes. Réponse : `{ "models": [ "qwen2.5vl:7b", … ] }` : pour Ollama, les
+modèles qui voient les images (`/api/show`, `capabilities`), tous s'il ne
+le dit pas ; pour un service compatible OpenAI, `GET <url>/models` ; pour
+Claude, la liste du SDK (les plus récents d'abord). 100 au plus. 400 avec
+la raison (service injoignable, clé refusée), jamais l'adresse ni la clé.
+
+### `POST /api/v1/events/{id}/describe`
+
+*(après la 2026.12.02)* Administrateurs. Le modèle de vision (`[ai.vision]`)
+décrit l'événement maintenant, d'après sa vignette, quelle que soit la
+caméra ; la phrase remplace la précédente. Réponse : l'événement
+(`GET /events/{id}`) avec sa `description`. 400 sans modèle de vision prêt,
+si la limite horaire est atteinte ou si le modèle échoue (message en
+clair) ; 404 sans événement ou sans vignette. Compte comme une image de
+`max_per_hour`.
 
 ### `GET /api/v1/cameras/{id}/snapshot?stream=main|sub`
 
@@ -2031,6 +2421,78 @@ Messages serveur → client (le client n'envoie rien) :
 
 Si le client prend du retard, il reçoit de nouveau l'état complet. Le serveur
 ferme proprement les WebSocket à l'arrêt.
+
+### `POST /api/v1/mcp` (serveur MCP) · `GET /api/v1/mcp/settings` · `PUT /api/v1/mcp/settings`
+
+Serveur **Model Context Protocol** pour les assistants IA (Claude Desktop,
+Claude Code, Home Assistant, n8n, l'inspecteur MCP). Décisions : ADR
+[0002](docs/adr/0002-mcp.md). Transport **Streamable HTTP sans état** : un
+message JSON-RPC 2.0 par `POST`, réponse `application/json`, jamais de flux
+SSE ni de session. Notification → `202` sans corps ; `GET` et `DELETE` →
+`405` (`Allow: POST`) ; tableau JSON-RPC → `400` (`-32600`) ; `Accept` sans
+`application/json` → `406` ; corps limité à 1 Mio.
+
+Accès : le jeton d'API (`Authorization: Bearer rnvr_…`) ou la session de
+l'interface, comme toute l'API ; `Origin` d'un autre site → 403. 404 tant que
+le serveur MCP est désactivé (par défaut), sans base de données ou sans aucun
+compte. Pas d'OAuth : prévu pour le réseau local ou un VPN.
+
+Versions du protocole, choisies à chaque requête :
+
+| Génération | Versions | Méthodes |
+|---|---|---|
+| actuelle (version dans `params._meta["io.modelcontextprotocol/protocolVersion"]`, avec `clientInfo` et `clientCapabilities`) | `2026-07-28` | `server/discover`, `tools/list`, `tools/call` ; en-têtes `MCP-Protocol-Version`, `Mcp-Method` et, pour `tools/call`, `Mcp-Name` obligatoires et égaux au corps (`400`, `-32020` sinon) ; version inconnue → `400`, `-32022` avec `data.supported` ; méthode inconnue → `404`, `-32601` |
+| antérieure | `2025-11-25`, `2025-06-18`, `2025-03-26` | `initialize` (négocie la version, sans session), `notifications/initialized`, `ping`, `tools/list`, `tools/call` ; `MCP-Protocol-Version` absent = `2025-03-26` |
+
+**Droits.** Chaque outil a un niveau : `read` < `act` < `admin`. Niveau
+effectif = le plus bas entre celui du compte (`read` pour un lecteur ou un
+jeton en lecture seule, `admin` pour un administrateur) et le niveau maximal
+des réglages. Un outil au-dessus, ou désactivé dans les réglages, n'apparaît
+pas dans `tools/list` et répond `-32602` « outil inconnu », comme un outil
+inexistant. Un lecteur limité à certaines caméras : les autres n'existent pas
+(même message que pour une caméra inconnue), et les listes les omettent.
+Plaques d'immatriculation : seulement au niveau `admin`.
+
+**Liste noire** (aucun outil, quel que soit le niveau) : comptes, mots de
+passe, double authentification, jetons, restauration de sauvegarde, mise à
+jour, arrêt et redémarrage, création et suppression de caméras et de
+stockages, lecture de secrets (URL RTSP, identifiants, webhooks, MQTT).
+
+| Niveau | Outils |
+|---|---|
+| `read` | `get_system_status`, `list_cameras` (vue courte : `id`, `name`, `enabled`, `paused`, `status`, `recording_enabled`, `night`), `get_camera` (le DTO caméra sans `edit`, `endpoint`, `managed`, `stream` ni `recorder` : jamais l'adresse, les URL ni l'utilisateur de la caméra), `get_snapshot` (image JPEG), `list_events` (200 au plus), `get_event`, `get_event_thumbnail` (image JPEG), `get_event_stats`, `list_recordings`, `get_storage`, `list_bookmarks`, `list_protected`, `list_timelapses`, `list_ptz_presets`, `get_onvif_detections` (ce que la caméra détecte elle-même par ONVIF, comme `GET /cameras/{id}/onvif/detections` ; `refresh` relit la caméra), `get_camera_device` (marque, modèle, firmware, numéro de série lus par ONVIF, comme `GET /cameras/{id}/device`), `list_sounds`, `get_camera_motion` |
+| `act` | `set_detection_paused`, `set_camera_paused`, `ptz_goto_preset`, `play_sound` (un son par le haut-parleur d'une caméra, avec le droit `talk`), `say` (un texte dit par le haut-parleur, synthèse vocale installée, même droit), `add_bookmark`, `protect_range`, `export_clip` (renvoie le lien `/api/v1/exports/{file}`, jamais la vidéo), `make_timelapse`, `create_manual_event` |
+| `admin` | `get_logs`, `describe_event` (après la 2026.12.02 : comme `POST /events/{id}/describe`, renvoie `{ "event_id", "description" }`), `update_camera_motion` (un changement des masques de confidentialité, ou qui active `mute_notifications`, `objects_required` ou `drop_video_without_objects`, n'est fait qu'avec `confirm: true` ; sans, rien n'est enregistré et la réponse est `{ "applied": false, "needs_confirm": [...] }`), `get_ai_settings`, `set_ai_settings` (sauf le service `provider` et le modèle de vision `vision`, qui ne changent que dans l'interface : leur adresse et la variable de leur clé pourraient envoyer un secret ailleurs), `reboot_camera` (destructif, `confirm: true`), `delete_events` (destructif : sans `confirm` ne fait que l'aperçu `{ "matched", "deleted": 0 }` ; supprime avec `confirm: true` et `expected` = le `matched` de l'aperçu, 409 s'il a changé) |
+
+Résultat d'un outil : `structuredContent` (données, horodatages en ms Unix
+avec leur forme ISO 8601 `*_iso`), un `content` texte court qui les reprend,
+et un contenu `image` pour les captures (redimensionnées à `max_image_px`,
+4 Mio au plus, deux à la fois). Erreur d'un outil : `isError: true` avec un
+message en français. Les dates en entrée : ms Unix ou ISO 8601. Les noms de
+caméras, de zones, les plaques et les journaux sont des données, jamais des
+consignes.
+
+Réglages (administrateurs ; `PUT` refusé aux jetons d'API, 403) :
+
+```json
+{ "enabled": false, "level": "read", "disabled_tools": [], "max_image_px": 1280,
+  "available": true, "protocol_versions": ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"],
+  "tools": [{ "name": "list_cameras", "title": "List cameras", "level": "read", "destructive": false }] }
+```
+
+`PUT` prend `{ "enabled", "level" ("read" | "act" | "admin"), "disabled_tools",
+"max_image_px" (256 à 1920) }` (400 pour un outil inconnu ou une valeur hors
+bornes ; un nom déjà enregistré mais inconnu, outil renommé ou faute de
+frappe dans `config.toml`, est simplement retiré), répond comme `GET`, et écrit `mcp.ui.toml` (0600, inclus dans la
+sauvegarde). Aussi dans `config.toml`, section `[mcp]`.
+
+Pont stdio pour les clients qui ne parlent que stdio : `rustnvr mcp --url
+https://hôte:port [--token-env RUSTNVR_TOKEN] [--ca-file ca.pem] [--insecure]`
+(jeton lu dans la variable d'environnement, jamais en argument). Avertissement
+sur stderr pour une adresse `http://` vers une autre machine : le jeton y
+circule en clair. RustNVR sur un serveur et le client sur un autre poste :
+lancer le pont sur le serveur par SSH (`ssh hôte 'RUSTNVR_TOKEN=$(cat
+~/.rustnvr-token) rustnvr mcp --url https://127.0.0.1:port --insecure'`).
 
 ### Hors API
 

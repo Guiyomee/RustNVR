@@ -1,4 +1,4 @@
-import { ChevronRight, CircleStop, Mic, MicOff, Pencil, PlugZap, Plus, Radar, Radio, Trash, Video } from 'lucide-react'
+import { ChevronRight, CircleStop, CopyPlus, Mic, MicOff, Pencil, PlugZap, Plus, Radar, Radio, Trash, Video } from 'lucide-react'
 import { useState } from 'react'
 import { CameraForm, type CameraPreset } from '../components/cameras/CameraForm'
 import { DiscoveryDialog } from '../components/cameras/DiscoveryDialog'
@@ -52,7 +52,7 @@ function rtspState(c: Camera): string {
 
 type Dialog =
   | { kind: 'none' }
-  | { kind: 'form'; camera: Camera | null; preset?: CameraPreset }
+  | { kind: 'form'; camera: Camera | null; preset?: CameraPreset; copyOf?: Camera }
   | { kind: 'discover' }
   | { kind: 'probe'; camera: Camera; state: 'running' | { ok: ProbeResult } | { error: string } }
   | { kind: 'delete'; camera: Camera; error: string | null; busy: boolean }
@@ -80,6 +80,12 @@ function Actions({ camera, onDialog }: { camera: Camera; onDialog: (d: Dialog) =
       />
       <PauseButton camera={camera} compact />
       <IconButton label={t('common.edit')} icon={<Pencil className="size-4" />} onClick={() => onDialog({ kind: 'form', camera })} />
+      <IconButton
+        label={t('cameras.duplicateName', { name: camera.name })}
+        icon={<CopyPlus className="size-4" />}
+        disabledReason={demo ? t('common.notAvailableInDemoMode') : readOnly ? readOnly : manage ? null : t('cameras.duplicateNeedsManagement')}
+        onClick={() => onDialog({ kind: 'form', camera: null, copyOf: camera })}
+      />
       <IconButton
         label={t('common.delete')}
         icon={<Trash className="size-4" />}
@@ -371,7 +377,7 @@ export function CamerasPage() {
           </div>
         </>
       )}
-      <CameraForm open={dialog.kind === 'form'} camera={dialog.kind === 'form' ? dialog.camera : null} preset={dialog.kind === 'form' ? dialog.preset : null} existingIds={ids} onClose={() => setDialog({ kind: 'none' })} />
+      <CameraForm open={dialog.kind === 'form'} camera={dialog.kind === 'form' ? dialog.camera : null} preset={dialog.kind === 'form' ? dialog.preset : null} copyOf={dialog.kind === 'form' ? dialog.copyOf : null} existingIds={ids} onClose={() => setDialog({ kind: 'none' })} />
       <DiscoveryDialog open={dialog.kind === 'discover'} onClose={() => setDialog((d) => (d.kind === 'discover' ? { kind: 'none' } : d))} onChoose={(preset) => setDialog({ kind: 'form', camera: null, preset })} />
       <Modal
         open={dialog.kind === 'probe'}

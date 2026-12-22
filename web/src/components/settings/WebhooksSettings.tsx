@@ -26,6 +26,7 @@ const EVENTS: { key: Webhook['events'][number]; label: string; help: string }[] 
   { key: 'ai', label: t('webhooksSettings.aIFailingBack'), help: t('webhooksSettings.objectRecognitionFailed3Times') },
   { key: 'clip', label: t('webhooksSettings.clipReady'), help: t('webhooksSettings.addressOfTheClipOf') },
   { key: 'timelapse', label: t('webhooksSettings.timeLapseReady'), help: t('webhooksSettings.addressOfTheVideoOf') },
+  { key: 'description', label: t('webhooksSettings.visionDescription'), help: t('webhooksSettings.visionDescriptionHelp') },
 ]
 
 /** Calls sent to JSON webhooks only (an address to fetch; Discord, ntfy, Telegram send their own clip). */
@@ -35,6 +36,8 @@ const MESSAGE_EVENTS = EVENTS.filter((e): e is (typeof EVENTS)[number] & { key: 
 
 /** Objects offered as filters: the usual ones (people, vehicles, animals). */
 const FILTER_OBJECTS = OBJECT_GROUPS.flatMap((g) => g.labels).slice(0, 24)
+/** Those of what cameras detect themselves (ONVIF, « Personne » is in the list above). */
+const CAMERA_OBJECTS = ['vehicle', 'animal', 'face', 'visitor', 'package']
 
 const blank = (): Webhook => ({ name: '', url: '', kind: 'json', enabled: true, cameras: [], objects: [], events: ['motion', 'objects'], image: true })
 
@@ -69,6 +72,7 @@ const MESSAGE_HELP: Record<Exclude<WebhookEvent, JsonOnly>, { title: string; tex
   camera: { title: 'Caméra {etat} · {camera}', text: 'Sans image depuis {duree}. {erreur}', vars: ['camera', 'etat', 'erreur', 'duree', 'heure', 'date'] },
   recording: { title: 'Enregistrement {etat} · {camera}', text: '{erreur}', vars: ['camera', 'etat', 'erreur', 'echecs', 'duree', 'heure', 'date'] },
   ai: { title: 'IA {etat}', text: '{erreur}', vars: ['etat', 'erreur', 'echecs', 'duree', 'heure', 'date'] },
+  description: { title: 'Description · {camera}', text: '{description}\n{objets}', vars: ['camera', 'description', 'objet', 'objets', 'zones', 'heure', 'date'] },
 }
 
 const PRIORITIES: { value: string; label: string }[] = [
@@ -354,6 +358,12 @@ function HookEditor({ hook, onChange, onRemove, disabled }: { hook: Webhook; onC
         <span className="text-xs text-muted">{t('webhooksSettings.objectsNoneTickedEveryEvent')}</span>
         <div className="flex flex-wrap gap-1.5">
           {FILTER_OBJECTS.map((l) => (
+            <Chip key={l} on={hook.objects.includes(l)} label={objectLabel(l)} disabled={disabled} onClick={() => set('objects', toggle(hook.objects, l))} />
+          ))}
+        </div>
+        <span className="block pt-1 text-xs text-muted">{t('webhooksSettings.detectedByTheCameraItself')}</span>
+        <div className="flex flex-wrap gap-1.5">
+          {CAMERA_OBJECTS.map((l) => (
             <Chip key={l} on={hook.objects.includes(l)} label={objectLabel(l)} disabled={disabled} onClick={() => set('objects', toggle(hook.objects, l))} />
           ))}
         </div>

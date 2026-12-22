@@ -10,8 +10,8 @@
 //! | `<p>/<camera>/motion_detection` | `ON` / `OFF` (detection enabled) | yes |
 //! | `<p>/<camera>/motion_detection/set` | `ON` / `OFF` (command) | — |
 //! | `<p>/<camera>/recording` | `ON` / `OFF` (recording enabled) | yes |
-//! | `<p>/<camera>/record_mode` | `Continu` / `Sur mouvement` / `Arrêté` | yes |
-//! | `<p>/<camera>/record_mode/set` | one of these, or `continuous` / `motion` / `off` (command) | — |
+//! | `<p>/<camera>/record_mode` | `Continu` / `Sur mouvement` / `Arrêté`, in the language of RustNVR (`web.language`) | yes |
+//! | `<p>/<camera>/record_mode/set` | one of these in any language, or `continuous` / `motion` / `off` (command) | — |
 //! | `<p>/<camera>/event/create` | `PRESS` or a number of seconds (command): a manual event; `ON` opens one (an hour at most), `OFF` ends those running | — |
 //! | `<p>/<camera>/capture/take` | any payload (command): a picture now, on `capture` | — |
 //! | `<p>/<camera>/reboot` | any payload (command): restarts the camera (ONVIF) | — |
@@ -35,7 +35,13 @@
 //! | `<p>/<camera>/line/<line>/today` | crossings of the line since midnight | yes |
 //! | `<p>/<camera>/line/<line>/present` | who is inside (lines counting the presence) | yes |
 //! | `<p>/<camera>/line/<line>/presence/reset` | any payload (command): count from zero again | — |
+//! | `<p>/<camera>/count/<object>` | how many objects of that kind (`car`, `dog`…, those chosen for the camera; persons: `person_count`) on the last picture analysed; 0 when the event ends, unless the camera keeps the counts | yes |
+//! | `<p>/<camera>/zone/<zone>/count/<object>` | the same inside a detection zone (objects placed by the bottom middle of their box) | yes |
 //! | `<p>/<camera>/ptz/preset/set` | name of a PTZ preset (command): the motorised camera goes there | — |
+//! | `<p>/<camera>/sound` | name of the message chosen to play through the loudspeaker (cameras with one) | yes |
+//! | `<p>/<camera>/sound/set` | name of a sound (command): chooses the message | — |
+//! | `<p>/<camera>/sound/play` | `PRESS` (command): plays the chosen message; or the name of a sound: plays that one | — |
+//! | `<p>/<camera>/sound/say` | a text (command, at most 200 characters): said through the loudspeaker by the text to speech | — |
 //! | `<p>/<camera>/ptz/move` | `left`, `right`, `up`, `down`, `zoom_in` or `zoom_out` (command): a short move of the motorised camera | — |
 //! | `<p>/detection` | `ON` / `OFF` (motion detection running, not paused) | yes |
 //! | `<p>/detection/set` | `ON` / `OFF` (command): resumes or pauses detection on every camera | — |
@@ -49,7 +55,9 @@
 //! state is published again once connected.
 
 mod discovery;
+mod names;
 
+pub use names::{Names, RECORD_MODE_KEYS};
 use rumqttc::{
     AsyncClient, Event, EventLoop, LastWill, MqttOptions, Packet, QoS, TlsConfiguration, Transport,
 };
@@ -86,12 +94,6 @@ const SYSTEM_PERIOD: Duration = Duration::from_secs(60);
 const MANUAL_EVENT_SECONDS: u32 = 30;
 /// Longest manual event.
 const MAX_MANUAL_EVENT_SECONDS: u32 = 3600;
-/// Options of the recording mode selector: (published name, mode).
-const RECORD_MODES: [(&str, Option<RecordMode>); 3] = [
-    ("Continu", Some(RecordMode::Continuous)),
-    ("Sur mouvement", Some(RecordMode::Motion)),
-    ("Arrêté", None),
-];
 
 /// Future returned by [`NvrView`] methods.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -134,6 +136,120 @@ pub struct CameraView {
     pub ptz_presets: Vec<String>,
     /// A motorised camera (it answered in ONVIF PTZ): move buttons.
     pub ptz: bool,
+    /// Sounds that can be played through its loudspeaker (empty: it has none
+    /// RustNVR can use, no message selector).
+    pub sounds: Vec<SoundView>,
+    /// It has a loudspeaker and the text to speech is installed: a text to
+    /// say.
+    pub speech: bool,
+    /// Counts of recognized objects to announce: zone (`None`: the whole
+    /// picture) and label (`car`), as given by `MotionSettings::counters`
+    /// (empty without object recognition).
+    pub counters: Vec<(Option<String>, String)>,
+    /// The counts keep their last value when the motion ends.
+    pub keep_counts: bool,
+}
+
+/// A count of recognized objects of a camera (`count/car`,
+/// `zone/allee/count/car`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Counter {
+    /// Detection zone (`None`: the whole picture).
+    pub(crate) zone: Option<String>,
+    /// Label of the objects (`car`).
+    pub(crate) label: String,
+    /// Topic level under the camera.
+    pub(crate) level: String,
+}
+
+impl Counter {
+    pub(crate) fn new(zone: Option<&str>, label: &str) -> Self {
+        let level = match zone {
+            Some(z) => format!("zone/{}/count/{}", topic_label(z), topic_label(label)),
+            None => format!("count/{}", topic_label(label)),
+        };
+        Self {
+            zone: zone.map(str::to_owned),
+            label: label.to_owned(),
+            level,
+        }
+    }
+}
+
+/// The values of `counters` after a change of event `e` (objects of the AI
+/// on its last picture analysed, 0 once it ended); `None` when they stay as
+/// they are: a camera keeping its counts (`keep`), at the end of the event
+/// or while it has no object yet.
+fn counts_of(counters: &[Counter], e: &DetectionEvent, keep: bool) -> Option<Vec<usize>> {
+    let ended = e.end_ms.is_some();
+    let analysed: Vec<_> = e.objects.iter().filter(|o| !o.by_camera).collect();
+    if keep && (ended || analysed.is_empty()) {
+        return None;
+    }
+    Some(
+        counters
+            .iter()
+            .map(|counter| {
+                if ended {
+                    return 0;
+                }
+                analysed
+                    .iter()
+                    .filter(|o| o.label == counter.label)
+                    .filter(|o| counter.zone.is_none() || o.zone == counter.zone)
+                    .count()
+            })
+            .collect(),
+    )
+}
+
+/// Whether the text of `key` in the translation files of the interface is
+/// used by the server: names of the Home Assistant entities
+/// (`homeAssistant.*`) and of the recognized objects (`objects.*`,
+/// `common.person`).
+pub fn server_text(key: &str) -> bool {
+    key.starts_with("homeAssistant.") || key.starts_with("objects.") || key == "common.person"
+}
+
+/// Longest text said through a loudspeaker (`sound/say`), in characters.
+pub const MAX_SAY_CHARS: usize = 200;
+
+/// A sound that can be played through a camera's loudspeaker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SoundView {
+    /// Identifier (given back to [`NvrView::play_sound`]).
+    pub id: String,
+    /// Name given to it; those of RustNVR are named here, in the language of
+    /// RustNVR.
+    pub name: String,
+    /// Comes with RustNVR.
+    pub builtin: bool,
+}
+
+/// Names of the sounds of RustNVR, by identifier: keys of their texts.
+pub const BUILTIN_SOUNDS: [(&str, &str); 3] = [
+    ("builtin-chime", "homeAssistant.soundChime"),
+    ("builtin-beep", "homeAssistant.soundBeep"),
+    ("builtin-alarm", "homeAssistant.soundAlarm"),
+];
+
+/// Name of a sound as offered in Home Assistant.
+fn sound_name(names: &Names, s: &SoundView) -> String {
+    BUILTIN_SOUNDS
+        .iter()
+        .find(|(id, _)| s.builtin && *id == s.id)
+        .map_or_else(|| s.name.clone(), |(_, key)| names.get(key))
+}
+
+/// The sound named `wanted` (its name in Home Assistant, its own name or
+/// its identifier, in any case).
+fn find_sound<'a>(names: &Names, sounds: &'a [SoundView], wanted: &str) -> Option<&'a SoundView> {
+    let wanted = wanted.trim().to_lowercase();
+    sounds.iter().find(|s| {
+        s.id == wanted
+            || s.name.to_lowercase() == wanted
+            || sound_name(names, s).to_lowercase() == wanted
+    })
 }
 
 /// A short move of a motorised camera (Home Assistant buttons).
@@ -156,25 +272,40 @@ pub enum PtzStep {
 impl PtzStep {
     /// Every step: payload, entity key, name and icon of its button.
     pub(crate) const ALL: [(PtzStep, &'static str, &'static str, &'static str); 6] = [
-        (PtzStep::Left, "left", "PTZ gauche", "mdi:arrow-left-bold"),
+        (
+            PtzStep::Left,
+            "left",
+            "homeAssistant.ptzLeft",
+            "mdi:arrow-left-bold",
+        ),
         (
             PtzStep::Right,
             "right",
-            "PTZ droite",
+            "homeAssistant.ptzRight",
             "mdi:arrow-right-bold",
         ),
-        (PtzStep::Up, "up", "PTZ haut", "mdi:arrow-up-bold"),
-        (PtzStep::Down, "down", "PTZ bas", "mdi:arrow-down-bold"),
+        (
+            PtzStep::Up,
+            "up",
+            "homeAssistant.ptzUp",
+            "mdi:arrow-up-bold",
+        ),
+        (
+            PtzStep::Down,
+            "down",
+            "homeAssistant.ptzDown",
+            "mdi:arrow-down-bold",
+        ),
         (
             PtzStep::ZoomIn,
             "zoom_in",
-            "PTZ zoom avant",
+            "homeAssistant.ptzZoomIn",
             "mdi:magnify-plus",
         ),
         (
             PtzStep::ZoomOut,
             "zoom_out",
-            "PTZ zoom arrière",
+            "homeAssistant.ptzZoomOut",
             "mdi:magnify-minus",
         ),
     ];
@@ -289,6 +420,12 @@ pub trait NvrView: Send + Sync + 'static {
     /// Pauses motion detection on every camera, or resumes it (command from
     /// MQTT).
     fn set_detection_paused(&self, paused: bool) -> BoxFuture<'_, Result<(), String>>;
+    /// Plays the sound `sound` (its identifier) through the loudspeaker of
+    /// `camera` (command from MQTT).
+    fn play_sound(&self, camera: CameraId, sound: String) -> BoxFuture<'_, Result<(), String>>;
+    /// Says `text` through the loudspeaker of `camera`, by the text to
+    /// speech (command from MQTT).
+    fn say(&self, camera: CameraId, text: String) -> BoxFuture<'_, Result<(), String>>;
 }
 
 /// Resolved connection settings.
@@ -312,6 +449,9 @@ pub struct MqttSettings {
     pub ca_file: Option<PathBuf>,
     /// Event clips are made (`[mqtt.clips]`): their sensors are announced.
     pub clips: bool,
+    /// Names shown in Home Assistant, in the language of RustNVR (empty
+    /// from [`MqttSettings::from_config`]: the application gives them).
+    pub names: Names,
 }
 
 impl MqttSettings {
@@ -335,6 +475,7 @@ impl MqttSettings {
             tls: c.tls,
             ca_file: c.ca_file.clone(),
             clips: c.clips.enabled,
+            names: Names::default(),
         })
     }
 }
@@ -432,8 +573,12 @@ pub fn spawn_mqtt(
         status: status_tx,
         announced: HashSet::new(),
         presence_labels: HashMap::new(),
+        counters: HashMap::new(),
+        counts: HashMap::new(),
+        keep_counts: HashSet::new(),
         ptz_announced: HashSet::new(),
         ptz_moves_announced: HashSet::new(),
+        sounds: HashMap::new(),
         objects_on: HashSet::new(),
         clips_making: HashMap::new(),
         person_counts: HashMap::new(),
@@ -566,17 +711,13 @@ fn parse_on_off(payload: &[u8]) -> Option<bool> {
 }
 
 /// Published name of the recording mode of `c`.
-fn record_mode_name(c: &CameraView) -> &'static str {
-    let mode = c.recording.then_some(c.record_mode);
-    RECORD_MODES
-        .iter()
-        .find(|(_, m)| *m == mode)
-        .map_or("Arrêté", |(name, _)| name)
+fn record_mode_name(names: &Names, c: &CameraView) -> String {
+    names.record_mode(c.recording.then_some(c.record_mode))
 }
 
 /// Recording mode asked by a `record_mode/set` command: an option of the
-/// selector, or `continuous` / `motion` / `off`.
-fn parse_record_mode(payload: &[u8]) -> Option<Option<RecordMode>> {
+/// selector (in any language), or `continuous` / `motion` / `off`.
+fn parse_record_mode(names: &Names, payload: &[u8]) -> Option<Option<RecordMode>> {
     let text = std::str::from_utf8(payload).ok()?.trim();
     match text.to_ascii_lowercase().as_str() {
         "continuous" => return Some(Some(RecordMode::Continuous)),
@@ -584,10 +725,7 @@ fn parse_record_mode(payload: &[u8]) -> Option<Option<RecordMode>> {
         "off" => return Some(None),
         _ => {}
     }
-    RECORD_MODES
-        .iter()
-        .find(|(name, _)| *name == text)
-        .map(|(_, mode)| *mode)
+    names.parse_record_mode(text)
 }
 
 /// What a manual event command asks for.
@@ -666,10 +804,16 @@ fn event_json(e: &DetectionEvent) -> String {
             if let Some(owner) = &o.plate_owner {
                 v["plate_owner"] = owner.as_str().into();
             }
+            if o.by_camera {
+                v["by_camera"] = true.into();
+            }
+            if o.parked {
+                v["parked"] = true.into();
+            }
             v
         })
         .collect();
-    serde_json::json!({
+    let mut v = serde_json::json!({
         "id": e.id,
         "camera": e.camera.as_str(),
         "kind": e.kind.as_str(),
@@ -679,13 +823,22 @@ fn event_json(e: &DetectionEvent) -> String {
         "zones": e.zones,
         "objects": objects,
         "ongoing": e.end_ms.is_none(),
-    })
-    .to_string()
+    });
+    // The sentence of the vision model, once it is there.
+    if let Some(d) = &e.description {
+        v["description"] = d.as_str().into();
+    }
+    v.to_string()
 }
 
 /// JSON of a ready event clip (`<p>/<camera>/clip`).
 fn clip_json(e: &DetectionEvent, url: &str, bytes: u64) -> String {
-    let mut objects: Vec<&str> = e.objects.iter().map(|o| o.label.as_str()).collect();
+    let mut objects: Vec<&str> = e
+        .objects
+        .iter()
+        .filter(|o| o.counts())
+        .map(|o| o.label.as_str())
+        .collect();
     objects.sort_unstable();
     objects.dedup();
     serde_json::json!({
@@ -715,12 +868,14 @@ fn timelapse_json(t: &rustnvr_core::TimelapseReady) -> String {
 }
 
 /// Object sensors of a camera: topic level and the labels that turn it on
-/// (same groups as the interface, `web/src/lib/objects.ts`).
+/// (same groups as the interface, `web/src/lib/objects.ts`, with the labels
+/// of what cameras detect themselves: `vehicle`, `animal`).
 const OBJECT_SENSORS: &[(&str, &[&str])] = &[
     ("person", &["person"]),
     (
         "vehicle",
         &[
+            "vehicle",
             "car",
             "truck",
             "bus",
@@ -734,7 +889,8 @@ const OBJECT_SENSORS: &[(&str, &[&str])] = &[
     (
         "animal",
         &[
-            "dog", "cat", "bird", "horse", "sheep", "cow", "bear", "elephant", "zebra", "giraffe",
+            "animal", "dog", "cat", "bird", "horse", "sheep", "cow", "bear", "elephant", "zebra",
+            "giraffe",
         ],
     ),
 ];
@@ -770,10 +926,19 @@ struct Client {
     person_counts: HashMap<CameraId, usize>,
     /// Topic levels of the presence lines announced, per camera.
     presence_labels: HashMap<CameraId, Vec<String>>,
+    /// Counts of recognized objects announced, per camera.
+    counters: HashMap<CameraId, Vec<Counter>>,
+    /// Counts that are not 0: camera and topic level.
+    counts: HashMap<(CameraId, String), usize>,
+    /// Cameras whose counts keep their last value when the motion ends.
+    keep_counts: HashSet<CameraId>,
     /// Cameras whose PTZ preset selector is announced.
     ptz_announced: HashSet<CameraId>,
     /// Cameras whose PTZ move buttons are announced.
     ptz_moves_announced: HashSet<CameraId>,
+    /// Cameras whose message selector is announced: their sounds, and the
+    /// name of the one chosen.
+    sounds: HashMap<CameraId, (Vec<SoundView>, String)>,
     /// Messages dropped because the queue was full (logged once per burst).
     dropped: u64,
 }
@@ -803,10 +968,12 @@ impl Client {
                 &self.topics,
                 c,
                 self.settings.clips,
+                &self.settings.names,
             ) {
                 self.publish(topic, true, payload);
             }
         }
+        let mode = record_mode_name(&self.settings.names, c);
         let t = &self.topics;
         let msgs = [
             (
@@ -819,7 +986,7 @@ impl Client {
                 on_off(c.motion_enabled),
             ),
             (t.camera(&c.id, "recording"), on_off(c.recording)),
-            (t.camera(&c.id, "record_mode"), record_mode_name(c)),
+            (t.camera(&c.id, "record_mode"), mode.as_str()),
             (t.camera(&c.id, "audio"), on_off(c.audio_enabled)),
             (t.camera(&c.id, "active"), on_off(c.active)),
             (t.camera(&c.id, "notifications"), on_off(c.notifications)),
@@ -847,7 +1014,123 @@ impl Client {
             self.publish(topic, true, on_off(making));
         }
         self.publish_presence(c);
+        self.publish_counters(c);
         self.publish_ptz(c);
+        self.publish_sounds(c);
+    }
+
+    /// Announces the message selector of `c` and its play button (its
+    /// sounds as options), or removes them when it has no loudspeaker.
+    fn publish_sounds(&mut self, c: &CameraView) {
+        if c.sounds.is_empty() {
+            if self.sounds.remove(&c.id).is_some() {
+                self.forget_sounds(&c.id);
+            }
+            return;
+        }
+        let options: Vec<String> = c
+            .sounds
+            .iter()
+            .map(|s| sound_name(&self.settings.names, s))
+            .collect();
+        // The choice stays while its sound does.
+        let chosen = self
+            .sounds
+            .get(&c.id)
+            .map(|(_, chosen)| chosen.clone())
+            .filter(|chosen| options.contains(chosen))
+            .or_else(|| options.first().cloned())
+            .unwrap_or_default();
+        if let Some(prefix) = self.settings.discovery_prefix.clone() {
+            for (topic, payload) in discovery::sound_configs(
+                &prefix,
+                &self.settings.client_id,
+                &self.topics,
+                c,
+                &options,
+                &self.settings.names,
+            ) {
+                self.publish(topic, true, payload);
+            }
+        }
+        let topic = self.topics.camera(&c.id, "sound");
+        self.publish(topic, true, chosen.clone());
+        self.sounds.insert(c.id.clone(), (c.sounds.clone(), chosen));
+    }
+
+    /// `sound/set`: chooses the message the play button sends.
+    fn choose_sound(&mut self, camera: &CameraId, payload: &str) {
+        let Some((sounds, _)) = self.sounds.get(camera) else {
+            tracing::warn!(%camera, "MQTT: ignored message choice (no loudspeaker)");
+            return;
+        };
+        let Some(sound) = find_sound(&self.settings.names, sounds, payload) else {
+            tracing::warn!(%camera, "MQTT: ignored message choice (unknown sound)");
+            return;
+        };
+        let name = sound_name(&self.settings.names, sound);
+        if let Some(entry) = self.sounds.get_mut(camera) {
+            entry.1 = name.clone();
+        }
+        let topic = self.topics.camera(camera, "sound");
+        self.publish(topic, true, name);
+    }
+
+    /// `sound/play`: plays the chosen message (`PRESS` or nothing), or the
+    /// sound named in the payload.
+    fn play_sound(&self, camera: &CameraId, payload: &str) {
+        let Some((sounds, chosen)) = self.sounds.get(camera) else {
+            tracing::warn!(%camera, "MQTT: ignored message (no loudspeaker)");
+            return;
+        };
+        let payload = payload.trim();
+        let wanted = if payload.is_empty() || payload.eq_ignore_ascii_case("PRESS") {
+            chosen.as_str()
+        } else {
+            payload
+        };
+        let Some(sound) = find_sound(&self.settings.names, sounds, wanted) else {
+            tracing::warn!(%camera, "MQTT: ignored message (unknown sound)");
+            return;
+        };
+        let (camera, id) = (camera.clone(), sound.id.clone());
+        let view = self.view.clone();
+        tokio::spawn(async move {
+            if let Err(e) = view.play_sound(camera.clone(), id.clone()).await {
+                tracing::warn!(%camera, sound = %id, error = %e, "MQTT: message failed");
+            }
+        });
+    }
+
+    /// `sound/say`: says the text of the payload through the loudspeaker.
+    fn say(&self, camera: &CameraId, payload: &str) {
+        if !self.sounds.contains_key(camera) {
+            tracing::warn!(%camera, "MQTT: ignored text to say (no loudspeaker)");
+            return;
+        }
+        let text = payload.trim();
+        if text.is_empty() {
+            return;
+        }
+        let text: String = text.chars().take(MAX_SAY_CHARS).collect();
+        let camera = camera.clone();
+        let view = self.view.clone();
+        tokio::spawn(async move {
+            if let Err(e) = view.say(camera.clone(), text).await {
+                tracing::warn!(%camera, error = %e, "MQTT: text to say failed");
+            }
+        });
+    }
+
+    /// Removes the message selector, the play button and the text of `id`.
+    fn forget_sounds(&mut self, id: &CameraId) {
+        if let Some(prefix) = self.settings.discovery_prefix.clone() {
+            for topic in discovery::sound_config_topics(&prefix, &self.settings.client_id, id) {
+                self.publish(topic, true, Vec::new());
+            }
+        }
+        let topic = self.topics.camera(id, "sound");
+        self.publish(topic, true, Vec::new());
     }
 
     /// Announces the PTZ preset selector of `c` (its presets as options) and
@@ -857,9 +1140,13 @@ impl Client {
             return;
         };
         if c.ptz {
-            for (topic, payload) in
-                discovery::ptz_move_configs(&prefix, &self.settings.client_id, &self.topics, c)
-            {
+            for (topic, payload) in discovery::ptz_move_configs(
+                &prefix,
+                &self.settings.client_id,
+                &self.topics,
+                c,
+                &self.settings.names,
+            ) {
                 self.publish(topic, true, payload);
             }
             self.ptz_moves_announced.insert(c.id.clone());
@@ -876,8 +1163,13 @@ impl Client {
             }
             return;
         }
-        let (topic, payload) =
-            discovery::ptz_config(&prefix, &self.settings.client_id, &self.topics, c);
+        let (topic, payload) = discovery::ptz_config(
+            &prefix,
+            &self.settings.client_id,
+            &self.topics,
+            c,
+            &self.settings.names,
+        );
         self.publish(topic, true, payload);
         self.ptz_announced.insert(c.id.clone());
     }
@@ -910,6 +1202,7 @@ impl Client {
                     &self.topics,
                     c,
                     line,
+                    &self.settings.names,
                 ) {
                     self.publish(topic, true, payload);
                 }
@@ -924,8 +1217,93 @@ impl Client {
         }
     }
 
+    /// Announces the counts of recognized objects of `c` with their values,
+    /// and removes those it no longer has. Persons of the whole picture are
+    /// `person_count`.
+    fn publish_counters(&mut self, c: &CameraView) {
+        if c.keep_counts {
+            self.keep_counts.insert(c.id.clone());
+        } else {
+            self.keep_counts.remove(&c.id);
+        }
+        let wanted: Vec<Counter> = c
+            .counters
+            .iter()
+            .filter(|(zone, label)| zone.is_some() || label != "person")
+            .map(|(zone, label)| Counter::new(zone.as_deref(), label))
+            .collect();
+        let before = self.counters.remove(&c.id).unwrap_or_default();
+        let prefix = self.settings.discovery_prefix.clone();
+        for gone in before
+            .iter()
+            .filter(|b| !wanted.iter().any(|w| w.level == b.level))
+        {
+            if let Some(prefix) = &prefix {
+                let topic = discovery::counter_config_topic(
+                    prefix,
+                    &self.settings.client_id,
+                    &c.id,
+                    &gone.level,
+                );
+                self.publish(topic, true, Vec::new());
+            }
+            self.counts.remove(&(c.id.clone(), gone.level.clone()));
+            let topic = self.topics.camera(&c.id, &gone.level);
+            self.publish(topic, true, Vec::new());
+        }
+        for counter in &wanted {
+            if let Some(prefix) = &prefix {
+                let (topic, payload) = discovery::counter_config(
+                    prefix,
+                    &self.settings.client_id,
+                    &self.topics,
+                    c,
+                    counter,
+                    &self.settings.names,
+                );
+                self.publish(topic, true, payload);
+            }
+            let key = (c.id.clone(), counter.level.clone());
+            let n = self.counts.get(&key).copied().unwrap_or(0);
+            let topic = self.topics.camera(&c.id, &counter.level);
+            self.publish(topic, true, n.to_string());
+        }
+        if !wanted.is_empty() {
+            self.counters.insert(c.id.clone(), wanted);
+        }
+    }
+
+    /// The counts of the camera of `e`, by object and by zone, on the last
+    /// picture analysed (objects of the AI, not those the camera reports);
+    /// 0 once the event ended. A camera keeping its counts keeps them at
+    /// the end, and while an event has no object yet.
+    fn update_counts(&mut self, e: &DetectionEvent) {
+        let Some(counters) = self.counters.get(&e.camera).cloned() else {
+            return;
+        };
+        let keep = self.keep_counts.contains(&e.camera);
+        let Some(values) = counts_of(&counters, e, keep) else {
+            return;
+        };
+        for (counter, n) in counters.into_iter().zip(values) {
+            let key = (e.camera.clone(), counter.level.clone());
+            if self.counts.get(&key).copied().unwrap_or(0) != n {
+                if n == 0 {
+                    self.counts.remove(&key);
+                } else {
+                    self.counts.insert(key, n);
+                }
+                let topic = self.topics.camera(&e.camera, &counter.level);
+                self.publish(topic, true, n.to_string());
+            }
+        }
+    }
+
     /// Removes a deleted camera: empty retained messages clear the broker.
     fn forget_camera(&mut self, id: &CameraId) {
+        if self.sounds.remove(id).is_some() {
+            self.forget_sounds(id);
+        }
         if self.ptz_announced.remove(id)
             && let Some(prefix) = self.settings.discovery_prefix.clone()
         {
@@ -938,6 +1316,21 @@ impl Client {
             for topic in discovery::ptz_move_config_topics(&prefix, &self.settings.client_id, id) {
                 self.publish(topic, true, Vec::new());
             }
+        }
+        self.keep_counts.remove(id);
+        self.counts.retain(|(camera, _), _| camera != id);
+        for counter in self.counters.remove(id).unwrap_or_default() {
+            if let Some(prefix) = self.settings.discovery_prefix.clone() {
+                let topic = discovery::counter_config_topic(
+                    &prefix,
+                    &self.settings.client_id,
+                    id,
+                    &counter.level,
+                );
+                self.publish(topic, true, Vec::new());
+            }
+            let topic = self.topics.camera(id, &counter.level);
+            self.publish(topic, true, Vec::new());
         }
         for label in self.presence_labels.remove(id).unwrap_or_default() {
             if let Some(prefix) = self.settings.discovery_prefix.clone() {
@@ -987,12 +1380,27 @@ impl Client {
     /// trigger automations).
     fn update_objects(&mut self, e: &DetectionEvent) {
         // How many: on the last picture analysed, 0 once the event ended.
+        // (A person the camera detected itself is one of those the AI
+        // counts, or the only one known.)
         let count = if e.end_ms.is_none() {
-            e.objects.iter().filter(|o| o.label == "person").count()
+            let counted = e
+                .objects
+                .iter()
+                .filter(|o| o.label == "person" && !o.by_camera)
+                .count();
+            let by_camera = e.objects.iter().any(|o| o.label == "person" && o.by_camera);
+            if counted == 0 && by_camera {
+                1
+            } else {
+                counted
+            }
         } else {
             0
         };
-        if self.person_counts.get(&e.camera).copied().unwrap_or(0) != count {
+        // A camera keeping its counts keeps this one too.
+        let kept =
+            self.keep_counts.contains(&e.camera) && (e.end_ms.is_some() || e.objects.is_empty());
+        if !kept && self.person_counts.get(&e.camera).copied().unwrap_or(0) != count {
             if count == 0 {
                 self.person_counts.remove(&e.camera);
             } else {
@@ -1002,7 +1410,11 @@ impl Client {
             self.publish(topic, true, count.to_string());
         }
         for (what, labels) in OBJECT_SENSORS {
-            let seen = e.objects.iter().any(|o| labels.contains(&o.label.as_str()));
+            // Not for a parked vehicle: nothing arrived.
+            let seen = e
+                .objects
+                .iter()
+                .any(|o| o.counts() && labels.contains(&o.label.as_str()));
             let key = (e.camera.clone(), *what);
             let on = self.objects_on.contains(&key);
             let (payloads, now_on) = object_sensor_step(e.end_ms.is_none(), seen, on);
@@ -1060,6 +1472,7 @@ impl Client {
                         &self.topics,
                         c,
                         self.settings.clips,
+                        &self.settings.names,
                     ) {
                         self.publish(topic, true, payload);
                     }
@@ -1067,7 +1480,7 @@ impl Client {
                 let topic = self.topics.camera(&c.id, "recording");
                 self.publish(topic, true, on_off(c.recording));
                 let topic = self.topics.camera(&c.id, "record_mode");
-                self.publish(topic, true, record_mode_name(c));
+                self.publish(topic, true, record_mode_name(&self.settings.names, c));
                 let topic = self.topics.camera(&c.id, "audio");
                 self.publish(topic, true, on_off(c.audio_enabled));
                 let topic = self.topics.camera(&c.id, "active");
@@ -1079,7 +1492,9 @@ impl Client {
                     self.publish(topic, true, on_off(night));
                 }
                 self.publish_presence(c);
+                self.publish_counters(c);
                 self.publish_ptz(c);
+                self.publish_sounds(c);
             }
         }
         self.announced = current;
@@ -1110,9 +1525,12 @@ impl Client {
         let topic = self.topics.availability();
         self.publish(topic, true, "online");
         if let Some(prefix) = self.settings.discovery_prefix.clone() {
-            for (topic, payload) in
-                discovery::nvr_configs(&prefix, &self.settings.client_id, &self.topics)
-            {
+            for (topic, payload) in discovery::nvr_configs(
+                &prefix,
+                &self.settings.client_id,
+                &self.topics,
+                &self.settings.names,
+            ) {
                 self.publish(topic, true, payload);
             }
         }
@@ -1126,6 +1544,9 @@ impl Client {
             "line/+/presence/reset",
             "ptz/preset/set",
             "ptz/move",
+            "sound/set",
+            "sound/play",
+            "sound/say",
             "record_mode/set",
             "event/create",
             "capture/take",
@@ -1142,7 +1563,7 @@ impl Client {
         }
     }
 
-    fn on_command(&self, topic: &str, payload: &[u8]) {
+    fn on_command(&mut self, topic: &str, payload: &[u8]) {
         if topic == self.topics.system("detection/set") {
             let Some(on) = parse_on_off(payload) else {
                 tracing::warn!("MQTT: ignored detection command (expected ON or OFF)");
@@ -1157,8 +1578,8 @@ impl Client {
             return;
         }
         if let Some(camera) = self.topics.camera_command(topic, "record_mode/set") {
-            let Some(mode) = parse_record_mode(payload) else {
-                tracing::warn!(%camera, "MQTT: ignored recording mode (expected Continu, Sur mouvement or Arrêté)");
+            let Some(mode) = parse_record_mode(&self.settings.names, payload) else {
+                tracing::warn!(%camera, options = ?self.settings.names.record_options(), "MQTT: ignored recording mode");
                 return;
             };
             let view = self.view.clone();
@@ -1227,6 +1648,18 @@ impl Client {
             });
             return;
         }
+        if let Some(camera) = self.topics.camera_command(topic, "sound/set") {
+            self.choose_sound(&camera, &String::from_utf8_lossy(payload));
+            return;
+        }
+        if let Some(camera) = self.topics.camera_command(topic, "sound/play") {
+            self.play_sound(&camera, &String::from_utf8_lossy(payload));
+            return;
+        }
+        if let Some(camera) = self.topics.camera_command(topic, "sound/say") {
+            self.say(&camera, &String::from_utf8_lossy(payload));
+            return;
+        }
         if let Some(camera) = self.topics.ptz_preset(topic) {
             let name = String::from_utf8_lossy(payload).trim().to_owned();
             let view = self.view.clone();
@@ -1284,12 +1717,14 @@ impl Client {
                 self.publish(topic, true, online);
             }
             NvrEvent::Detection(e) => {
-                // A manual event is no motion.
-                if e.kind == EventKind::Motion {
+                // A manual event is no motion; what the camera detects
+                // itself is.
+                if matches!(e.kind, EventKind::Motion | EventKind::Camera) {
                     let topic = self.topics.camera(&e.camera, "motion");
                     self.publish(topic, true, on_off(e.end_ms.is_none()));
                 }
                 self.update_objects(&e);
+                self.update_counts(&e);
                 let topic = self.topics.camera(&e.camera, "event");
                 self.publish(topic, false, event_json(&e));
             }
@@ -1367,7 +1802,9 @@ impl Client {
             | NvrEvent::SegmentFinished(_)
             | NvrEvent::RecorderError { .. }
             | NvrEvent::PictureState { .. }
-            | NvrEvent::Journey(_) => {}
+            | NvrEvent::Journey(_)
+            // The description comes with the event itself (`event`).
+            | NvrEvent::Described { .. } => {}
         }
     }
 
@@ -1505,12 +1942,20 @@ mod tests {
                 zone: Some("Allée".into()),
                 plate: None,
                 plate_owner: None,
+                by_camera: false,
+                parked: false,
             }],
             journey: None,
+            description: None,
         };
+        // Values, not text: the key order of serde_json depends on its
+        // features (`preserve_order`, enabled by the Claude SDK).
+        let json = |s: &str| serde_json::from_str::<serde_json::Value>(s).expect("json");
         assert_eq!(
-            event_json(&e),
-            r#"{"camera":"jardin","end_ms":null,"id":1,"kind":"motion","objects":[{"bbox":[0.25,0.25,0.5,0.75],"label":"person","score":0.87,"zone":"Allée"}],"ongoing":true,"score":0.06,"start_ms":10,"zones":[]}"#
+            json(&event_json(&e)),
+            json(
+                r#"{"camera":"jardin","end_ms":null,"id":1,"kind":"motion","objects":[{"bbox":[0.25,0.25,0.5,0.75],"label":"person","score":0.87,"zone":"Allée"}],"ongoing":true,"score":0.06,"start_ms":10,"zones":[]}"#
+            )
         );
         let ended = DetectionEvent {
             end_ms: Some(9_000),
@@ -1518,8 +1963,14 @@ mod tests {
             ..e
         };
         assert_eq!(
-            clip_json(&ended, "http://nvr:8080/api/v1/clips/ab.mp4", 1234),
-            r#"{"bytes":1234,"camera":"jardin","clip_url":"http://nvr:8080/api/v1/clips/ab.mp4","end_ms":9000,"id":1,"objects":["person"],"start_ms":10}"#
+            json(&clip_json(
+                &ended,
+                "http://nvr:8080/api/v1/clips/ab.mp4",
+                1234
+            )),
+            json(
+                r#"{"bytes":1234,"camera":"jardin","clip_url":"http://nvr:8080/api/v1/clips/ab.mp4","end_ms":9000,"id":1,"objects":["person"],"start_ms":10}"#
+            )
         );
         let t = rustnvr_core::TimelapseReady {
             camera: CameraId::new("jardin").expect("id"),
@@ -1531,8 +1982,10 @@ mod tests {
             bytes: 99,
         };
         assert_eq!(
-            timelapse_json(&t),
-            r#"{"bytes":99,"camera":"jardin","path":"/api/v1/cameras/jardin/timelapse-rules/nuit/2026-W50","rule":"nuit","rule_name":"Nuit","url":null,"video":"2026-W50"}"#
+            json(&timelapse_json(&t)),
+            json(
+                r#"{"bytes":99,"camera":"jardin","path":"/api/v1/cameras/jardin/timelapse-rules/nuit/2026-W50","rule":"nuit","rule_name":"Nuit","url":null,"video":"2026-W50"}"#
+            )
         );
     }
 
@@ -1613,17 +2066,18 @@ mod tests {
         assert_eq!(parse_on_off(b"ON\n"), Some(true));
         assert_eq!(parse_on_off(b"off"), Some(false));
         assert_eq!(parse_on_off(b"PRESS"), None);
+        let names = Names::french();
         assert_eq!(
-            parse_record_mode("Sur mouvement".as_bytes()),
+            parse_record_mode(&names, "Sur mouvement".as_bytes()),
             Some(Some(RecordMode::Motion))
         );
-        assert_eq!(parse_record_mode("Arrêté".as_bytes()), Some(None));
+        assert_eq!(parse_record_mode(&names, "Arrêté".as_bytes()), Some(None));
         assert_eq!(
-            parse_record_mode(b" Continuous "),
+            parse_record_mode(&names, b" Continuous "),
             Some(Some(RecordMode::Continuous))
         );
-        assert_eq!(parse_record_mode(b"off"), Some(None));
-        assert_eq!(parse_record_mode(b"jamais"), None);
+        assert_eq!(parse_record_mode(&names, b"off"), Some(None));
+        assert_eq!(parse_record_mode(&names, b"jamais"), None);
         assert_eq!(event_seconds(b"PRESS"), MANUAL_EVENT_SECONDS);
         assert_eq!(event_seconds(b"90"), 90);
         assert_eq!(event_seconds(b"0"), MANUAL_EVENT_SECONDS);
@@ -1656,14 +2110,80 @@ mod tests {
             presence: Vec::new(),
             ptz_presets: Vec::new(),
             ptz: false,
+            sounds: Vec::new(),
+            speech: false,
+            counters: Vec::new(),
+            keep_counts: false,
         };
-        assert_eq!(record_mode_name(&cam), "Sur mouvement");
+        assert_eq!(record_mode_name(&names, &cam), "Sur mouvement");
         cam.recording = false;
-        assert_eq!(record_mode_name(&cam), "Arrêté");
+        assert_eq!(record_mode_name(&names, &cam), "Arrêté");
         // What is published is accepted back.
-        for (name, mode) in RECORD_MODES {
-            assert_eq!(parse_record_mode(name.as_bytes()), Some(mode));
+        for (_, mode) in RECORD_MODE_KEYS {
+            let name = names.record_mode(mode);
+            assert_eq!(parse_record_mode(&names, name.as_bytes()), Some(mode));
         }
+    }
+
+    #[test]
+    fn counts_follow_the_last_picture() {
+        use rustnvr_core::DetectedObject;
+        let object = |label: &str, zone: Option<&str>, camera: bool| DetectedObject {
+            label: label.into(),
+            score: 0.8,
+            bbox: Some([0.1, 0.5, 0.2, 0.9]),
+            zone: zone.map(str::to_owned),
+            plate: None,
+            plate_owner: None,
+            by_camera: camera,
+            parked: false,
+        };
+        let counters = [
+            Counter::new(None, "car"),
+            Counter::new(Some("Allée"), "car"),
+            Counter::new(Some("Allée"), "dog"),
+        ];
+        assert_eq!(counters[1].level, "zone/all_e/count/car");
+        let e = DetectionEvent {
+            id: 1,
+            camera: CameraId::new("jardin").expect("id"),
+            kind: rustnvr_core::EventKind::Motion,
+            start_ms: 10,
+            end_ms: None,
+            score: 0.1,
+            zones: vec![],
+            has_thumbnail: true,
+            objects: vec![
+                object("car", Some("Allée"), false),
+                object("car", None, false),
+                object("dog", None, true),
+            ],
+            journey: None,
+            description: None,
+        };
+        // A dog the camera reports itself is not counted (no box, no zone).
+        assert_eq!(counts_of(&counters, &e, false), Some(vec![2, 1, 0]));
+        assert_eq!(counts_of(&counters, &e, true), Some(vec![2, 1, 0]));
+        let ended = DetectionEvent {
+            end_ms: Some(20),
+            ..e.clone()
+        };
+        assert_eq!(counts_of(&counters, &ended, false), Some(vec![0, 0, 0]));
+        assert_eq!(
+            counts_of(&counters, &ended, true),
+            None,
+            "kept when the event ends"
+        );
+        let empty = DetectionEvent {
+            objects: vec![object("person", None, true)],
+            ..e
+        };
+        assert_eq!(counts_of(&counters, &empty, false), Some(vec![0, 0, 0]));
+        assert_eq!(
+            counts_of(&counters, &empty, true),
+            None,
+            "kept until objects are recognized"
+        );
     }
 
     #[test]
@@ -1707,5 +2227,35 @@ mod tests {
         assert_eq!((u.as_str(), p.expose()), ("ha", "secret"));
         assert_eq!(s.discovery_prefix.as_deref(), Some("homeassistant"));
         assert!(MqttSettings::from_config(&c, |_| None).is_err());
+    }
+
+    #[test]
+    fn sounds_are_found_by_any_of_their_names() {
+        let names = Names::french();
+        let sounds = vec![
+            SoundView {
+                id: "builtin-chime".into(),
+                name: "Chime".into(),
+                builtin: true,
+            },
+            SoundView {
+                id: "colis".into(),
+                name: "Colis".into(),
+                builtin: false,
+            },
+        ];
+        assert_eq!(sound_name(&names, &sounds[0]), "Carillon");
+        assert_eq!(sound_name(&names, &sounds[1]), "Colis");
+        for wanted in ["Carillon", " carillon ", "Chime", "builtin-chime"] {
+            assert_eq!(
+                find_sound(&names, &sounds, wanted).map(|s| s.id.as_str()),
+                Some("builtin-chime")
+            );
+        }
+        assert_eq!(
+            find_sound(&names, &sounds, "COLIS").map(|s| s.id.as_str()),
+            Some("colis")
+        );
+        assert!(find_sound(&names, &sounds, "sirène").is_none());
     }
 }

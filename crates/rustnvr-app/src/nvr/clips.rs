@@ -512,6 +512,7 @@ mod tests {
             has_thumbnail: true,
             objects: Vec::new(),
             journey: None,
+            description: None,
         }
     }
 

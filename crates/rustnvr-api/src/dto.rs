@@ -59,12 +59,20 @@ pub struct CapabilitiesDto {
     /// Pan, tilt, zoom and presets of motorised cameras (ONVIF PTZ,
     /// `/cameras/{id}/ptz`), for the cameras with `ptz: true`.
     pub ptz: bool,
+    /// Talking through the cameras' loudspeakers (ONVIF backchannel,
+    /// `/cameras/{id}/talk` says whether a camera has one).
+    pub talk: bool,
     /// USB webcams (V4L2) can be added as cameras (`usb` in the camera
     /// input, `/devices/video` lists them): Linux only.
     pub usb_cameras: bool,
     /// Stop and restart from the interface (`/system/power`,
     /// `/system/restart`, `/system/stop`).
     pub power: bool,
+    /// The MCP server for AI assistants answers on `POST /mcp`.
+    pub mcp: bool,
+    /// The MCP server can be turned on here (it needs accounts, hence a
+    /// database): `GET`/`PUT /mcp/settings`.
+    pub mcp_available: bool,
     /// The activity log of the accounts (`GET /audit`) is kept.
     pub audit: bool,
     /// Resource use over time is kept (`GET /usage`, 7 days).
@@ -341,7 +349,8 @@ pub struct CameraDto {
     pub sub_status: Option<CameraStatus>,
     /// Added from the interface (editable); false for cameras of the configuration file.
     pub managed: bool,
-    /// Current settings of a managed camera (never the password).
+    /// Current settings of a managed camera (never the password), for
+    /// administrators only (`null` for a viewer or a read-only token).
     pub edit: Option<CameraEditDto>,
     /// Ingestion counters.
     pub stream: StreamStatsDto,
@@ -375,6 +384,10 @@ pub struct CameraDto {
 pub struct MotionDto {
     /// Detection is enabled for this camera.
     pub enabled: bool,
+    /// Enabled, with only the detections of the camera opening events
+    /// (`MotionSettings::detected_by` = `camera`): RustNVR does not analyse
+    /// the picture, `running` stays false.
+    pub camera_only: bool,
     /// Enabled, but outside the ranges of its schedule now: nothing is
     /// analysed until the next range.
     pub off_schedule: bool,
@@ -415,6 +428,8 @@ pub struct EventDto {
     pub objects: Vec<rustnvr_core::DetectedObject>,
     /// Journey between cameras it belongs to (`GET /journeys/{id}`).
     pub journey: Option<String>,
+    /// A sentence describing the event, by the vision model (`[ai.vision]`).
+    pub description: Option<String>,
 }
 
 impl From<&rustnvr_core::DetectionEvent> for EventDto {
@@ -439,6 +454,7 @@ impl From<&rustnvr_core::DetectionEvent> for EventDto {
             }),
             objects: e.objects.clone(),
             journey: e.journey.map(|j| j.to_string()),
+            description: e.description.clone(),
         }
     }
 }
@@ -782,6 +798,9 @@ impl Default for WallSettings {
 pub struct LanguagesDto {
     /// Sorted by code.
     pub languages: Vec<LanguageDto>,
+    /// Language of RustNVR itself (`web.language`), `None` when not chosen:
+    /// the language of a browser that has not chosen one.
+    pub server: Option<String>,
 }
 
 /// One translation file added by the user.

@@ -206,6 +206,23 @@ interval_seconds = 3
 # 0: no more pictures after max_pictures.
 watch_seconds = 30
 
+# Vision language model: one sentence describing the best picture of an
+# event, and a second opinion on the persons recognized, for the cameras that
+# ask for it (Réglages de la détection, or vision = true in
+# PUT /cameras/{id}/motion). Off without this table. provider: "ollama",
+# "openai" (any service with OpenAI's chat completions API: OpenAI, Mistral
+# with url = "https://api.mistral.ai/v1", OpenRouter, LM Studio, vLLM…) or
+# "anthropic" (Claude). Online services receive the pictures and bill each
+# one. See docs/AI.md, « Modèle de vision ».
+# [ai.vision]
+# provider = "ollama"
+# url = "http://192.168.1.50:11434"
+# model = "qwen2.5vl:7b"
+# api_key_env = "RUSTNVR_VISION_KEY"   # paid services
+# timeout_seconds = 30
+# max_per_hour = 60                    # all cameras together; 0: no limit
+# keep_alive_minutes = 30              # Ollama: keep the model loaded (0: its 5 min)
+
 # New versions: the latest release published on a Git forge (Gitea, Forgejo
 # or GitHub) is compared with this version, shown in the interface (À propos,
 # banner). Nothing is downloaded nor installed. Also editable in the
@@ -224,6 +241,15 @@ watch_seconds = 30
 # objects = ["person"]               # empty: every event
 # events = ["motion", "objects"]     # and "end"
 # image = true
+
+# MCP server for AI assistants (POST /api/v1/mcp, with an API token). Off by
+# default; needs accounts. Also editable in the interface (Settings > AI > MCP,
+# saved in mcp.ui.toml, which then wins). See docs/AI.md.
+# [mcp]
+# enabled = true
+# level = "read"                     # "read", "act" or "admin"
+# disabled_tools = ["get_snapshot"]
+# max_image_px = 1280                # 256 to 1920
 
 [web]
 # Web interface and API (http://<listen>/). Loopback by default.
@@ -249,6 +275,11 @@ static_dir = "web/dist"
 # (X-Forwarded-For), not everyone behind the proxy. Only list machines you
 # control: that header is believed from them.
 # trusted_proxies = ["192.168.1.5", "172.18.0.0/16"]
+# Language of RustNVR itself (a translation file of the interface: fr, en,
+# da…): names of the Home Assistant entities, and the language of browsers
+# that have not chosen one. Unset: Home Assistant names in French. Also set
+# from Settings → Interface (settings.ui.toml, which wins).
+# language = "en"
 # Basic sends the password in clear text: put an HTTPS reverse proxy in front.
 username = "admin"
 password_env = "RUSTNVR_WEB_PASSWORD"

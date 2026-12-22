@@ -8,6 +8,259 @@ précautions) sont sur la page de chaque
 ## Non publiée
 
 ### Nouveautés
+- **Une phrase qui décrit l'événement, et un second avis sur les
+  personnes, par un modèle de vision** (en test ; Paramètres →
+  Intelligence artificielle → Modèle de vision) : la meilleure image
+  d'un événement peut être envoyée à un modèle de langage qui voit les
+  images, au choix : Ollama sur le réseau local, un service à l'API
+  d'OpenAI (OpenAI, Mistral, OpenRouter, LM Studio…) ou Claude. Il en
+  revient une phrase dans la langue de RustNVR (« Un livreur dépose un
+  colis devant la porte »), gardée avec l'événement, publiée sur MQTT et
+  dans les webhooks ; et, si la caméra le demande, un second avis : une
+  personne que le modèle ne voit pas est écartée. Par caméra (Réglages →
+  Objets) : les objets qui déclenchent l'envoi. La phrase s'affiche sous
+  l'événement ; un bouton (œil) dans Événements décrit un événement à la
+  demande. Une limite d'images par heure borne le coût
+  d'un service payant ; une panne ne bloque jamais l'événement. Aussi par
+  l'API (`POST /api/v1/events/{id}/describe`) et l'outil MCP
+  `describe_event`. Le modèle se choisit dans la liste de ceux du service
+  (pour Ollama, ceux qui voient les images) ; Ollama garde le modèle chargé
+  30 min (réglable) pour répondre en quelques secondes ; la phrase ne dit
+  que ce qui se voit, sans deviner d'intention. Un webhook « Description »
+  envoie la phrase avec l'image envoyée au modèle.
+- **Les voitures garées ne font plus d'événements** : une case par caméra
+  (Réglages → Objets à reconnaître, « Ne pas compter les véhicules
+  garés »). Un véhicule déjà vu immobile au même endroit dans un
+  événement précédent est marqué « garé » : il reste affiché (« Voiture
+  (garée) », cadre en pointillé), mais un mouvement ailleurs ne devient
+  plus un événement « Voiture », le capteur Véhicule de Home Assistant et
+  les webhooks ne réagissent pas, et l'IA continue de chercher le chat qui
+  passe devant. La voiture qui arrive ou repart compte toujours.
+- **Le mouvement est ignoré quand la caméra tourne** : une caméra
+  motorisée qui tourne change toute l'image, ce que la détection prenait
+  pour du mouvement, jusqu'à quelques secondes après l'arrêt. Pendant la
+  rotation (par RustNVR, par l'application de la caméra ou en ronde) et
+  10 s après, ce mouvement ne crée plus d'événement, puis le fond est
+  réappris sur la nouvelle vue. Actif par défaut ; une case par caméra
+  (Réglages → Déclenchement → avancé) le désactive.
+- **Revoir de près les personnes éloignées** : une case par caméra
+  (Réglages → Objets à reconnaître, « Revoir de près les personnes
+  éloignées ») fait analyser une seconde fois chaque petite personne
+  reconnue au loin, sur un carré du flux principal autour d'elle ; si l'IA
+  ne l'y retrouve pas, elle est écartée. Un poteau ou une forme sombre pris
+  pour quelqu'un au fond du jardin ne fait plus d'événement « Personne ».
+  Une analyse de plus par petite personne ; les personnes proches ne sont
+  pas revues.
+- **Compteurs d'objets par sorte et par zone dans Home Assistant**
+  (issue #42) : avec l'IA, un capteur par objet coché dans « Objets à
+  reconnaître » de la caméra (« Voiture (nombre) », « Chien (nombre) »…)
+  et un par zone de détection (« Voiture · Allée (nombre) »), le nombre vu
+  sur la dernière image analysée, comme « Personnes ». MQTT :
+  `<préfixe>/<caméra>/count/<objet>` et
+  `<préfixe>/<caméra>/zone/<zone>/count/<objet>`. Une case « Garder les
+  nombres d'objets à la fin du mouvement » (Réglages → Objets à
+  reconnaître) les laisse à leur dernière valeur au lieu de 0 : une voiture
+  garée reste comptée.
+- **Les détections de la caméra elle-même (ONVIF)** : une nouvelle rubrique
+  « Détections de la caméra (ONVIF) » dans les réglages de la caméra montre ce qu'elle détecte d'elle-même (personne,
+  véhicule, animal, visage, visiteur, colis, mouvement), y compris ce qu'elle
+  envoie sans l'annoncer (la sonnette Reolink), avec un bouton « Relire ».
+  Une détection cochée fait un événement « Caméra » avec son étiquette
+  (« Personne (caméra) ») : enregistrement sur mouvement, notifications,
+  MQTT et Home Assistant (capteurs Mouvement, Personne, Véhicule, Animal).
+  Si RustNVR voit déjà un mouvement, l'étiquette s'ajoute à cet événement au
+  lieu d'en faire un second ; l'IA, si elle tourne, regarde quand même la
+  vignette. Sur une caméra avec des zones et l'IA, ce sont les zones de
+  RustNVR qui décident : la caméra déclenche tout de suite (enregistrement),
+  mais sa personne, son véhicule ou son animal ne comptent qu'une fois que
+  l'IA les trouve dans une zone (un passant dans la rue ne fait plus
+  « Personne ») ; visiteur, visage et colis comptent toujours. Rien n'est
+  coché au départ. Ce que la caméra propose dépend
+  d'elle : une EZVIZ H8c n'envoie que le mouvement. Dans les webhooks, le
+  filtre Objets a une ligne « Détectés par la caméra elle-même » (Véhicule,
+  Animal, Visage, Visiteur, Colis), et l'appel « Objets reconnus » attend
+  l'image.
+- **Choisir, caméra par caméra, ce qui déclenche les événements** :
+  Réglages → Déclenchement, « Déclenché par » RustNVR (sa détection de
+  mouvement), la caméra (ses détections ONVIF) ou les deux. Avec la caméra
+  seule, RustNVR n'analyse plus son image (pas de décodage FFmpeg). Avec les
+  deux, un nouveau mouvement vu par RustNVR pendant une longue détection de
+  la caméra fait analyser des images tout de suite : une personne qui passe
+  au milieu d'une détection de plusieurs minutes n'attend plus l'image
+  suivante, prise toutes les 30 s. Une caméra déjà réglée garde la
+  détection de RustNVR.
+- **Couper l'IA pour une caméra** : Réglages → Objets, « Reconnaître les
+  objets (IA) sur cette caméra ». Décoché, aucune image de cette caméra
+  n'est analysée ; seuls comptent les objets que la caméra donne elle-même,
+  utile pour une sonnette qui reconnaît déjà les personnes.
+- **Filtrer les événements par plaque connue** : page Événements, la liste
+  « Plaque connue » donne les noms des plaques connues (Paramètres → IA,
+  « Lire les plaques ») ; en choisir un ne montre que les passages de cette
+  voiture. Idée de gogui63 sur Discord.
+- **« Quoi de neuf » après une mise à jour** : un petit bandeau en bas à
+  droite résume la nouvelle version (nouveautés, corrections, choses à
+  faire) et ouvre une fenêtre qui la détaille, par rubrique, avec des liens
+  vers les pages concernées. Montré une fois à chaque compte (retenu par le
+  serveur, sur tous les appareils) ; les versions sautées sont regroupées ;
+  une version qui demande une action ouvre directement la fenêtre pour les
+  administrateurs ; une version de corrections seules ne dérange personne.
+  Toutes les versions restent dans « À propos ». Remplace l'ancien bandeau
+  « RustNVR a été mis à jour ».
+  Proposé et écrit par gogui63 (PR GitHub #43).
+- **Page Paramètres rangée** : les rubriques sont regroupées (Vidéo,
+  Stockage, Connexions, Comptes, Système) qui se replient d'un clic (le
+  navigateur s'en souvient), avec une recherche (« reseau », « gpu »,
+  « 8554 »… trouvent la bonne rubrique) ; sur téléphone, la liste
+  devient un menu déroulant. L'ancienne rubrique « Réseau » est coupée en
+  trois : « Direct vidéo » (conversion H.264, carte graphique),
+  « Republication RTSP » et « Accès et HTTPS ». « Général » s'appelle
+  « Interface ». Dans « Enregistrement », les réglages rarement utiles (taille
+  d'un fragment, file d'images, saut d'horodatage, nouvel essai, et les délais
+  de connexion des caméras de l'ancienne rubrique « Caméras ») sont repliés
+  sous « Réglages avancés ». Les anciens liens (`?section=network`,
+  `?section=cameras`) mènent à la nouvelle place.
+- **Réglages d'une caméra rangés comme les Paramètres** : les onglets
+  Détection, Configuration et ONVIF de la page d'une caméra deviennent un seul
+  onglet « Réglages », avec ses rubriques à gauche en groupes repliables et
+  une recherche : Caméra (connexion), Détection (mouvement, détections de la
+  caméra, zones, lignes de passage, masques, programmation), Reconnaissance
+  (objets à reconnaître) et Prévenir (notifications et time-lapse). Un seul
+  bouton « Enregistrer » pour tous les réglages de détection, quelle que soit
+  la rubrique ; les cases rares (petites taches, image figée, photo pleine
+  résolution) sont sous « Réglages avancés ». Le bouton « Zones de
+  mouvement » ouvre la rubrique des zones.
+- **Langue de RustNVR, et noms Home Assistant traduits** : Paramètres →
+  Interface → « Langue de RustNVR » (administrateurs, ou `web.language`
+  dans `config.toml`). Les entités Home Assistant prennent leurs noms dans
+  cette langue (« Motion », « Cameras online »… en anglais) et les
+  navigateurs qui n'ont pas choisi de langue l'utilisent. Non choisie, rien
+  ne change : noms en français. Les identifiants des entités ne changent
+  pas. L'état du « Mode d'enregistrement » suit la langue ; une commande dans
+  une autre langue est toujours acceptée, mais une automatisation qui compare
+  l'état à « Continu » est à revoir si on passe en anglais. Les textes sont
+  ceux des fichiers de traduction (clés `homeAssistant.*`, le danois reste
+  en anglais pour l'instant).
+- **App Home Assistant : le port de la republication RTSP** : dans l'app,
+  Paramètres → Republication RTSP et les adresses de la caméra rappellent
+  que le port doit aussi être ouvert dans la carte Réseau de l'app (champ
+  caché tant qu'il est vide), et qu'un autre numéro (8555…) convient si
+  Frigate a déjà le 8554. Issue GitHub #37.
+- **Parcourir les enregistrements en glissant sur la frise de Lecture** :
+  au survol d'une partie enregistrée, une image montre ce que filmait la
+  caméra à cette seconde ; en glissant (souris ou doigt), l'image suit, et
+  la vidéo saute à l'instant choisi au lâcher. Même image sur la frise de
+  la vue d'ensemble, qui ouvre la Lecture à cet instant au lâcher. Les
+  images sont faites par FFmpeg à la demande, une à la fois, et gardées une
+  semaine. Idée de
+  robertklep sur le forum Home Assistant.
+- **Parler par la caméra** : sur la page d'une caméra qui a un haut-parleur
+  (backchannel ONVIF, comme la sonnette Reolink), un cadre « Haut-parleur »
+  à droite du direct avec un bouton « Parler » : un clic ouvre le micro et la voix part aussitôt, jusqu'au clic
+  suivant. Une caméra qui annonce un haut-parleur sans accepter de l'ouvrir
+  (EZVIZ H8c) n'a pas de bouton. Le son du direct est
+  coupé pendant ce temps. Le navigateur ne donne le micro qu'en HTTPS. Les
+  administrateurs peuvent toujours parler ; un lecteur, seulement avec la
+  case « Peut parler » de Paramètres → Comptes. Une personne à la fois par
+  caméra. Issue GitHub #26 (Tapo et Home Assistant plus tard).
+- **Messages enregistrés pour les haut-parleurs** : Paramètres → Sons garde
+  des sons à jouer par le haut-parleur des caméras (carillon, bip et alarme
+  fournis ; ajoutez les vôtres depuis un fichier MP3, WAV, OGG… ou en
+  enregistrant au micro, 60 s au plus). Dans le cadre « Haut-parleur » de la
+  page d'une caméra, un menu « Message » à côté de « Parler » ; dans Home Assistant, un sélecteur « Message » et
+  un bouton « Jouer le message » par caméra avec haut-parleur (et
+  `rustnvr/<caméra>/sound/play` avec le nom d'un son pour les
+  automatisations) ; outil `play_sound` pour l'assistant IA. Mêmes droits
+  que « Parler ».
+- **Synthèse vocale pour les haut-parleurs** : un texte tapé est dit par le
+  haut-parleur de la caméra. Paramètres → Sons → « Installer la synthèse
+  vocale » télécharge une fois Piper et la voix de la langue de RustNVR
+  (français, anglais ou danois ; anglais pour les autres langues, environ
+  90 Mo) ; ensuite tout se fait sur le serveur, sans Internet. Champ
+  « Dire » dans le cadre « Haut-parleur », texte « Texte à dire » dans
+  Home Assistant (`rustnvr/<caméra>/sound/say`), outil `say` pour
+  l'assistant IA. Mêmes droits que « Parler ».
+- **Assistant IA (MCP) et réglages ONVIF** : deux outils de lecture,
+  `get_onvif_detections` (ce que la caméra détecte elle-même, celles
+  choisies, l'écoute) et `get_camera_device` (marque, modèle, firmware) ;
+  `get_camera_motion` et `update_camera_motion` décrivent maintenant les
+  réglages « Déclenché par », les détections de la caméra, « pas d'IA » et
+  la photo de la caméra, que l'assistant peut donc changer.
+- **Son du direct activé à l'ouverture** : sur la page d'une caméra et sur
+  le mur à une caméra, le son démarre tout seul ; le bouton du son le coupe
+  et ce choix est gardé par le navigateur pour les directs suivants. Une
+  page ouverte depuis un lien ou rechargée démarre coupée (règle des
+  navigateurs) et le son vient au premier clic.
+- **Dupliquer une caméra** : bouton « Dupliquer » dans Réglages → Caméra
+  et dans la liste de la page Caméras : « la même caméra, à une autre
+  adresse ». Le formulaire d'ajout s'ouvre avec ses réglages (flux,
+  enregistrement, ONVIF) ; on donne la nouvelle adresse IP dans un seul
+  champ, qui la remplace dans les URL des flux, et on retape le mot de
+  passe, qui n'est jamais copié. La copie reprend aussi les réglages de
+  détection (objets, IA, « Déclenché par », programmation, timelapses), ses
+  zones, masques et lignes de passage (case à décocher si la copie filme un
+  autre endroit), les webhooks limités à la caméra et les comptes Lecteur
+  qui la voyaient. Idée de jfc sur Discord.
+
+### Corrections
+- **Un long mouvement ne cache plus ce qui arrive ensuite** : l'IA
+  s'arrêtait au premier objet trouvé dans un événement. Pendant un
+  mouvement d'une heure signalé par la caméra, le chien du début cachait la
+  personne passée plus tard. Elle regarde maintenant une image toutes les
+  30 s (« surveiller ») tant que l'événement dure : une nouvelle sorte
+  d'objet est ajoutée à l'événement, à Home Assistant, et envoyée aux
+  webhooks qui la veulent (« Objets reconnus » de nouveau).
+- **Deux RustNVR sur le même Home Assistant** : l'appareil du NVR prend le
+  nom de son identifiant client MQTT quand ce n'est pas celui par défaut
+  (« rustnvr-test » au lieu d'un second « RustNVR »). Une installation
+  avec l'identifiant par défaut ne change pas.
+
+### Sécurité et maintenance
+- **Un compte lecteur ne reçoit plus l'adresse des caméras** : la liste des
+  caméras (API et mises à jour en direct) donnait à tous les comptes, lecteurs
+  et jetons en lecture seule compris, l'adresse RTSP complète d'une caméra
+  ajoutée depuis l'interface (chemin et paramètres, où certaines caméras
+  mettent un jeton) et son nom d'utilisateur. Seuls les administrateurs les
+  reçoivent maintenant, comme le serveur MCP le faisait déjà.
+- **Blocage des mots de passe devinés renforcé** : la page publique d'état
+  de connexion vérifiait des identifiants HTTP Basic sans compter les
+  échecs, ce qui permettait d'essayer des mots de passe sans limite ; et un
+  compte connecté pouvait remettre à zéro le compteur d'un autre compte en
+  envoyant ses identifiants à côté de sa session. Les échecs comptent
+  désormais partout, et une session n'efface plus rien. Un nom de compte
+  inconnu en Basic prend aussi le même temps qu'un mauvais mot de passe
+  (on ne peut plus savoir quels comptes existent).
+- **Plus de chemin RTSP dans le journal** : quelques messages de la
+  bibliothèque RTSP (flux inconnu signalé par une sonnette Reolink, SDP
+  illisible, fin de session) écrivaient l'adresse complète de la caméra,
+  avec le nom de son flux. Ils n'en gardent que `rtsp://hôte:port`, comme
+  le reste du journal.
+- Bibliothèques mises à jour : tokio 1.54.2, rustls 0.23.49 (en TLS 1.3,
+  une clé post-quantique est proposée en plus de la clé classique),
+  icônes de l'interface (lucide-react 1.91.0). Proposées par Dependabot
+  (PR GitHub #45 et #46).
+
+## 2026.12.02 (2026-12-15)
+
+### Nouveautés
+- **Serveur MCP pour les assistants IA** (Paramètres → Intelligence
+  artificielle → onglet « MCP », désactivé par défaut) : Claude Desktop,
+  Claude Code, Home Assistant, n8n… consultent et pilotent RustNVR avec les
+  droits du jeton d'API utilisé — caméras, événements, captures et vignettes,
+  enregistrements, stockage, signets ; selon le niveau choisi (lecture,
+  action, administration), pause de la détection, positions PTZ, export
+  d'extrait (un lien, jamais la vidéo), événement manuel, suppression
+  d'événements en deux temps. Comptes, jetons, sauvegardes, mises à jour et
+  caméras ne sont jamais accessibles. Les actions sont notées au journal
+  d'activité (`mcp:<outil>`). Adresse `POST /api/v1/mcp` (Streamable HTTP,
+  versions 2026-07-28 et antérieures), et `rustnvr mcp --url …` pour les
+  clients en stdio (par SSH quand RustNVR tourne sur un serveur ; il
+  avertit si le jeton passerait en clair). Les caméras sont données sans
+  adresse, URL ni utilisateur ; toucher aux masques de confidentialité ou
+  couper les notifications demande une confirmation. Prévu pour le réseau
+  local ou un VPN (pas d'OAuth).
+  Voir docs/AI.md. Proposé et écrit par gogui63 (PR GitHub #41).
+- **Événement manuel par l'API** : `POST /api/v1/cameras/{id}/events`,
+  comme la commande MQTT `event/create`.
 - **Interface en danois**, traduite par Bent (SirBlondieDK, issue #38) :
   Paramètres → Général → Langue → « Dansk ».
 - **Capteurs « Véhicule » et « Animal » dans Home Assistant** (avec l'IA),
@@ -130,8 +383,8 @@ précautions) sont sur la page de chaque
 - **Direct sur iPhone** (iOS 17.1 et plus) : le direct utilise « Managed
   Media Source », la variante d'Apple de Media Source Extensions, quand le
   navigateur n'a pas la version classique, au lieu d'afficher « Direct
-  impossible ». Rien ne change côté serveur. Pas encore essayé sur un
-  iPhone, ni dans l'app Home Assistant. Signalé par Zeroth25 (issue #39).
+  impossible ». Rien ne change côté serveur. Marche dans Safari et dans
+  l'app Home Assistant. Signalé et essayé par Zeroth25 (issue #39).
 - **Clips des événements plus vite prêts** : quand la caméra n'enregistre
   plus (caméra « sur mouvement » à la fin de l'événement, caméra en pause),
   le clip est fait aussitôt au lieu d'attendre jusqu'à une minute.

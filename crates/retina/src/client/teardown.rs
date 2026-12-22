@@ -31,7 +31,7 @@ pub(super) async fn background_teardown(
     log::debug!(
         "TEARDOWN {} starting for URL {}",
         &*session_id,
-        base_url.as_str(),
+        super::parse::origin(&base_url),
     );
     if tokio::time::timeout_at(
         expires,

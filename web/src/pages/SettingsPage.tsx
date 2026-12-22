@@ -2,66 +2,109 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { ConfigKey, SettingRow, SettingsSection } from '../components/settings/SettingsSection'
 import { AiSettings } from '../components/settings/AiSettings'
 import { AuditLog } from '../components/settings/AuditLog'
-import { useIsViewer } from '../auth/AuthGate'
+import { useIsViewer, useReadOnly } from '../auth/AuthGate'
+import { describeError } from '../api/client'
+import { setServerLanguage } from '../api/endpoints'
 import { BackupSettings } from '../components/settings/BackupSettings'
 import { GeneralSettingsForm } from '../components/settings/GeneralSettingsForm'
 import { JourneySettingsForm } from '../components/settings/JourneySettings'
 import { RestreamSettings } from '../components/settings/RestreamSettings'
 import { LogsViewer } from '../components/settings/LogsViewer'
+import { McpSettings } from '../components/settings/McpSettings'
 import { MqttSettings } from '../components/settings/MqttSettings'
 import { PowerControls } from '../components/settings/PowerControls'
 import { StorageSettings } from '../components/settings/StorageSettings'
 import { UsageStats } from '../components/settings/UsageStats'
 import { UsersSettings } from '../components/settings/UsersSettings'
 import { WebhooksSettings } from '../components/settings/WebhooksSettings'
+import { SoundsSettings } from '../components/settings/SoundsSettings'
 import { PageHeader } from '../components/ui/Card'
-import { useData, useLive } from '../data/DataContext'
+import { useCapability, useData, useIsDemo, useLive } from '../data/DataContext'
 import { formatBytes, formatDuration, formatNumber, formatPercent } from '../lib/format'
-import type { SystemInfo } from '../types/api'
-import { useLocation } from '../lib/router'
+import type { Capabilities, SystemInfo } from '../types/api'
+import { navigate, useLocation } from '../lib/router'
 import { useTheme } from '../lib/theme'
 import { ACCENT_PRESETS, accentColors, useAccent } from '../lib/accent'
 import { HOME_PAGES, useHomePage } from '../lib/home'
-import { Segmented } from '../components/ui/Tabs'
-import { lang, languageChoices, setLang, t, type LanguageChoice } from '../lib/i18n'
+import { GroupedNav, type NavGroup } from '../components/ui/GroupedNav'
+import { Segmented, Tabs } from '../components/ui/Tabs'
+import { lang, languageChoices, serverLanguage, setLang, t, type LanguageChoice } from '../lib/i18n'
 
 type Category =
-    | 'backup'
-| 'mqtt'
+  | 'backup'
   | 'webhooks'
-| 'general'
-  | 'cameras'
+  | 'general'
   | 'recording'
   | 'motion'
   | 'journeys'
+  | 'sounds'
   | 'ai'
   | 'storage'
   | 'mqtt'
-  | 'network'
+  | 'live'
+  | 'restream'
+  | 'https'
   | 'users'
   | 'audit'
   | 'logs'
   | 'usage'
   | 'system'
 
-const CATEGORIES: { key: Category; label: string }[] = [
-  { key: 'general', label: t('settings.general') },
-  { key: 'cameras', label: t('common.cameras') },
-  { key: 'recording', label: t('settings.recording') },
-  { key: 'motion', label: t('common.motionDetection') },
-  { key: 'journeys', label: t('settings.journeys') },
-  { key: 'ai', label: t('settings.artificialIntelligence') },
-  { key: 'storage', label: t('common.storage') },
-  { key: 'mqtt', label: 'MQTT / Home Assistant' },
-  { key: 'webhooks', label: t('settings.webhooks') },
-  { key: 'backup', label: t('settings.backup') },
-  { key: 'network', label: t('settings.network') },
-  { key: 'users', label: t('settings.users') },
-  { key: 'audit', label: t('settings.accountActivity') },
-  { key: 'logs', label: t('settings.logs') },
-  { key: 'usage', label: t('settings.statistics') },
-  { key: 'system', label: t('settings.system') },
+type Group = NavGroup<Category>
+
+const GROUPS: Group[] = [
+  {
+    id: 'video',
+    title: t('settings.groupVideo'),
+    items: [
+      { key: 'recording', label: t('settings.recording'), words: t('settings.wordsRecording') },
+      { key: 'motion', label: t('common.motionDetection'), words: t('settings.wordsMotion') },
+      { key: 'ai', label: t('settings.artificialIntelligence'), words: t('settings.wordsAi') },
+      { key: 'journeys', label: t('settings.journeys'), words: t('settings.wordsJourneys') },
+      { key: 'sounds', label: t('settings.sounds'), words: t('settings.wordsSounds') },
+    ],
+  },
+  {
+    id: 'storage',
+    title: t('settings.groupStorage'),
+    items: [
+      { key: 'storage', label: t('settings.storagePoints'), words: t('settings.wordsStorage') },
+      { key: 'backup', label: t('settings.backup'), words: t('settings.wordsBackup') },
+    ],
+  },
+  {
+    id: 'connections',
+    title: t('settings.groupConnections'),
+    items: [
+      { key: 'mqtt', label: 'Home Assistant / MQTT', words: t('settings.wordsMqtt') },
+      { key: 'webhooks', label: t('settings.webhooks'), words: t('settings.wordsWebhooks') },
+      { key: 'live', label: t('settings.liveVideo'), words: t('settings.wordsLive') },
+      { key: 'restream', label: t('settings.rtspRepublication'), words: t('settings.wordsRestream') },
+      { key: 'https', label: t('settings.accessAndHttps'), words: t('settings.wordsHttps') },
+    ],
+  },
+  {
+    id: 'accounts',
+    title: t('settings.groupAccounts'),
+    items: [
+      { key: 'users', label: t('settings.users'), words: t('settings.wordsUsers') },
+      { key: 'audit', label: t('settings.accountActivity'), words: t('settings.wordsAudit') },
+    ],
+  },
+  {
+    id: 'system',
+    title: t('settings.groupSystem'),
+    items: [
+      { key: 'general', label: t('settings.general'), words: t('settings.wordsInterface') },
+      { key: 'system', label: t('settings.system'), words: t('settings.wordsSystem') },
+      { key: 'usage', label: t('settings.statistics'), words: t('settings.wordsUsage') },
+      { key: 'logs', label: t('settings.logs'), words: t('settings.wordsLogs') },
+    ],
+  },
 ]
+
+/** Categories that were split or moved: an old link (`?section=`) still lands somewhere. */
+const MOVED: Record<string, Category> = { network: 'live', cameras: 'recording' }
 
 function ThemeSetting() {
   const [theme, setTheme] = useTheme()
@@ -154,6 +197,62 @@ function LanguageSetting() {
   )
 }
 
+/**
+ * The language of RustNVR itself (`web.language`, kept by the server): the
+ * names of the Home Assistant entities, and the language of browsers that
+ * have not chosen one. Administrators only.
+ */
+function ServerLanguageSetting() {
+  const [choices, setChoices] = useState<LanguageChoice[] | null>(null)
+  const [value, setValue] = useState<string | null | undefined>(undefined)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    let alive = true
+    void Promise.all([languageChoices(), serverLanguage()]).then(([c, s]) => {
+      if (alive) {
+        setChoices(c)
+        setValue(s)
+      }
+    })
+    return () => {
+      alive = false
+    }
+  }, [])
+  if (!choices || value === undefined) return null
+  const change = async (next: string) => {
+    setBusy(true)
+    setError(null)
+    try {
+      setValue((await setServerLanguage(next || null)).server ?? null)
+    } catch (e) {
+      setError(describeError(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="space-y-1">
+      <select
+        aria-label={t('settings.serverLanguage')}
+        className="h-8 rounded-md border border-line bg-bg-2 px-2 text-sm"
+        value={value ?? ''}
+        disabled={busy}
+        title={busy ? t('common.saving') : undefined}
+        onChange={(e) => void change(e.target.value)}
+      >
+        <option value="">{t('settings.serverLanguageNotChosen')}</option>
+        {choices.map((c) => (
+          <option key={c.code} value={c.code}>
+            {c.name}
+          </option>
+        ))}
+      </select>
+      {error && <p className="text-xs text-err">{error}</p>}
+    </div>
+  )
+}
+
 function HomePageSetting() {
   const [home, setHome] = useHomePage()
   return (
@@ -168,15 +267,41 @@ function HomePageSetting() {
 }
 
 /** A viewer account changes nothing: its preferences and its password only. */
-const VIEWER_CATEGORIES: { key: Category; label: string }[] = [
-  { key: 'general', label: t('settings.general') },
-  { key: 'users', label: t('settings.myAccount') },
+const VIEWER_GROUPS: Group[] = [
+  { id: 'accounts', title: t('settings.groupAccounts'), items: [{ key: 'users', label: t('settings.myAccount'), words: t('settings.wordsUsers') }] },
+  { id: 'system', title: t('settings.groupSystem'), items: [{ key: 'general', label: t('settings.general'), words: t('settings.wordsInterface') }] },
 ]
 
 const FILE_NOTE = t('settings.theseSettingsAreChangedIn')
 
+/** How long RustNVR waits for a camera: read only, set in config.toml (once the « Caméras » category). */
+function CameraDelays() {
+  const rows: [string, string, string][] = [
+    [t('settings.connectionTimeout'), t('settings.t10SByDefault'), 'main.connect_timeout_seconds'],
+    [t('settings.stalledStreamDetection'), t('settings.t10SByDefault'), 'main.stall_timeout_seconds'],
+    [t('settings.reconnection'), t('settings.t1S30SExponential'), '[reconnect]'],
+  ]
+  return (
+    <div className="space-y-1.5 text-sm">
+      <p className="font-medium">{t('settings.cameraConnectionDelays')}</p>
+      {rows.map(([label, value, key]) => (
+        <div key={key} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span>{label}</span>
+          <span className="text-muted">{value}</span>
+          <ConfigKey name={key} />
+        </div>
+      ))}
+      <p className="text-xs text-muted">{FILE_NOTE}</p>
+    </div>
+  )
+}
+
 function Section({ category }: { category: Category }) {
   const { capabilities } = useData()
+  const writable = useCapability('settings_write') === true
+  const demo = useIsDemo()
+  const readOnly = useReadOnly()
+  const serverSettings = writable && !demo && readOnly === null
   const system = useLive((s) => s.system)
   const cameras = useLive((s) => s.cameras)
   const cap = (k: keyof NonNullable<typeof capabilities>) => (capabilities ? Boolean(capabilities[k]) : null)
@@ -195,32 +320,20 @@ function Section({ category }: { category: Category }) {
           <SettingRow label={t('settings.language')} help={t('settings.keptByThisBrowserThe')}>
             <LanguageSetting />
           </SettingRow>
+          {serverSettings && (
+            <SettingRow label={t('settings.serverLanguage')} help={t('settings.serverLanguageHelp')}>
+              <ServerLanguageSetting />
+            </SettingRow>
+          )}
           <SettingRow label={t('settings.homePage')} help={t('settings.pageThisBrowserOpensAt')}>
             <HomePageSetting />
-          </SettingRow>
-        </SettingsSection>
-      )
-    case 'cameras':
-      return (
-        <SettingsSection title={t('common.cameras')} description={FILE_NOTE} available={cap('camera_management')}>
-          <SettingRow label={t('settings.configuredCameras')} help={<ConfigKey name="[[cameras]]" />}>
-            {formatNumber(cameras.length)}
-          </SettingRow>
-          <SettingRow label={t('settings.connectionTimeout')} help={<ConfigKey name="main.connect_timeout_seconds" />} advanced>
-            {t('settings.t10SByDefault')}
-          </SettingRow>
-          <SettingRow label={t('settings.stalledStreamDetection')} help={<ConfigKey name="main.stall_timeout_seconds" />} advanced>
-            {t('settings.t10SByDefault')}
-          </SettingRow>
-          <SettingRow label={t('settings.reconnection')} help={<ConfigKey name="[reconnect]" />} advanced>
-            {t('settings.t1S30SExponential')}
           </SettingRow>
         </SettingsSection>
       )
     case 'recording':
       return (
         <SettingsSection title={t('settings.recording')} description={t('settings.noReEncodingInFragmented')} available={cap('recordings')}>
-          <GeneralSettingsForm section="recording" />
+          <GeneralSettingsForm section="recording" advancedExtra={{ count: 1, node: <CameraDelays /> }} />
         </SettingsSection>
       )
     case 'motion':
@@ -239,6 +352,16 @@ function Section({ category }: { category: Category }) {
           <GeneralSettingsForm section="motion" />
         </SettingsSection>
       )
+    case 'sounds':
+      return (
+        <SettingsSection title={t('settings.soundsTitle')} description={t('settings.soundsDescription')} available={demo ? false : cap('talk')}>
+          {cap('talk') && !demo ? (
+            <SoundsSettings />
+          ) : (
+            <p className="px-5 py-4 text-sm text-muted">{t('settings.soundsUnavailable')}</p>
+          )}
+        </SettingsSection>
+      )
     case 'journeys':
       return (
         <SettingsSection
@@ -250,15 +373,7 @@ function Section({ category }: { category: Category }) {
         </SettingsSection>
       )
     case 'ai':
-      return (
-        <SettingsSection
-          title={t('settings.artificialIntelligence')}
-          description={t('settings.optionalRecognizesObjectsPeopleVehicles')}
-          available={cap('settings_write')}
-        >
-          <AiSettings />
-        </SettingsSection>
-      )
+      return <AiSection cap={cap} />
     case 'storage':
       return (
         <SettingsSection
@@ -280,17 +395,27 @@ function Section({ category }: { category: Category }) {
           <MqttSettings />
         </SettingsSection>
       )
-    case 'network':
+    case 'live':
       return (
-        <SettingsSection title={t('settings.network')} description={FILE_NOTE}>
+        <SettingsSection title={t('settings.liveVideo')} description={t('settings.liveVideoDescription')}>
+          <GeneralSettingsForm section="live" />
+        </SettingsSection>
+      )
+    case 'restream':
+      return (
+        <SettingsSection title={t('settings.rtspRepublication')} description={t('settings.rtspRepublicationDescription')}>
+          <RestreamSettings />
+        </SettingsSection>
+      )
+    case 'https':
+      return (
+        <SettingsSection title={t('settings.accessAndHttps')} description={FILE_NOTE}>
           <SettingRow label={t('settings.interfaceAddress')} help={<ConfigKey name="web.listen" />}>
             <code>{window.location.host}</code>
           </SettingRow>
           <SettingRow label={t('common.signIn')} help={<>{t('settings.builtInHTTPS')}<ConfigKey name="web.tls_self_signed" />{t('settings.or')}<ConfigKey name="web.tls_cert" /> + <ConfigKey name="web.tls_key" />{t('settings.restartRequired')}</>}>
             {window.location.protocol === 'https:' ? 'HTTPS' : t('settings.hTTPNotEncrypted')}
           </SettingRow>
-          <GeneralSettingsForm section="live" />
-          <RestreamSettings />
         </SettingsSection>
       )
     case 'webhooks':
@@ -377,30 +502,72 @@ function scopeHelp(scope: SystemInfo['service_scope']): string {
   }
 }
 
+type AiTab = 'recognition' | 'mcp'
+
+/** Paramètres → Intelligence artificielle: object recognition, and the MCP server (`?tab=mcp`). */
+function AiSection({ cap }: { cap: (key: keyof Capabilities) => boolean | null }) {
+  const query = useLocation().query
+  const tab: AiTab = query.get('tab') === 'mcp' ? 'mcp' : 'recognition'
+  const choose = (next: AiTab) => {
+    const q = new URLSearchParams(query)
+    q.set('section', 'ai')
+    if (next === 'mcp') q.set('tab', 'mcp')
+    else q.delete('tab')
+    navigate(`/settings?${q.toString()}`, { replace: true })
+  }
+  return (
+    <div className="space-y-3">
+      <Tabs
+        tabs={[
+          { key: 'recognition' as const, label: t('settings.aiTabRecognition') },
+          { key: 'mcp' as const, label: t('settings.aiTabMcp') },
+        ]}
+        active={tab}
+        onChange={choose}
+      />
+      {tab === 'recognition' ? (
+        <SettingsSection
+          title={t('settings.artificialIntelligence')}
+          description={t('settings.optionalRecognizesObjectsPeopleVehicles')}
+          available={cap('settings_write')}
+        >
+          <AiSettings />
+        </SettingsSection>
+      ) : (
+        <SettingsSection title={t('settings.mcpServer')} description={t('settings.mcpServerDescription')} available={cap('mcp_available') === false ? false : cap('mcp')}>
+          <McpSettings />
+        </SettingsSection>
+      )}
+    </div>
+  )
+}
+
 export function SettingsPage() {
   const requested = useLocation().query.get('section')
-  const categories = useIsViewer() ? VIEWER_CATEGORIES : CATEGORIES
-  const [chosen, setCategory] = useState<Category>(categories.find((c) => c.key === requested)?.key ?? 'general')
-  // A category of the administrators (a link, or the role changed since): the first one.
-  const category = categories.some((c) => c.key === chosen) ? chosen : 'general'
+  const groups = useIsViewer() ? VIEWER_GROUPS : GROUPS
+  const keys = groups.flatMap((g) => g.items.map((i) => i.key))
+  const known = (name: string | null): Category | undefined => {
+    const key = name ? (MOVED[name] ?? name) : undefined
+    return keys.find((k) => k === key)
+  }
+  const [chosen, setCategory] = useState<Category>(known(requested) ?? 'general')
+  // A link to another category while this page is open (`?section=`).
+  useEffect(() => {
+    const asked = known(requested)
+    if (asked) setCategory(asked)
+  }, [requested, groups])
+  // A category of the administrators (a link, or the role changed since): the interface one.
+  const category = keys.includes(chosen) ? chosen : 'general'
+  const group = groups.find((g) => g.items.some((i) => i.key === category))
   return (
     <>
       <PageHeader title={t('settings.settings')} />
-      <div className="grid gap-4 lg:grid-cols-[220px_minmax(0,1fr)]">
-        <nav aria-label={t('settings.settingsCategories')} className="flex gap-1 overflow-x-auto lg:flex-col">
-          {categories.map((c) => (
-            <button
-              key={c.key}
-              type="button"
-              onClick={() => setCategory(c.key)}
-              aria-current={c.key === category ? 'true' : undefined}
-              className={`shrink-0 rounded-md px-3 py-2 text-left text-sm ${c.key === category ? 'bg-card text-fg' : 'text-muted hover:text-fg'}`}
-            >
-              {c.label}
-            </button>
-          ))}
-        </nav>
-        <Section category={category} />
+      <div className="grid gap-4 lg:grid-cols-[240px_minmax(0,1fr)]">
+        <GroupedNav groups={groups} current={category} onPick={setCategory} label={t('settings.settingsCategories')} storageKey="rustnvr.settingsClosedGroups" />
+        <div className="min-w-0 space-y-2">
+          {group && <p className="hidden text-xs text-muted lg:block">{group.title} › {group.items.find((i) => i.key === category)?.label}</p>}
+          <Section category={category} />
+        </div>
       </div>
     </>
   )

@@ -1,12 +1,14 @@
-import { ArrowLeft, Camera as CameraIcon, ChevronDown, ChevronUp, CirclePlay, Download, Info, Maximize, Moon, Pencil, Radio, Settings2, Shapes, Video } from 'lucide-react'
+import { ArrowLeft, Camera as CameraIcon, ChevronDown, ChevronUp, CirclePlay, CopyPlus, Download, Info, Maximize, Moon, Pencil, Radio, Settings2, Shapes, Video } from 'lucide-react'
 import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { CameraForm } from '../components/cameras/CameraForm'
 import { CameraPlayer } from '../components/cameras/CameraPlayer'
-import { MotionPanel, MotionStatus } from '../components/cameras/MotionPanel'
+import { CameraSettings, type CamCategory } from '../components/cameras/CameraSettings'
+import { MotionStatus } from '../components/cameras/MotionPanel'
 import { CameraRecord } from '../components/cameras/CameraRecord'
 import { PauseButton } from '../components/cameras/PauseButton'
 import { RebootButton } from '../components/cameras/RebootButton'
 import { PtzPanel } from '../components/cameras/PtzPanel'
+import { TalkButton } from '../components/cameras/TalkButton'
 import { RecordingBadge } from '../components/cameras/RecordingBadge'
 import { SeenObjects } from '../components/cameras/SeenObjects'
 import { TimelapseCard } from '../components/cameras/TimelapseCard'
@@ -20,6 +22,7 @@ import { describeError } from '../api/client'
 import { snapshotUrl } from '../api/endpoints'
 import { useCapability, useData, useIsDemo, useLive } from '../data/DataContext'
 import { useAsync } from '../hooks/useAsync'
+import { useInHomeAssistant } from '../hooks/useHomeAssistant'
 import { useNow } from '../hooks/useUi'
 import {
   formatBitrate,
@@ -42,7 +45,7 @@ import { t } from '../lib/i18n'
 import { restreamHost } from '../lib/restream'
 import { withBase } from '../lib/build'
 
-type TabKey = 'live' | 'recordings' | 'detection' | 'config' | 'tech'
+type TabKey = 'live' | 'recordings' | 'settings' | 'tech'
 
 const DAY = 86_400_000
 /** Recordings shown before « Show the others »: the time-lapses stay in sight below. */
@@ -159,17 +162,19 @@ export function CameraDetailPage({ id }: { id: string }) {
   const [toggling, setToggling] = useState(false)
   const [tab, setTab] = useState<TabKey>('live')
   const [editing, setEditing] = useState(false)
+  const [copying, setCopying] = useState(false)
+  const [setting, setSetting] = useState<CamCategory>('motion')
   const liveRef = useRef<HTMLDivElement>(null)
   const [liveStream, setLiveStream] = useState<LiveStream>('sub')
   const webrtc = useCapability('live_webrtc') === true
   const ptz = useCapability('ptz') === true
   const [transport, setTransport] = useState<'mse' | 'webrtc'>('mse')
+  const inHomeAssistant = useInHomeAssistant()
   const tabs = useMemo(
     () => [
       { key: 'live' as const, label: t('cameraDetail.live'), icon: <Radio className="size-4" /> },
       { key: 'recordings' as const, label: t('cameraDetail.recordings'), icon: <Video className="size-4" /> },
-      { key: 'detection' as const, label: t('cameraDetail.detection'), icon: <Shapes className="size-4" /> },
-      { key: 'config' as const, label: t('cameraDetail.configuration'), icon: <Settings2 className="size-4" /> },
+      { key: 'settings' as const, label: t('cameraDetail.settings'), icon: <Settings2 className="size-4" /> },
       { key: 'tech' as const, label: t('cameraDetail.technicalInformation'), icon: <Info className="size-4" /> },
     ],
     [],
@@ -284,7 +289,13 @@ export function CameraDetailPage({ id }: { id: string }) {
           >
             {camera.recording_enabled ? t('cameraDetail.turnRecordingOff') : t('cameraDetail.turnRecordingOn')}
           </Button>
-          <Button icon={<Shapes className="size-4" />} onClick={() => setTab('detection')}>
+          <Button
+            icon={<Shapes className="size-4" />}
+            onClick={() => {
+              setSetting('zones')
+              setTab('settings')
+            }}
+          >
             {t('cameraDetail.motionZones')}
           </Button>
           <Button variant="primary" icon={<CirclePlay className="size-4" />} onClick={() => navigate(`/playback?camera=${encodeURIComponent(camera.id)}`)}>
@@ -336,6 +347,7 @@ export function CameraDetailPage({ id }: { id: string }) {
             </div>
             <div className="space-y-4">
               {ptz && camera.ptz && <PtzPanel camera={camera} />}
+              {!demo && camera.status === 'online' && <TalkButton camera={camera} />}
               <Card>
                 <CardHeader title={t('cameraDetail.streams')} />
                 <div className="px-4 py-2">
@@ -351,46 +363,49 @@ export function CameraDetailPage({ id }: { id: string }) {
             <TimelapseCard camera={camera} />
           </div>
         )}
-        {tab === 'detection' && (
-          <Card>
-            <CardHeader title={t('common.motionDetection')} subtitle={t('cameraDetail.greyscalePictureDifferenceZonesIn')} />
-            <div className="p-4">
-              <MotionPanel camera={camera} />
-            </div>
-          </Card>
-        )}
-        {tab === 'config' && (
-          <Card>
-            <CardHeader
-              title={t('cameraDetail.configuration')}
-              subtitle={t('cameraDetail.readFromConfigTomlAt')}
-              actions={
-                <Button size="sm" icon={<Pencil className="size-3.5" />} onClick={() => setEditing(true)}>
-                  {t('common.edit')}
-                </Button>
-              }
-            />
-            <div className="px-4 py-2">
-              <InfoList
-                items={[
-                  [t('cameraDetail.technicalIdentifier'), camera.id],
-                  [t('common.name'), camera.name],
-                  [t('cameraDetail.on'), camera.enabled ? t('cameraDetail.yes') : t('cameraDetail.no')],
-                  [t('cameraDetail.mainStream'), camera.endpoint],
-                  [t('cameraDetail.subStream'), camera.has_sub_stream ? t('cameraDetail.connectedForTheLiveView', { sub_status: camera.sub_status ?? '—' }) : t('common.none')],
-                  [t('cameraDetail.continuousRecording'), camera.recording_enabled ? t('cameraDetail.yes') : t('cameraDetail.no')],
-                  ...restreamRows,
-                ]}
-              />
-              <p className="py-3 text-xs text-muted">
-                {t('cameraDetail.theRTSPPathAndThe')}
-                {restreamBase &&
-                  t(
-                    'cameraDetail.giveTheRepublicationAddressesTo',
-                  ) + (capabilities?.restream_local_only ? t('cameraDetail.usableFromTheMachineRunning') : '.')}
-              </p>
-            </div>
-          </Card>
+        {tab === 'settings' && (
+          <CameraSettings
+            camera={camera}
+            category={setting}
+            onCategory={setSetting}
+            connection={{
+              actions: (
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    icon={<CopyPlus className="size-3.5" />}
+                    disabledReason={demo ? t('common.notAvailableInDemoMode') : readOnly ? readOnly : canManage ? null : t('cameras.duplicateNeedsManagement')}
+                    onClick={() => setCopying(true)}
+                  >
+                    {t('cameraDetail.duplicate')}
+                  </Button>
+                  <Button size="sm" icon={<Pencil className="size-3.5" />} onClick={() => setEditing(true)}>
+                    {t('common.edit')}
+                  </Button>
+                </div>
+              ),
+              body: (
+                <div className="px-4 py-2">
+                  <InfoList
+                    items={[
+                      [t('cameraDetail.technicalIdentifier'), camera.id],
+                      [t('common.name'), camera.name],
+                      [t('cameraDetail.on'), camera.enabled ? t('cameraDetail.yes') : t('cameraDetail.no')],
+                      [t('cameraDetail.mainStream'), camera.endpoint],
+                      [t('cameraDetail.subStream'), camera.has_sub_stream ? t('cameraDetail.connectedForTheLiveView', { sub_status: camera.sub_status ?? '—' }) : t('common.none')],
+                      [t('cameraDetail.continuousRecording'), camera.recording_enabled ? t('cameraDetail.yes') : t('cameraDetail.no')],
+                      ...restreamRows,
+                    ]}
+                  />
+                  <p className="py-3 text-xs text-muted">
+                    {t('cameraDetail.theRTSPPathAndThe')}
+                    {restreamBase && t('cameraDetail.giveTheRepublicationAddressesTo') + (capabilities?.restream_local_only ? t('cameraDetail.usableFromTheMachineRunning') : '.')}
+                    {restreamBase && inHomeAssistant && ` ${t('cameraDetail.homeAssistantRestreamPort', { port: restreamPort ?? 8554 })}`}
+                  </p>
+                </div>
+              ),
+            }}
+          />
         )}
         {tab === 'tech' && (
           <div className="grid gap-4 lg:grid-cols-2">
@@ -436,6 +451,7 @@ export function CameraDetailPage({ id }: { id: string }) {
         )}
       </div>
       <CameraForm open={editing} camera={camera} existingIds={ids} onClose={() => setEditing(false)} />
+      <CameraForm open={copying} camera={null} copyOf={camera} existingIds={ids} onClose={() => setCopying(false)} />
     </>
   )
 }

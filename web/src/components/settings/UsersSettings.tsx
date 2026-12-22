@@ -4,7 +4,7 @@ import { describeError } from '../../api/client'
 import { changePassword, createUser, deleteUser, getUsers, removeUserTotp, updateUser, type UserAccount } from '../../api/endpoints'
 import { OwnTokens, OwnTwoStep } from './AccountSecurity'
 import { useAuth } from '../../auth/AuthGate'
-import { useIsDemo, useLive } from '../../data/DataContext'
+import { useCapability, useIsDemo, useLive } from '../../data/DataContext'
 import { useAsync } from '../../hooks/useAsync'
 import { formatDate } from '../../lib/format'
 import { Button, IconButton } from '../ui/Button'
@@ -108,6 +108,7 @@ function CameraRights({ user, busy, onSave, onCancel }: { user: UserAccount; bus
 
 function Accounts({ me }: { me: string | null }) {
   const list = useAsync(() => getUsers(), [])
+  const talk = useCapability('talk')
   const [rights, setRights] = useState<string | null>(null)
   const [name, setName] = useState('')
   const [password, setPassword] = useState('')
@@ -157,6 +158,12 @@ function Accounts({ me }: { me: string | null }) {
               <Button size="sm" icon={<Video className="size-3.5" />} onClick={() => setRights(rights === u.username ? null : u.username)}>
                 {u.cameras === null ? t('usersSettings.everyCamera') : t('usersSettings.camerasCameraS', { cameras: u.cameras.length })}
               </Button>
+            )}
+            {u.role === 'viewer' && talk && (
+              <label className="flex items-center gap-1.5 text-xs" title={t('usersSettings.mayTalkHelp')}>
+                <input type="checkbox" checked={u.talk} disabled={busy} onChange={(e) => void run(() => updateUser(u.username, { talk: e.target.checked }))} />
+                {t('usersSettings.mayTalk')}
+              </label>
             )}
             <span className="ml-auto flex gap-1">
               {u.totp && <IconButton label={t('usersSettings.removeTheTwoStepLogin')} icon={<ShieldOff className="size-4" />} onClick={() => setToUnsecure(u)} />}

@@ -59,14 +59,18 @@ cd web && npm ci && npm run build
 
 ## A few rules of the code
 
+[AGENTS.md](AGENTS.md) has the commands, the architecture in short and all
+the rules, for people and AI coding agents alike.
+
 - **Recording never depends on detection or AI**, and never decodes the
   video: keep it that way.
 - Clippy warnings fail the build; every public item has a doc comment;
   no `unwrap()` outside tests; no `unsafe`.
 - Code, comments and log messages in English; the project documents
   (ARCHITECTURE, API_CONTRACT, `docs/`) in French.
-- Every text of the interface in both languages:
-  `t('Texte français', 'English text')`.
+- The interface code holds no words: every text is a key, `t('area.name')`,
+  added to `web/src/locales/en.json` and `fr.json` (see
+  [web/src/locales/README.md](web/src/locales/README.md)).
 - `web/src/types/api.ts` mirrors `crates/rustnvr-api/src/dto.rs`: change both
   together, and API_CONTRACT.md.
 - Never a password, a camera address or a token in a log line, a test or a

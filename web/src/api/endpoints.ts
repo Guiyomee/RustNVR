@@ -2,8 +2,15 @@
 // Routes that do not exist yet are documented in API_CONTRACT.md and are not
 // called from here: the data layer reports them as unavailable instead.
 
-import { API_BASE, apiGet, apiGetFile, apiSend, apiSendForFile } from './client'
+import { API_BASE, apiGet, apiGetFile, apiSend, apiSendForFile, apiUpload } from './client'
 import type {
+  Languages,
+  TalkState,
+  Sound,
+  SoundLibrary,
+  SoundPlayed,
+  SpeechStatus,
+  WhatsNew,
   CaptureSelection,
   CapturesSelected,
   EventSelection,
@@ -27,6 +34,8 @@ import type {
   Camera,
   LogEntry,
   LogLevel,
+  McpSettings,
+  McpSettingsInput,
   CameraInput,
   PtzMove,
   PtzPreset,
@@ -46,6 +55,8 @@ import type {
   MotionSettings,
   MqttInput,
   MqttView,
+  VisionModelsInput,
+  VisionModelsView,
   NvrEvent,
   ProbeInput,
   ProbeResult,
@@ -64,6 +75,8 @@ import type {
 export const getCapabilities = () => apiGet<Capabilities>('/capabilities')
 export const getSystem = () => apiGet<SystemInfo>('/system')
 export const getPower = () => apiGet<PowerInfo>('/system/power')
+/** `PUT /settings/language`: the language of RustNVR itself (`null`: not chosen). */
+export const setServerLanguage = (language: string | null) => apiSend<Languages>('PUT', '/settings/language', { language })
 export const restartServer = () => apiSend<null>('POST', '/system/restart', {})
 export const stopServer = () => apiSend<null>('POST', '/system/stop', {})
 export const getCameras = () => apiGet<Camera[]>('/cameras')
@@ -103,6 +116,43 @@ function wsBase(): string {
 
 /** Event WebSocket on the same origin (ws:// or wss://). */
 export const wsUrl = () => `${wsBase()}/ws`
+
+/** Can one talk through this camera (loudspeaker announced, account allowed, nobody talking)? Asks the camera once, then the server remembers it 10 min. */
+export const getTalk = (id: string) => apiGet<TalkState>(`/cameras/${encodeURIComponent(id)}/talk`, 20_000)
+
+/** WebSocket that carries the microphone to a camera's loudspeaker (16-bit mono samples at 8 kHz). */
+export const talkUrl = (id: string) => `${wsBase()}/cameras/${encodeURIComponent(id)}/talk/ws`
+
+/** Sounds played through the cameras' loudspeakers, and the limits of a new one. */
+export const getSounds = () => apiGet<SoundLibrary>('/sounds')
+
+/** Adds a sound from a file (MP3, WAV, OGG… converted by the server) or a recording of the microphone. */
+export const uploadSound = (name: string, file: Blob) =>
+  apiUpload<Sound>(`/sounds?name=${encodeURIComponent(name)}`, file, 90_000)
+
+export const renameSound = (id: string, name: string) => apiSend<Sound>('PUT', `/sounds/${encodeURIComponent(id)}`, { name })
+
+export const deleteSound = (id: string) => apiSend<null>('DELETE', `/sounds/${encodeURIComponent(id)}`)
+
+/** Address of a sound as a WAV file, to listen to it in the browser. */
+export const soundAudioUrl = (id: string) => `${API_BASE}/sounds/${encodeURIComponent(id)}/audio`
+
+/** Plays a sound through a camera's loudspeaker; answers once the camera accepted. */
+export const playSound = (camera: string, sound: string) =>
+  apiSend<SoundPlayed>('POST', `/cameras/${encodeURIComponent(camera)}/sounds/${encodeURIComponent(sound)}/play`, undefined, 20_000)
+
+/** Stops the sound playing on a camera. */
+export const stopSound = (camera: string) => apiSend<null>('POST', `/cameras/${encodeURIComponent(camera)}/sounds/stop`)
+
+/** State of the text to speech (installed, voice, what installing downloads). */
+export const getSpeech = () => apiGet<SpeechStatus>('/speech')
+
+/** Starts downloading the text to speech in the background (administrators). */
+export const installSpeech = () => apiSend<null>('POST', '/speech/install')
+
+/** Says a text through a camera's loudspeaker; answers once the camera accepted. */
+export const sayText = (camera: string, text: string) =>
+  apiSend<SoundPlayed>('POST', `/cameras/${encodeURIComponent(camera)}/say`, { text }, 70_000)
 
 export type LiveStream = 'main' | 'sub'
 
@@ -209,6 +259,8 @@ export interface UserAccount {
   cameras: string[] | null
   /** The two-step login is on. */
   totp: boolean
+  /** May talk through the cameras (viewers; administrators always may). */
+  talk: boolean
 }
 /** Two-step login of the signed-in account. */
 export interface TotpStatus {
@@ -240,7 +292,7 @@ export interface AuditEntry {
   username: string | null
   /** Address of the client. */
   client: string
-  /** `login`, `login_failed`, or `METHOD /path` of a request. */
+  /** `login`, `login_failed`, `METHOD /path` of a request, or `mcp:<tool>` for an MCP tool that acted. */
   action: string
   /** HTTP status of the answer. */
   status: number
@@ -253,14 +305,15 @@ export const setupAdmin = (username: string, password: string) => apiSend<AuthUs
 export const changePassword = (current: string, next: string) => apiSend<null>('PUT', '/auth/password', { current, new: next }, 30_000)
 export const getUsers = () => apiGet<UserAccount[]>('/users')
 export const createUser = (username: string, password: string, role: 'admin' | 'viewer') => apiSend<null>('POST', '/users', { username, password, role }, 30_000)
-/** `cameras`: the cameras a viewer sees (null: all of them). */
-export const updateUser = (name: string, change: { password?: string; role?: 'admin' | 'viewer'; cameras?: string[] | null }) =>
+/** `cameras`: the cameras a viewer sees (null: all of them); `talk`: a viewer may talk through the cameras. */
+export const updateUser = (name: string, change: { password?: string; role?: 'admin' | 'viewer'; cameras?: string[] | null; talk?: boolean }) =>
   apiSend<null>('PUT', `/users/${encodeURIComponent(name)}`, change, 30_000)
 /** Activity log, newest first; `before`: the id of the last line received, for the next page. */
-export const getAudit = (q: { before?: number; limit?: number } = {}) => {
+export const getAudit = (q: { before?: number; limit?: number; action?: string } = {}) => {
   const p = new URLSearchParams()
   if (q.before != null) p.set('before', String(q.before))
   if (q.limit != null) p.set('limit', String(q.limit))
+  if (q.action) p.set('action', q.action)
   const query = p.toString()
   return apiGet<AuditEntry[]>(`/audit${query ? `?${query}` : ''}`)
 }
@@ -290,6 +343,40 @@ export interface CameraDevice {
 }
 /** The record of a camera, as last read (`refresh`: read again from the camera). */
 export const getCameraDevice = (id: string, refresh = false) => apiGet<CameraDevice>(`/cameras/${encodeURIComponent(id)}/device${refresh ? '?refresh=1' : ''}`, 20_000)
+/** A detection topic of a camera (ONVIF events). */
+export interface OnvifDetection {
+  /** Without prefixes (`RuleEngine/MyRuleDetector/PeopleDetect`). */
+  topic: string
+  /** `motion`, `motion_alarm`, `person`, `vehicle`, `animal`, `face`, `visitor`, `package` or `other`. */
+  kind: string
+  /** Listed by the camera; false: sent without being listed. */
+  announced: boolean
+  /** State sent when read; null: none sent. */
+  state: boolean | null
+}
+/** What a camera detects itself (ONVIF events), as last read. */
+export interface OnvifDetections {
+  read_ms: number
+  detections: OnvifDetection[]
+  /** Other topics (settings changed, storage…), not shown. */
+  other_topics: number
+  /** The subscription that turns the chosen detections into events; null while none is chosen (or the camera is paused). Absent: an older server. */
+  listening?: OnvifListening | null
+}
+/** RustNVR's subscription to the events of a camera. */
+export interface OnvifListening {
+  /** Subscribed, receiving the events. */
+  connected: boolean
+  /** Since when it is in this state. */
+  since_ms: number
+  /** Why it is not connected (it tries again). */
+  error: string | null
+  /** The chosen detections active now (topics). */
+  active: string[]
+}
+/** What the camera detects itself, as last read (`refresh`: read again from the camera, a few seconds). */
+export const getOnvifDetections = (id: string, refresh = false) =>
+  apiGet<OnvifDetections>(`/cameras/${encodeURIComponent(id)}/onvif/detections${refresh ? '?refresh=1' : ''}`, 30_000)
 /** Restarts the camera itself through ONVIF; what the camera answered. */
 /** The photo the camera gives through ONVIF, masks applied (`camera_photo`). */
 export const getCameraPhoto = (id: string, width?: number) => apiGetFile(`/cameras/${encodeURIComponent(id)}/photo${width === undefined ? '' : `?width=${width}`}`, 30_000)
@@ -310,6 +397,8 @@ export const setAudio = (id: string, enabled: boolean) => apiSend<Camera>('PUT',
 export const getAi = () => apiGet<AiView>('/ai')
 export const setAi = (settings: AiSettings) => apiSend<AiView>('PUT', '/ai', settings, 60_000)
 export const testAi = (camera: string) => apiSend<AiTestResult>('POST', `/ai/test?camera=${encodeURIComponent(camera)}`, {}, 60_000)
+// Models of a vision service (Ollama, OpenAI-compatible, Claude), not stored.
+export const visionModels = (input: VisionModelsInput) => apiSend<VisionModelsView>('POST', '/ai/vision/models', input, 30_000)
 export const probeAi = (url: string, apiKeyEnv: string | null) => apiSend<AiProbeResult>('POST', '/ai/probe', { url, api_key_env: apiKeyEnv }, 45_000)
 // Downloads a model of the built-in recognition (checked by its SHA-256) on the server.
 export const downloadAiModel = (id: string) => apiSend<AiModel>('POST', `/ai/models/${encodeURIComponent(id)}`, {}, 31 * 60_000)
@@ -328,6 +417,9 @@ export const exportClip = (id: string, q: { fromMs: number; toMs: number; h264: 
 
 // New versions published on the watched repository (Gitea, Forgejo, GitHub).
 export const getUpdates = () => apiGet<UpdateStatus>('/updates')
+export const getWhatsNew = (lang: string, seen: string | null) =>
+  apiGet<WhatsNew>(`/whats-new?${new URLSearchParams({ lang, ...(seen ? { seen } : {}) })}`)
+export const markWhatsNewSeen = () => apiSend<void>('POST', '/whats-new/seen')
 export const checkUpdates = () => apiSend<UpdateStatus>('POST', '/updates/check', {}, 30_000)
 export const setUpdates = (check: boolean) => apiSend<UpdateStatus>('PUT', '/updates', { check }, 30_000)
 /** Asks root to install `version` (a tag, as `latest`); only when `can_install`. */
@@ -347,6 +439,8 @@ export const protectRange = (q: { camera: string; startMs: number; endMs: number
 export const unprotectRange = (id: number) => apiSend<null>('DELETE', `/protected/${id}`)
 
 // Webhooks (administrators only: addresses may carry tokens).
+export const getMcpSettings = () => apiGet<McpSettings>('/mcp/settings')
+export const setMcpSettings = (settings: McpSettingsInput) => apiSend<McpSettings>('PUT', '/mcp/settings', settings)
 export const getWebhooks = () => apiGet<Webhook[]>('/webhooks')
 export const setWebhooks = (hooks: Webhook[]) => apiSend<Webhook[]>('PUT', '/webhooks', hooks)
 export const testWebhook = (hook: Webhook) => apiSend<WebhookTestResult>('POST', '/webhooks/test', hook, 30_000)
@@ -405,5 +499,7 @@ export const usbPreview = (usb: NonNullable<CameraInput['usb']>) =>
 // `GET /cameras/{id}/recordings`), an event with or without the recordings
 // it is in. 409 for a protected recording or an event still going on.
 export const deleteRecording = (url: string) => apiSend<void>('DELETE', url.slice(url.indexOf('/api/v1') + '/api/v1'.length))
+// The vision model describes an event now, from its thumbnail (administrators).
+export const describeEvent = (id: string) => apiSend<NvrEvent>('POST', `/events/${encodeURIComponent(id)}/describe`, undefined, 330_000)
 export const deleteEvent = (id: string, video: boolean) =>
   apiSend<{ recordings_deleted: number; recordings_protected: number }>('DELETE', `/events/${encodeURIComponent(id)}${video ? '?video=true' : ''}`)
