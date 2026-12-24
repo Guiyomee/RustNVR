@@ -5,6 +5,12 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## Non publiée
+
+### Corrections
+- **Direct WebRTC** : le lecteur conserve l’image quand le son arrive
+  dans un flux distinct, au lieu de remplacer la vidéo par le son.
+
 ## 2026.12.02 (2026-12-15)
 
 ### Nouveautés
