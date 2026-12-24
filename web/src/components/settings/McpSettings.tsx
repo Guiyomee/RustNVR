@@ -17,6 +17,7 @@ import { Segmented } from '../ui/Tabs'
 import { Switch } from '../ui/Switch'
 import { AuditResult, describeAction } from './AuditLog'
 import { SettingRow } from './SettingsSection'
+import { SaveBar } from '../ui/Unsaved'
 
 const LEVELS: McpLevel[] = ['read', 'act', 'admin']
 const RANK: Record<McpLevel, number> = { read: 0, act: 1, admin: 2 }
@@ -240,13 +241,13 @@ export function McpSettings() {
         </ul>
         <p className="text-xs text-muted">{t('mcpSettings.neverOffered')}</p>
       </div>
-      <div className="flex flex-wrap items-center gap-3 px-5 py-3.5">
+      <SaveBar dirty={changed} className="px-5 py-3.5">
         <Button variant="primary" icon={<Save className="size-4" />} disabledReason={saveReason} onClick={() => void save()}>
           {t('mcpSettings.save')}
         </Button>
         {done && <span className="text-sm text-ok">{t('mcpSettings.saved')}</span>}
         {error && <span className="text-sm text-err">{error}</span>}
-      </div>
+      </SaveBar>
       <div className="space-y-3 px-5 py-3.5">
         <div>
           <div className="text-sm font-medium">{t('mcpSettings.connectAnAssistant')}</div>

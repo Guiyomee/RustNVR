@@ -35,7 +35,9 @@ function storedClosed(key: string): string[] {
 /**
  * A list of entries in groups that fold (remembered by the browser under
  * `storageKey`), with a search above; a drop-down menu on a phone. Used by
- * the settings page and the settings of a camera.
+ * the settings page and the settings of a camera. On a wide screen it stays
+ * in view while the category scrolls, with its own scroll when taller than
+ * the screen.
  */
 export function GroupedNav<K extends string>({
   groups,
@@ -69,7 +71,7 @@ export function GroupedNav<K extends string>({
   const group = groups.find((g) => g.items.some((i) => i.key === current))
   const entry = group?.items.find((i) => i.key === current)
   return (
-    <nav aria-label={label} className="space-y-3">
+    <nav aria-label={label} className="space-y-3 lg:sticky lg:top-24 lg:max-h-[calc(100vh-7rem)] lg:self-start lg:overflow-y-auto lg:pr-1">
       <label className="flex h-10 items-center gap-2 rounded-lg border border-line bg-card px-3 focus-within:border-accent">
         <Search className="size-4 shrink-0 text-muted" aria-hidden />
         <input
@@ -117,8 +119,8 @@ export function GroupedNav<K extends string>({
                       key={i.key}
                       type="button"
                       onClick={() => {
-                        onPick(i.key)
                         setOpen(false)
+                        if (i.key !== current) onPick(i.key)
                       }}
                       aria-current={i.key === current ? 'true' : undefined}
                       className={`rounded-md px-3 py-1.5 text-left text-sm ${i.key === current ? 'bg-accent/15 font-semibold text-accent' : 'text-muted hover:text-fg'}`}

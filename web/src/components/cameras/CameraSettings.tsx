@@ -8,6 +8,7 @@ import { GroupedNav, type NavGroup } from '../ui/GroupedNav'
 import { ErrorState, LoadingState } from '../ui/States'
 import { MotionAlerts, MotionBasics, MotionLines, MotionMasks, MotionObjects, MotionSchedule, MotionZones, useMotionEditor, type MotionEditor } from './MotionPanel'
 import { OnvifPanel } from './OnvifPanel'
+import { SaveBar } from '../ui/Unsaved'
 
 /** A category of the settings of one camera. */
 export type CamCategory = 'connection' | 'motion' | 'onvif' | 'zones' | 'lines' | 'masks' | 'schedule' | 'objects' | 'alerts'
@@ -75,11 +76,11 @@ function DetectionBody({ category, camera, m }: { category: CamCategory; camera:
     case 'onvif':
       return <OnvifPanel camera={camera} m={m} />
     case 'zones':
-      return <MotionZones m={m} />
+      return <MotionZones camera={camera} m={m} />
     case 'lines':
-      return <MotionLines m={m} />
+      return <MotionLines camera={camera} m={m} />
     case 'masks':
-      return <MotionMasks m={m} />
+      return <MotionMasks camera={camera} m={m} />
     case 'schedule':
       return (
         <div className="space-y-3">
@@ -120,7 +121,6 @@ export function CameraSettings({
   const detection = category !== 'connection'
   const actions = detection ? (
     <>
-      {m.dirty && <span className="hidden text-xs text-warn sm:inline">{t('cameraSettings.notSaved')}</span>}
       <Button size="sm" disabledReason={m.dirty ? null : t('common.noChange')} onClick={m.discard}>
         {t('common.cancel')}
       </Button>
@@ -159,6 +159,18 @@ export function CameraSettings({
           )}
           {detection && m.error && <p className="border-t border-line px-4 py-3 text-sm text-err">{m.error}</p>}
         </Card>
+        {/* The detection settings of every category are saved together: the bar
+            stays in view, whatever the category shown. */}
+        {m.dirty && (
+          <SaveBar dirty>
+            <Button size="sm" onClick={m.discard}>
+              {t('common.cancel')}
+            </Button>
+            <Button size="sm" variant="primary" icon={<Save className="size-3.5" />} disabledReason={m.saveReason} onClick={() => void m.save()}>
+              {t('common.save')}
+            </Button>
+          </SaveBar>
+        )}
       </div>
     </div>
   )

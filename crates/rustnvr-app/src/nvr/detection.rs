@@ -1289,6 +1289,7 @@ async fn recognize(
                 &event.camera,
                 event.id,
                 jiff::Timestamp::now().as_millisecond(),
+                night == Some(true),
                 &super::parked::vehicles(&found),
             );
         }
@@ -1337,6 +1338,12 @@ async fn recognize(
         .await;
         if wanted.ignore_parked {
             shared.parked.mark(&event.camera, event.id, &mut closer);
+            // A parked car seen closer only (at night) keeps its place.
+            shared.parked.seen_closer(
+                &event.camera,
+                jiff::Timestamp::now().as_millisecond(),
+                &super::parked::vehicles(&closer),
+            );
         }
         objects.extend(closer);
         let mut objects = new_kinds(&known, objects);

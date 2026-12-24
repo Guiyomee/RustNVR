@@ -23,6 +23,7 @@ import { useCapability, useData, useIsDemo, useLive } from '../data/DataContext'
 import { formatBytes, formatDuration, formatNumber, formatPercent } from '../lib/format'
 import type { Capabilities, SystemInfo } from '../types/api'
 import { navigate, useLocation } from '../lib/router'
+import { leave } from '../lib/unsaved'
 import { useTheme } from '../lib/theme'
 import { ACCENT_PRESETS, accentColors, useAccent } from '../lib/accent'
 import { HOME_PAGES, useHomePage } from '../lib/home'
@@ -563,7 +564,7 @@ export function SettingsPage() {
     <>
       <PageHeader title={t('settings.settings')} />
       <div className="grid gap-4 lg:grid-cols-[240px_minmax(0,1fr)]">
-        <GroupedNav groups={groups} current={category} onPick={setCategory} label={t('settings.settingsCategories')} storageKey="rustnvr.settingsClosedGroups" />
+        <GroupedNav groups={groups} current={category} onPick={(next) => leave(() => setCategory(next))} label={t('settings.settingsCategories')} storageKey="rustnvr.settingsClosedGroups" />
         <div className="min-w-0 space-y-2">
           {group && <p className="hidden text-xs text-muted lg:block">{group.title} › {group.items.find((i) => i.key === category)?.label}</p>}
           <Section category={category} />

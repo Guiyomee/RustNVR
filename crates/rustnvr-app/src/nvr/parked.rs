@@ -10,8 +10,11 @@
 //! event is marked `parked`. A car passing in the street is never at the
 //! same place twice, so the next one passing there still counts. A place is
 //! forgotten when the vehicle is missing from the pictures analysed over
-//! [`GONE_AFTER_MS`], after [`FORGET_AFTER_MS`] without seeing it, when the
-//! camera turns, and when RustNVR restarts (kept in memory only).
+//! [`GONE_AFTER_MS`] (in daylight only: at night the recognition misses a
+//! small car far away on every picture for hours), after
+//! [`FORGET_AFTER_MS`] without seeing it, when the camera turns, and when
+//! RustNVR restarts (kept in memory only). A vehicle found on a closer look
+//! (zoomed picture) at a place keeps it too.
 
 use rustnvr_core::{CameraId, DetectedObject};
 use std::collections::HashMap;
@@ -36,7 +39,10 @@ const STILL_AFTER_MS: i64 = 20_000;
 /// The vehicle is missing from the pictures analysed over this long (and
 /// from [`MISSES`] at least): it left. At night the recognition misses a
 /// parked car for minutes at a time (up to 9 min, 22 pictures in a row, on
-/// 18/12, the car still there), so a few pictures are not enough.
+/// 18/12, the car still there), so a few pictures are not enough. Pictures
+/// in night vision do not count at all: on 23/12 the small car across the
+/// street was missed on every whole picture from 21:42 to 06:40 (about 400),
+/// and found only on closer looks.
 const GONE_AFTER_MS: i64 = 30 * 60 * 1000;
 /// Fewest pictures in a row without the vehicle before it can be gone.
 const MISSES: u8 = 2;
@@ -92,13 +98,32 @@ impl Parked {
     }
 
     /// Learns from the vehicles (`found`, on the whole picture of `event`
-    /// analysed at `now_ms`) where vehicles stand.
-    pub(super) fn learn(&self, camera: &CameraId, event: i64, now_ms: i64, found: &[Vehicle<'_>]) {
+    /// analysed at `now_ms`, in night vision if `night`) where vehicles
+    /// stand.
+    pub(super) fn learn(
+        &self,
+        camera: &CameraId,
+        event: i64,
+        now_ms: i64,
+        night: bool,
+        found: &[Vehicle<'_>],
+    ) {
         let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let places = all.entry(camera.clone()).or_default();
-        learn(places, event, now_ms, found);
+        learn(places, event, now_ms, night, found);
         if places.is_empty() {
             all.remove(camera);
+        }
+    }
+
+    /// Vehicles `found` on a closer look (zoomed picture, boxes in fractions
+    /// of the whole picture) at `now_ms`: those at a known place keep it.
+    /// Nothing else changes: the closer look shows a part of the picture
+    /// only.
+    pub(super) fn seen_closer(&self, camera: &CameraId, now_ms: i64, found: &[Vehicle<'_>]) {
+        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(places) = all.get_mut(camera) {
+            seen_closer(places, now_ms, found);
         }
     }
 
@@ -175,18 +200,35 @@ fn mark(places: &[Place], event: i64, objects: &mut [DetectedObject]) {
     }
 }
 
+/// The place of `places` where a `label` seen at `bbox` stands, the one it
+/// overlaps most.
+fn best_place(places: &[Place], label: &str, bbox: [f32; 4]) -> Option<(usize, f32)> {
+    places
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| same_place(p, label, bbox))
+        .map(|(i, p)| (i, overlap(p.bbox, bbox)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// See [`Parked::seen_closer`].
+fn seen_closer(places: &mut [Place], now_ms: i64, found: &[Vehicle<'_>]) {
+    for &(label, bbox) in found {
+        if let Some((i, _)) = best_place(places, label, bbox) {
+            let p = &mut places[i];
+            p.last_ms = p.last_ms.max(now_ms);
+            p.misses = 0;
+            p.missing_since = None;
+        }
+    }
+}
+
 /// See [`Parked::learn`].
-fn learn(places: &mut Vec<Place>, event: i64, now_ms: i64, found: &[Vehicle<'_>]) {
+fn learn(places: &mut Vec<Place>, event: i64, now_ms: i64, night: bool, found: &[Vehicle<'_>]) {
     places.retain(|p| now_ms - p.last_ms < FORGET_AFTER_MS);
     let mut seen = vec![false; places.len()];
     for &(label, bbox) in found {
-        let best = places
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| same_place(p, label, bbox))
-            .map(|(i, p)| (i, overlap(p.bbox, bbox)))
-            .max_by(|a, b| a.1.total_cmp(&b.1));
-        match best {
+        match best_place(places, label, bbox) {
             Some((i, o)) => {
                 let p = &mut places[i];
                 // Part of it only (half hidden): the place keeps its box.
@@ -214,9 +256,10 @@ fn learn(places: &mut Vec<Place>, event: i64, now_ms: i64, found: &[Vehicle<'_>]
         }
     }
     // Missing from this picture: gone once missing from the pictures for
-    // long enough (the recognition misses a car for minutes, at night).
+    // long enough (the recognition misses a car for minutes, at night). In
+    // night vision a miss proves nothing: it does not count.
     for (p, seen) in places.iter_mut().zip(&seen) {
-        if !seen {
+        if !seen && !night {
             p.misses = p.misses.saturating_add(1);
             p.missing_since.get_or_insert(now_ms);
         }
@@ -258,8 +301,14 @@ mod tests {
         let mut seen = vec![car(drive)];
         mark(&places, 1, &mut seen);
         assert!(!seen[0].parked, "the car arriving counts");
-        learn(&mut places, 1, 0, &cars(&[drive]));
-        learn(&mut places, 1, 30_000, &cars(&[[0.61, 0.5, 0.9, 0.81]]));
+        learn(&mut places, 1, 0, false, &cars(&[drive]));
+        learn(
+            &mut places,
+            1,
+            30_000,
+            false,
+            &cars(&[[0.61, 0.5, 0.9, 0.81]]),
+        );
         // Still in event 1: the same car, not parked.
         let mut again = vec![car(drive)];
         mark(&places, 1, &mut again);
@@ -286,8 +335,14 @@ mod tests {
         let lane = [0.1, 0.3, 0.3, 0.45];
         let mut places = Vec::new();
         // A car in the street, in one picture only (it drives on).
-        learn(&mut places, 1, 0, &cars(&[lane]));
-        learn(&mut places, 1, 3_000, &cars(&[[0.4, 0.3, 0.6, 0.45]]));
+        learn(&mut places, 1, 0, false, &cars(&[lane]));
+        learn(
+            &mut places,
+            1,
+            3_000,
+            false,
+            &cars(&[[0.4, 0.3, 0.6, 0.45]]),
+        );
         // Another one an hour later at the same place: it counts.
         let mut next = vec![car(lane)];
         mark(&places, 2, &mut next);
@@ -298,27 +353,33 @@ mod tests {
     fn a_car_that_left_is_forgotten() {
         let drive = [0.6, 0.5, 0.9, 0.8];
         let mut places = Vec::new();
-        learn(&mut places, 1, 0, &cars(&[drive]));
-        learn(&mut places, 1, 30_000, &cars(&[drive]));
+        learn(&mut places, 1, 0, false, &cars(&[drive]));
+        learn(&mut places, 1, 30_000, false, &cars(&[drive]));
         // Missed (at night): still remembered.
-        learn(&mut places, 2, 60_000, &cars(&[]));
-        learn(&mut places, 2, 90_000, &cars(&[]));
+        learn(&mut places, 2, 60_000, false, &cars(&[]));
+        learn(&mut places, 2, 90_000, false, &cars(&[]));
         let mut back = vec![car(drive)];
         mark(&places, 3, &mut back);
         assert!(back[0].parked);
         // Missing from the pictures for half an hour: it left.
-        learn(&mut places, 3, 60_000 + GONE_AFTER_MS - 1, &cars(&[]));
+        learn(
+            &mut places,
+            3,
+            60_000 + GONE_AFTER_MS - 1,
+            false,
+            &cars(&[]),
+        );
         assert_eq!(places.len(), 1);
-        learn(&mut places, 3, 60_000 + GONE_AFTER_MS, &cars(&[]));
+        learn(&mut places, 3, 60_000 + GONE_AFTER_MS, false, &cars(&[]));
         assert!(places.is_empty());
         // Missing from one picture only, even long after: not gone yet (no
         // picture was analysed meanwhile, it may stand there still).
-        learn(&mut places, 4, 0, &cars(&[drive]));
-        learn(&mut places, 4, 30_000, &cars(&[drive]));
-        learn(&mut places, 5, 3_600_000, &cars(&[]));
+        learn(&mut places, 4, 0, false, &cars(&[drive]));
+        learn(&mut places, 4, 30_000, false, &cars(&[drive]));
+        learn(&mut places, 5, 3_600_000, false, &cars(&[]));
         assert_eq!(places.len(), 1);
         // Not seen for a day: forgotten.
-        learn(&mut places, 6, 30_000 + FORGET_AFTER_MS, &cars(&[]));
+        learn(&mut places, 6, 30_000 + FORGET_AFTER_MS, false, &cars(&[]));
         assert!(places.is_empty());
     }
 
@@ -328,16 +389,60 @@ mod tests {
         // on 22 pictures in a row over 9 minutes, then found again.
         let drive = [0.77, 0.54, 1.0, 0.75];
         let mut places = Vec::new();
-        learn(&mut places, 1, 0, &cars(&[drive]));
-        learn(&mut places, 1, 30_000, &cars(&[[0.73, 0.54, 1.0, 0.75]]));
+        learn(&mut places, 1, 0, false, &cars(&[drive]));
+        learn(
+            &mut places,
+            1,
+            30_000,
+            false,
+            &cars(&[[0.73, 0.54, 1.0, 0.75]]),
+        );
         for i in 0..22 {
-            learn(&mut places, 2, 60_000 + i * 25_000, &cars(&[]));
+            learn(&mut places, 2, 60_000 + i * 25_000, false, &cars(&[]));
         }
         let mut back = vec![car([0.76, 0.54, 1.0, 0.74])];
         mark(&places, 2, &mut back);
         assert!(back[0].parked, "still the parked car");
-        learn(&mut places, 2, 620_000, &cars(&[[0.76, 0.54, 1.0, 0.74]]));
+        learn(
+            &mut places,
+            2,
+            620_000,
+            false,
+            &cars(&[[0.76, 0.54, 1.0, 0.74]]),
+        );
         assert_eq!(places.len(), 1);
+    }
+
+    #[test]
+    fn a_car_missed_all_night_stays_parked() {
+        // Seen on 23/12: the small car across the street, found on the
+        // whole picture in the evening, missed on every whole picture in
+        // night vision from 21:42 to 06:40, found on closer looks only.
+        let far = [0.662, 0.514, 0.76, 0.574];
+        let min = 60_000;
+        let mut places = Vec::new();
+        learn(&mut places, 1, 0, true, &cars(&[far]));
+        learn(&mut places, 1, 30_000, true, &cars(&[far]));
+        // Hours of whole pictures without it, at night: not gone.
+        for i in 1..=60 {
+            learn(&mut places, 2 + i, i * 10 * min, true, &cars(&[]));
+        }
+        assert_eq!(places.len(), 1);
+        // A closer look finds it: parked, and the place is kept.
+        let closer = [0.6615, 0.515, 0.7605, 0.572];
+        let mut seen = vec![car(closer)];
+        mark(&places, 70, &mut seen);
+        assert!(seen[0].parked, "the car across the street, parked");
+        seen_closer(&mut places, 601 * min, &cars(&[closer]));
+        assert_eq!(places[0].last_ms, 601 * min);
+        assert_eq!(places[0].misses, 0);
+        // A closer look elsewhere neither adds a place nor removes one.
+        seen_closer(&mut places, 602 * min, &cars(&[[0.1, 0.6, 0.3, 0.8]]));
+        assert_eq!(places.len(), 1);
+        // In daylight, missing for half an hour: it left.
+        learn(&mut places, 71, 700 * min, false, &cars(&[]));
+        learn(&mut places, 72, 730 * min, false, &cars(&[]));
+        assert!(places.is_empty());
     }
 
     #[test]
@@ -345,12 +450,13 @@ mod tests {
         let drive = [0.77, 0.55, 1.0, 0.75];
         let far = [0.67, 0.51, 0.77, 0.57];
         let mut places = Vec::new();
-        learn(&mut places, 1, 0, &cars(&[drive, far]));
+        learn(&mut places, 1, 0, false, &cars(&[drive, far]));
         // The small car across the street: its box jumps (overlap 0.45).
         learn(
             &mut places,
             1,
             30_000,
+            false,
             &cars(&[drive, [0.71, 0.52, 0.77, 0.58]]),
         );
         assert_eq!(places.len(), 2);
@@ -363,6 +469,7 @@ mod tests {
             &mut places,
             2,
             60_000,
+            false,
             &cars(&[[0.77, 0.6, 0.84, 0.74], far]),
         );
         assert_eq!(places.len(), 2);

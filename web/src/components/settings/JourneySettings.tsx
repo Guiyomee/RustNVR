@@ -9,6 +9,7 @@ import { t } from '../../lib/i18n'
 import type { JourneyLink } from '../../types/api'
 import { Button } from '../ui/Button'
 import { ErrorState, LoadingState } from '../ui/States'
+import { SaveBar } from '../ui/Unsaved'
 
 const MAX_LINKS = 64
 const MAX_DELAY_S = 600
@@ -140,7 +141,7 @@ export function JourneySettingsForm() {
       <p className="text-xs text-muted">
         {t('journeySettings.maxDelayTheLongestTime')}
       </p>
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <SaveBar dirty={dirty}>
         <Button
           size="sm"
           icon={<Plus className="size-3.5" />}
@@ -160,7 +161,7 @@ export function JourneySettingsForm() {
         >
           {t('common.save')}
         </Button>
-      </div>
+      </SaveBar>
     </div>
   )
 }

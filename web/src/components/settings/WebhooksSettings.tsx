@@ -12,6 +12,7 @@ import { ErrorState, LoadingState } from '../ui/States'
 import { ScheduleEditor } from '../ui/ScheduleEditor'
 import { Switch } from '../ui/Switch'
 import { t } from '../../lib/i18n'
+import { SaveBar } from '../ui/Unsaved'
 
 const inputCls = 'mt-1 h-9 w-full rounded-md border border-line bg-bg-2 px-3 text-sm text-fg outline-none focus:border-accent disabled:opacity-60'
 
@@ -450,7 +451,7 @@ export function WebhooksSettings() {
       {hooks.map((h, i) => (
         <HookEditor key={i} hook={h} disabled={disabled} onChange={(next) => setHooks(hooks.map((x, j) => (j === i ? next : x)))} onRemove={() => setHooks(hooks.filter((_, j) => j !== i))} />
       ))}
-      <div className="flex flex-wrap items-center gap-2">
+      <SaveBar dirty={changed}>
         <Button icon={<Plus className="size-4" />} disabledReason={disabled ? t('common.readOnly') : hooks.length >= 20 ? t('webhooksSettings.t20WebhooksAtMost') : null} onClick={() => setHooks([...hooks, blank()])}>
           {t('webhooksSettings.addAWebhook')}
         </Button>
@@ -459,7 +460,7 @@ export function WebhooksSettings() {
         </Button>
         {done && !changed && <span className="text-xs text-ok">{t('webhooksSettings.savedAppliedAtOnce')}</span>}
         {error && <span className="text-sm text-err">{error}</span>}
-      </div>
+      </SaveBar>
       <details className="text-xs text-muted">
         <summary className="cursor-pointer">{t('webhooksSettings.contentSent')}</summary>
         <pre className="mt-2 overflow-auto rounded bg-bg-2 p-3 font-mono whitespace-pre-wrap">{`POST <adresse>  (Content-Type: application/json)

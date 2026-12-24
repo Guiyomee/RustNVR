@@ -15,6 +15,7 @@ type Draft = Restream & { password: string }
 import { Button } from '../ui/Button'
 import { ErrorState, LoadingState } from '../ui/States'
 import { ConfigKey } from './SettingsSection'
+import { SaveBar } from '../ui/Unsaved'
 
 const DEFAULT_PORT = 8554
 
@@ -203,7 +204,7 @@ export function RestreamSettings() {
       )}
       {inHomeAssistant && <p className="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">{t('restreamSettings.homeAssistantPort', { port: portOf(r.listen) ?? DEFAULT_PORT })}</p>}
       {error && <p className="rounded-md border border-err/40 bg-err/10 px-3 py-2 text-sm text-err">{error}</p>}
-      <div className="flex flex-wrap items-center gap-3">
+      <SaveBar dirty={changed}>
         <Button
           variant="primary"
           icon={<Save className="size-4" />}
@@ -213,7 +214,7 @@ export function RestreamSettings() {
           {t('common.save')}
         </Button>
         <span className="text-xs text-muted">{t('restreamSettings.appliedAtOnceWithoutRestart')}</span>
-      </div>
+      </SaveBar>
     </div>
   )
 }

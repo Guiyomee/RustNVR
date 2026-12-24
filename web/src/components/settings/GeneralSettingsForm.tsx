@@ -11,6 +11,7 @@ import { Button } from '../ui/Button'
 import { ErrorState, LoadingState } from '../ui/States'
 import { ConfigKey } from './SettingsSection'
 import { t } from '../../lib/i18n'
+import { SaveBar } from '../ui/Unsaved'
 
 export type GeneralSection = 'recording' | 'motion' | 'live' | 'storage'
 
@@ -211,7 +212,7 @@ export function GeneralSettingsForm({ section, advancedExtra }: { section: Gener
         </AdvancedFold>
       )}
       {error && <p className="rounded-md border border-err/40 bg-err/10 px-3 py-2 text-sm text-err">{error}</p>}
-      <div className="flex flex-wrap items-center gap-3">
+      <SaveBar dirty={changed}>
         <Button
           variant="primary"
           icon={<Save className="size-4" />}
@@ -221,7 +222,7 @@ export function GeneralSettingsForm({ section, advancedExtra }: { section: Gener
           {t('common.save')}
         </Button>
         <span className="text-xs text-muted">{NOTE[section]}</span>
-      </div>
+      </SaveBar>
       {s.managed && <p className="text-xs text-muted">{t('generalSettingsForm.theseSettingsComeFromThe')}</p>}
     </div>
   )

@@ -75,6 +75,7 @@ export function ConfirmDialog({
   title,
   message,
   confirmLabel = t('modal.confirm'),
+  cancelLabel = t('common.cancel'),
   danger = false,
   onConfirm,
   onCancel,
@@ -83,6 +84,7 @@ export function ConfirmDialog({
   title: string
   message: ReactNode
   confirmLabel?: string
+  cancelLabel?: string
   danger?: boolean
   onConfirm: () => void
   onCancel: () => void
@@ -94,7 +96,7 @@ export function ConfirmDialog({
       onClose={onCancel}
       footer={
         <>
-          <Button onClick={onCancel}>{t('common.cancel')}</Button>
+          <Button onClick={onCancel}>{cancelLabel}</Button>
           <Button variant={danger ? 'danger' : 'primary'} onClick={onConfirm}>
             {confirmLabel}
           </Button>

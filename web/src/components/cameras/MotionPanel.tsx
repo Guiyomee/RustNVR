@@ -2,7 +2,7 @@ import { Camera as CameraIcon, RefreshCw } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { describeError } from '../../api/client'
 import { useReadOnly } from '../../auth/AuthGate'
-import { getAi, getCameraPhoto, getMotion, setMotion, snapshotUrl } from '../../api/endpoints'
+import { getAi, getCameraPhoto, getMotion, getPtz, setMotion, snapshotUrl } from '../../api/endpoints'
 import { formatBytes } from '../../lib/format'
 import { useCapability, useData, useIsDemo } from '../../data/DataContext'
 import { useAsync } from '../../hooks/useAsync'
@@ -351,11 +351,23 @@ function RustnvrMotion({ camera, m }: { camera: Camera; m: MotionEditor }) {
   )
 }
 
+/**
+ * Zones, lines and masks stay fixed in the picture: said on a camera that
+ * really moves (`GET …/ptz` answers; 404 for a fixed camera with ONVIF).
+ */
+function PtzFixedNote({ camera }: { camera: Camera }) {
+  const demo = useIsDemo()
+  const ptz = useAsync(() => (demo || camera.ptz !== true ? Promise.resolve(demo && camera.ptz === true) : getPtz(camera.id).then(() => true)), [camera.id, camera.ptz, demo])
+  if (ptz.data !== true) return null
+  return <p className="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-sm text-warn">{t('cameraSettings.ptzFixed')}</p>
+}
+
 /** Camera settings › Zones. */
-export function MotionZones({ m }: { m: MotionEditor }) {
+export function MotionZones({ camera, m }: { camera: Camera; m: MotionEditor }) {
   const { s, edit } = m
   return (
     <div className="space-y-2">
+      <PtzFixedNote camera={camera} />
       <div className="flex justify-end">
         <PictureButton m={m} />
       </div>
@@ -367,10 +379,11 @@ export function MotionZones({ m }: { m: MotionEditor }) {
 }
 
 /** Camera settings › Lignes de passage. */
-export function MotionLines({ m }: { m: MotionEditor }) {
+export function MotionLines({ camera, m }: { camera: Camera; m: MotionEditor }) {
   const asking = (m.s.lines ?? []).some((l) => (l.objects ?? []).length > 0)
   return (
     <div className="space-y-2">
+      <PtzFixedNote camera={camera} />
       {!m.analysed && <p className="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-sm text-warn">{t('cameraSettings.linesNeedRustnvr')}</p>}
       {m.s.no_ai === true && asking && <p className="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-sm text-warn">{t('cameraSettings.linesNeedAi')}</p>}
       <div className="flex justify-end">
@@ -382,9 +395,10 @@ export function MotionLines({ m }: { m: MotionEditor }) {
 }
 
 /** Camera settings › Masques de confidentialité. */
-export function MotionMasks({ m }: { m: MotionEditor }) {
+export function MotionMasks({ camera, m }: { camera: Camera; m: MotionEditor }) {
   return (
     <div className="space-y-2">
+      <PtzFixedNote camera={camera} />
       <div className="flex justify-end">
         <PictureButton m={m} />
       </div>

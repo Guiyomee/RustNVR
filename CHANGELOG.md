@@ -29,20 +29,26 @@ précautions) sont sur la page de chaque
   que ce qui se voit, sans deviner d'intention. Un webhook « Description »
   envoie la phrase avec l'image envoyée au modèle.
 - **Les voitures garées ne font plus d'événements** : une case par caméra
-  (Réglages → Objets à reconnaître, « Ne pas compter les véhicules
-  garés »). Un véhicule déjà vu immobile au même endroit dans un
-  événement précédent est marqué « garé » : il reste affiché (« Voiture
-  (garée) », cadre en pointillé), mais un mouvement ailleurs ne devient
-  plus un événement « Voiture », le capteur Véhicule de Home Assistant et
-  les webhooks ne réagissent pas, et l'IA continue de chercher le chat qui
-  passe devant. La voiture qui arrive ou repart compte toujours.
+  (Réglages → Objets à reconnaître, « Retenir les véhicules garés »). Un
+  véhicule déjà vu immobile au même endroit dans un événement précédent est
+  marqué « garé » : il reste affiché (« Voiture (garée) », cadre en
+  pointillé) et compté dans « Voiture (nombre) », mais un mouvement ailleurs
+  ne devient plus un événement « Voiture », le capteur Véhicule de Home
+  Assistant et les webhooks ne réagissent pas, et l'IA continue de chercher
+  le chat qui passe devant. La voiture qui arrive ou repart compte
+  toujours. La nuit, une voiture que l'IA ne voit plus n'est pas oubliée
+  pour autant, et une voiture retrouvée par le regard plus près garde sa
+  place. La mémoire des places est perdue quand RustNVR redémarre.
 - **Le mouvement est ignoré quand la caméra tourne** : une caméra
   motorisée qui tourne change toute l'image, ce que la détection prenait
   pour du mouvement, jusqu'à quelques secondes après l'arrêt. Pendant la
   rotation (par RustNVR, par l'application de la caméra ou en ronde) et
   10 s après, ce mouvement ne crée plus d'événement, puis le fond est
   réappris sur la nouvelle vue. Actif par défaut ; une case par caméra
-  (Réglages → Déclenchement → avancé) le désactive.
+  (Réglages → Déclenchement → avancé) le désactive. Sur une caméra
+  motorisée, les réglages Zones, Lignes de passage et Masques rappellent
+  qu'ils restent fixes dans l'image et ne suivent pas la caméra quand elle
+  tourne (suivi des personnes, patrouille, positions).
 - **Revoir de près les personnes éloignées** : une case par caméra
   (Réglages → Objets à reconnaître, « Revoir de près les personnes
   éloignées ») fait analyser une seconde fois chaque petite personne
@@ -138,8 +144,11 @@ précautions) sont sur la page de chaque
   pas. L'état du « Mode d'enregistrement » suit la langue ; une commande dans
   une autre langue est toujours acceptée, mais une automatisation qui compare
   l'état à « Continu » est à revoir si on passe en anglais. Les textes sont
-  ceux des fichiers de traduction (clés `homeAssistant.*`, le danois reste
-  en anglais pour l'instant).
+  ceux des fichiers de traduction (clés `homeAssistant.*`).
+- **Interface en danois complète** : les 383 textes ajoutés depuis la
+  2026.12.02 (modèle de vision, MCP, détections ONVIF, sons et parole,
+  Paramètres rangés, Quoi de neuf, noms des entités Home Assistant…), qui
+  s'affichaient en anglais, sont traduits (traduction à relire par Bent).
 - **App Home Assistant : le port de la republication RTSP** : dans l'app,
   Paramètres → Republication RTSP et les adresses de la caméra rappellent
   que le port doit aussi être ouvert dans la carte Réseau de l'app (champ
@@ -201,7 +210,20 @@ précautions) sont sur la page de chaque
   autre endroit), les webhooks limités à la caméra et les comptes Lecteur
   qui la voyaient. Idée de jfc sur Discord.
 
+- **Réglages : plus de changements perdus sans le voir** (idée de gogui63
+  sur Discord) : dans les Paramètres et les Réglages d'une caméra, dès
+  qu'un réglage change, une barre « Changements non enregistrés » avec
+  Annuler / Enregistrer reste en bas de l'écran pendant le défilement.
+  Changer de rubrique, d'onglet ou de page sans enregistrer demande d'abord
+  (« Quitter sans enregistrer » ou « Rester ») ; fermer ou recharger
+  l'onglet fait poser la question par le navigateur. La liste des rubriques
+  reste visible à gauche pendant que la rubrique défile (avec son propre
+  défilement si elle est plus haute que l'écran).
+
 ### Corrections
+- **Direct WebRTC : l'image ne reste plus noire quand le son arrive à
+  part** : le lecteur remplaçait la vidéo par le son quand ils arrivaient
+  dans deux flux distincts (merci à wangfu91, PR #51 sur GitHub).
 - **Un long mouvement ne cache plus ce qui arrive ensuite** : l'IA
   s'arrêtait au premier objet trouvé dans un événement. Pendant un
   mouvement d'une heure signalé par la caméra, le chien du début cachait la
@@ -236,8 +258,10 @@ précautions) sont sur la page de chaque
   le reste du journal.
 - Bibliothèques mises à jour : tokio 1.54.2, rustls 0.23.49 (en TLS 1.3,
   une clé post-quantique est proposée en plus de la clé classique),
-  icônes de l'interface (lucide-react 1.91.0). Proposées par Dependabot
-  (PR GitHub #45 et #46).
+  icônes de l'interface (lucide-react 1.94.0), puis tracing 0.1.45,
+  tracing-subscriber 0.3.24, object_store 0.14.3, tract-onnx 0.23.12,
+  zip 9.10.0, tar 0.4.47, zune-jpeg 0.5.17, vite 8.4.4, TypeScript 7.1.2.
+  Proposées par Dependabot (PR GitHub #45, #46, #48, #49 et #50).
 
 ## 2026.12.02 (2026-12-15)
 

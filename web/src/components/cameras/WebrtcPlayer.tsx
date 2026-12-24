@@ -33,8 +33,13 @@ export function WebrtcPlayer({ cameraId, stream, large = false, audio = false }:
     const pc = new RTCPeerConnection()
     pc.addTransceiver('video', { direction: 'recvonly' })
     if (audio) pc.addTransceiver('audio', { direction: 'recvonly' })
+    // WHEP can signal audio and video in separate streams. Keep both tracks
+    // on one playback stream regardless of arrival order or missing MSIDs.
+    const playback = new MediaStream()
+    video.srcObject = playback
     pc.ontrack = (e) => {
-      video.srcObject = e.streams[0] ?? new MediaStream([e.track])
+      if (closed) return
+      playback.addTrack(e.track)
       playLive(video, refused)
     }
     pc.oniceconnectionstatechange = () => {
@@ -85,6 +90,8 @@ export function WebrtcPlayer({ cameraId, stream, large = false, audio = false }:
     return () => {
       closed = true
       window.clearTimeout(timer)
+      pc.ontrack = null
+      if (video.srcObject === playback) video.srcObject = null
       pc.close()
     }
   }, [cameraId, stream, audio, refused])

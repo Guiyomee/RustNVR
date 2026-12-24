@@ -44,6 +44,7 @@ import type { Camera } from '../types/api'
 import { t } from '../lib/i18n'
 import { restreamHost } from '../lib/restream'
 import { withBase } from '../lib/build'
+import { leave } from '../lib/unsaved'
 
 type TabKey = 'live' | 'recordings' | 'settings' | 'tech'
 
@@ -304,7 +305,7 @@ export function CameraDetailPage({ id }: { id: string }) {
         </div>
       </div>
 
-      <Tabs tabs={tabs} active={tab} onChange={setTab} />
+      <Tabs tabs={tabs} active={tab} onChange={(next) => leave(() => setTab(next))} />
       <div className="mt-4">
         {tab === 'live' && (
           <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">

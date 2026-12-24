@@ -14,6 +14,7 @@ import { Badge } from '../ui/Card'
 import { ErrorState, LoadingState } from '../ui/States'
 import { t } from '../../lib/i18n'
 import { AiReplay } from './AiReplay'
+import { SaveBar } from '../ui/Unsaved'
 
 const inputCls = 'mt-1 h-9 w-full rounded-md border border-line bg-bg-2 px-3 text-sm text-fg outline-none focus:border-accent disabled:opacity-60'
 
@@ -1208,12 +1209,12 @@ export function AiSettings() {
       )}
 
       {error && <p className="text-sm text-err">{error}</p>}
-      <div className="flex flex-wrap items-center gap-3">
+      <SaveBar dirty={changed}>
         <Button variant="primary" icon={<Save className="size-4" />} disabledReason={viewerReason ?? problem ?? (!changed ? t('common.noChange') : busy ? t('common.applying') : null)} onClick={() => void save()}>
           {t('aiSettings.saveAndApply')}
         </Button>
         <span className="text-xs text-muted">{t('aiSettings.appliedWithoutRestartInAi')}</span>
-      </div>
+      </SaveBar>
 
       {form.kind !== 'none' && <AiTest active={v.active !== null} />}
       {form.kind !== 'none' && <AiReplay active={v.active !== null} />}

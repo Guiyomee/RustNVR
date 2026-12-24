@@ -51,7 +51,7 @@ Par caméra (appareil nommé comme la caméra) :
 | Caméra active | `switch` | coupé : la caméra est mise en pause (ni connexion, ni enregistrement, ni détection) jusqu'à ce qu'on le rallume ou jusqu'au redémarrage de RustNVR, qui ne garde pas la pause ; toutes les caméras, celles de `config.toml` comprises |
 | Notifications | `switch` | coupé : plus de notification (webhooks) des mouvements, objets et passages de la caméra ; elle enregistre et garde ses événements, ses entités MQTT continuent, les pannes sont toujours signalées. Gardé au redémarrage (réglages de détection de la caméra) |
 | Personne | `binary_sensor` (`occupancy`) | personne reconnue pendant le mouvement (avec l'IA optionnelle, [AI.md](AI.md), ou, après la 2026.12.02, détectée par la caméra elle-même) |
-| Véhicule | `binary_sensor` (`occupancy`) | voiture, camion, bus, moto, vélo, bateau, train ou avion reconnu pendant le mouvement (avec l'IA optionnelle), ou véhicule détecté par la caméra elle-même (après la 2026.12.02) ; pas un véhicule garé (après la 2026.12.02, « Ne pas compter les véhicules garés ») |
+| Véhicule | `binary_sensor` (`occupancy`) | voiture, camion, bus, moto, vélo, bateau, train ou avion reconnu pendant le mouvement (avec l'IA optionnelle), ou véhicule détecté par la caméra elle-même (après la 2026.12.02) ; pas un véhicule garé (après la 2026.12.02, « Retenir les véhicules garés ») |
 | Animal | `binary_sensor` (`occupancy`) | chien, chat, oiseau, cheval, mouton, vache, ours, éléphant, zèbre ou girafe reconnu pendant le mouvement (avec l'IA optionnelle), ou animal détecté par la caméra elle-même (après la 2026.12.02) |
 | Personnes | `sensor` (`measurement`) | nombre de personnes sur la dernière image analysée du mouvement en cours, 0 à sa fin (seulement avec l'IA optionnelle) ; après la 2026.12.02, gardé à la fin si la caméra garde ses compteurs |
 | « Voiture (nombre) », « Chien (nombre) »… | `sensor` (`measurement`) | *(après la 2026.12.02)* un par objet coché dans « Objets à reconnaître » de la caméra (pas « Personne » : c'est « Personnes ») : combien de cet objet sur la dernière image analysée du mouvement en cours, 0 à sa fin ; seulement avec l'IA optionnelle et des objets cochés (« tous les objets » : pas de compteur) ; noms dans la langue de RustNVR |
@@ -177,7 +177,7 @@ message `event` supplémentaire est publié quand l'analyse se termine. Ce que
 la caméra détecte elle-même y est aussi (après la 2026.12.02), avec
 `"by_camera":true`, `score` 1 et sans `bbox` : `person`, `vehicle`,
 `animal`, `face`, `visitor`, `package`. Un véhicule garé (après la
-2026.12.02, « Ne pas compter les véhicules garés ») y est avec
+2026.12.02, « Retenir les véhicules garés ») y est avec
 `"parked":true` : il n'allume pas le capteur « Véhicule » et n'est pas
 dans les `objects` du message `clip`, mais il est compté dans
 `count/<objet>` (il est bien là).

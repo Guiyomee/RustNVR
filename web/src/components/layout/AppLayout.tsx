@@ -11,6 +11,7 @@ import { Sidebar } from './Sidebar'
 import { Topbar } from './Topbar'
 import { WhatsNewProvider } from '../whatsnew/WhatsNew'
 import { t } from '../../lib/i18n'
+import { UnsavedDialog } from '../ui/Unsaved'
 
 function DemoBanner() {
   return (
@@ -144,6 +145,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
         <main className="mx-auto w-full max-w-[1920px] flex-1 p-4 pb-24 lg:p-6">{children}</main>
       </div>
       <MobileNav onMore={() => setMobileOpen(true)} />
+      <UnsavedDialog />
     </div>
   )
   // The demo has no release to tell about.
