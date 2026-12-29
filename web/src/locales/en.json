@@ -1955,6 +1955,7 @@
   "topbar.userProfile": "User profile",
   "topbar.whoMemOutOfThe": "{who}: {mem} out of the {service_memory_limit_bytes} limit.",
   "topbar.whoMemPercentOfThe": "{who}: {mem}, percent of the machine's memory ({memory_total_bytes}, no limit set).",
+  "topbar.whoPercentOfAllCores": "{who}: percent of the whole processor ({cores} cores).",
   "topbar.whoPercentOfOneCore": "{who}: percent of one core (200 % = two busy cores).",
   "updatesCard.checkFailed": "Check failed",
   "updatesCard.checkForNewVersions": "Check for new versions",

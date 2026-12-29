@@ -835,6 +835,7 @@ impl ApiState {
             user: self.auth.as_ref().map(|(u, _)| u.clone()),
             cpu_percent: live.cpu_percent,
             cpu_history: live.cpu_history.iter().copied().collect(),
+            cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
             memory_total_bytes: live.memory.map(|m| m.total_bytes),
             memory_used_bytes: live.memory.map(|m| m.used_bytes),
             process_cpu_percent: live.process_cpu_percent,

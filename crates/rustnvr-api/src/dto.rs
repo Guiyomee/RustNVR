@@ -93,6 +93,9 @@ pub struct SystemDto {
     pub cpu_percent: Option<f32>,
     /// Last host CPU samples, oldest first, one every 2 seconds (at most 30).
     pub cpu_history: Vec<f32>,
+    /// Processor cores RustNVR may use: turns the figures in percent of one
+    /// core into a share of all of them.
+    pub cores: usize,
     /// Host RAM.
     pub memory_total_bytes: Option<u64>,
     /// Host RAM in use.

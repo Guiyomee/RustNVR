@@ -5,6 +5,13 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## Non publiée
+
+### Améliorations
+- **CPU de la barre du haut** en pourcentage du processeur entier (100 % =
+  tous les cœurs occupés), et non plus d'un seul cœur. `GET /api/v1/system`
+  donne le nombre de cœurs (`cores`). Issue #54.
+
 ## 2026.12.02 (2026-12-15)
 
 ### Nouveautés

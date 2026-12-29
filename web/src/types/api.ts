@@ -93,6 +93,8 @@ export interface SystemInfo {
   user: string | null
   cpu_percent: number | null
   cpu_history: number[]
+  /** Processor cores RustNVR may use (absent from an older server). */
+  cores?: number
   memory_total_bytes: number | null
   memory_used_bytes: number | null
   process_cpu_percent: number | null

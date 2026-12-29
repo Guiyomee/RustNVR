@@ -230,7 +230,7 @@ détection de mouvement est possible (base de données et FFmpeg).
 ```json
 { "version": "0.1.0", "started_at_ms": 1793558385019, "uptime_seconds": 42,
   "auth_enabled": false, "user": null,
-  "cpu_percent": 8.1, "cpu_history": [7.9, 8.4, 8.1],
+  "cpu_percent": 8.1, "cpu_history": [7.9, 8.4, 8.1], "cores": 4,
   "memory_total_bytes": 8255049728, "memory_used_bytes": 836222976,
   "process_cpu_percent": 1.2, "process_rss_bytes": 13631488,
   "service_cpu_percent": 14.8, "service_memory_bytes": 169869312,
@@ -299,7 +299,9 @@ au journal ; l'interface le notifie (cloche) et le signale dans la barre du
 haut.
 
 `cpu_percent` : machine, tous cœurs ; `memory_*` : machine (sous Docker, la
-machine hôte). `process_*` : le programme RustNVR seul, CPU en % d'un cœur.
+machine hôte). `cores` : cœurs que RustNVR peut utiliser ; diviser par ce
+nombre un CPU en % d'un cœur donne sa part du processeur entier.
+`process_*` : le programme RustNVR seul, CPU en % d'un cœur.
 `service_*` : RustNVR avec les FFmpeg qu'il lance, CPU en % d'un cœur ; lu
 dans le cgroup v2 quand il ne contient que RustNVR et ses processus
 (`service_scope` `container` : mêmes chiffres que `docker stats`, mémoire =
