@@ -11,6 +11,10 @@ précautions) sont sur la page de chaque
 - **CPU de la barre du haut** en pourcentage du processeur entier (100 % =
   tous les cœurs occupés), et non plus d'un seul cœur. `GET /api/v1/system`
   donne le nombre de cœurs (`cores`). Issue #54.
+- **Accueil sur téléphone** : les petites caméras sont en direct (sous-flux
+  H.264, transmis tel quel) au lieu d'une photo toutes les 15 s, qui faisait
+  décoder le flux principal par un FFmpeg à chaque fois. Les caméras H.265
+  ou sans sous-flux gardent la photo, prise sur le flux le plus léger.
 
 ## 2026.12.02 (2026-12-15)
 
