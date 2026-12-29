@@ -293,9 +293,9 @@ export function LivePlayer({
           {status.kind === 'connecting' ? (
             <>
               <LoaderCircle className={`${large ? 'size-8' : 'size-6'} animate-spin text-muted`} aria-hidden />
-              <p className="text-sm text-muted">{t('livePlayer.connectingToTheLiveView')}</p>
+              <p className="text-sm text-muted @max-[12rem]:hidden">{t('livePlayer.connectingToTheLiveView')}</p>
               {status.refused && (
-                <p className={`max-w-md text-xs text-warn ${large ? '' : 'line-clamp-3'}`}>
+                <p className={`max-w-md text-xs text-warn @max-[12rem]:hidden ${large ? '' : 'line-clamp-3'}`}>
                   {t('livePlayer.theServerRefusesTheLive')}
                 </p>
               )}
@@ -303,10 +303,10 @@ export function LivePlayer({
           ) : (
             <>
               <MonitorX className={`${large ? 'size-9' : 'size-7'} text-warn`} aria-hidden />
-              <p className="text-sm font-medium">
+              <p className="text-sm font-medium @max-[12rem]:hidden">
                 {status.kind === 'unsupported' ? t('livePlayer.thisBrowserCannotDecodeCodec', { codec: codecLabel(status.codec) }) : t('livePlayer.liveViewImpossible')}
               </p>
-              <p className={`max-w-md text-xs text-muted ${large ? '' : 'line-clamp-3'}`}>
+              <p className={`max-w-md text-xs text-muted @max-[12rem]:hidden ${large ? '' : 'line-clamp-3'}`}>
                 {status.kind === 'unsupported'
                   ? t('livePlayer.codecCodecTurnOnServer', { codec: status.codec })
                   : status.message}

@@ -5,6 +5,21 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## Non publiée
+
+### Améliorations
+- **CPU de la barre du haut** en pourcentage du processeur entier (100 % =
+  tous les cœurs occupés), et non plus d'un seul cœur. `GET /api/v1/system`
+  donne le nombre de cœurs (`cores`). Issue #54.
+- **Accueil sur téléphone** : les petites caméras sont en direct (sous-flux
+  H.264, transmis tel quel) au lieu d'une photo toutes les 15 s, qui faisait
+  décoder le flux principal par un FFmpeg à chaque fois. Les caméras H.265
+  ou sans sous-flux gardent la photo, prise sur le flux le plus léger.
+- **Accueil** : toucher l'image d'une caméra ouvre le lecteur en direct ;
+  toucher son nom ouvre toujours sa page.
+- **Lecture** : bouton « Direct ». Reculer de 10 s, toucher la timeline ou un
+  événement passe aux enregistrements.
+
 ## 2026.12.02 (2026-12-15)
 
 ### Nouveautés

@@ -1,9 +1,10 @@
-import { Bookmark as BookmarkIcon, ChevronLeft, ChevronRight, Download, Pause, Play, Shield } from 'lucide-react'
+import { Bookmark as BookmarkIcon, ChevronLeft, ChevronRight, Download, Pause, Play, Radio, Shield } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { BookmarkDialog, BookmarkList } from '../components/playback/Bookmarks'
 import { ExportDialog } from '../components/playback/ExportDialog'
 import { ProtectDialog, ProtectedList } from '../components/playback/ProtectDialog'
 import { RecordingPlayer } from '../components/playback/RecordingPlayer'
+import { CameraPlayer } from '../components/cameras/CameraPlayer'
 import { EVENT_KIND_LABEL } from '../components/events/EventCard'
 import { Timeline } from '../components/timeline/Timeline'
 import { useTimelineData } from '../components/timeline/useTimelineData'
@@ -19,7 +20,7 @@ import { useNow } from '../hooks/useUi'
 import { formatTime, fromDateInput, startOfDay, toDateInput } from '../lib/format'
 import { objectLabel } from '../lib/objects'
 import { navigate, useLocation } from '../lib/router'
-import type { Bookmark, NvrEvent, Recording } from '../types/api'
+import type { Bookmark, Camera, NvrEvent, Recording } from '../types/api'
 import { t } from '../lib/i18n'
 
 const DAY = 86_400_000
@@ -51,6 +52,16 @@ function eventTitle(e: NvrEvent): string {
 
 const chip = (on: boolean) => `h-8 shrink-0 rounded-full border px-3 text-xs font-medium transition-colors disabled:opacity-40 ${on ? 'border-accent bg-accent/15 text-accent' : 'border-line text-muted hover:text-fg'}`
 
+/** Live view of one camera, in the frame of its recordings. */
+function LiveFrame({ camera, name, large }: { camera: Camera | undefined; name: string; large: boolean }) {
+  return (
+    <div className="card relative aspect-video overflow-hidden">
+      {camera && <CameraPlayer camera={camera} active large={large} />}
+      <span className="pointer-events-none absolute top-2 left-2 rounded bg-black/65 px-2 py-0.5 text-xs font-semibold text-white">{name}</span>
+    </div>
+  )
+}
+
 export function PlaybackPage() {
   const { query } = useLocation()
   const cameras = useLive((s) => s.cameras)
@@ -67,6 +78,11 @@ export function PlaybackPage() {
   const [day, setDay] = useState(() => startOfDay(initialT ?? Date.now()))
   const [position, setPosition] = useState<number | null>(initialT)
   const [playing, setPlaying] = useState(Boolean(initialT))
+  // Live view in place of the recordings (`live=1`, from a camera tile).
+  const [live, setLive] = useState(() => initialT === null && query.get('live') === '1')
+  const clock = useNow(live ? 1_000 : 30_000)
+  /** The instant shown: now in live view, else the playback position. */
+  const at = live ? clock : position
   const [rate, setRate] = useState<Speed>(1)
   const [zoom, setZoom] = useState(60)
   const [exporting, setExporting] = useState(false)
@@ -107,21 +123,50 @@ export function PlaybackPage() {
   // holds the previous day's until the new list comes, and a position there
   // showed nothing (and was kept).
   useEffect(() => {
-    if (position !== null) return
+    if (live || position !== null) return
     const ofDay = all.filter((r) => r.start_ms < dayEnd && r.end_ms > day)
     const last = ofDay[ofDay.length - 1]
     if (last) setPosition(Math.max(day, last.start_ms, Math.min(dayEnd - 1, last.end_ms) - 60_000))
-  }, [all, position, day, dayEnd])
+  }, [all, position, day, dayEnd, live])
+
+  // The live view follows the date past midnight.
+  const today = startOfDay(now)
+  useEffect(() => {
+    if (live) setDay(today)
+  }, [live, today])
 
   // Keep the URL shareable without adding history entries.
   useEffect(() => {
     const params = new URLSearchParams()
     if (master) params.set('camera', master)
-    if (position !== null) params.set('t', String(Math.round(position)))
+    if (live) params.set('live', '1')
+    else if (position !== null) params.set('t', String(Math.round(position)))
     navigate(`/playback?${params.toString()}`, { replace: true })
-  }, [master, position === null ? null : Math.round(position / 5000)])
+  }, [master, live, position === null ? null : Math.round(position / 5000)])
 
-  const seek = useCallback((t: number) => setPosition(Math.max(day, Math.min(dayEnd - 1, t))), [day, dayEnd])
+  const seek = useCallback(
+    (t: number) => {
+      setLive(false)
+      setPosition(Math.max(day, Math.min(dayEnd - 1, t)))
+    },
+    [day, dayEnd],
+  )
+  const goLive = () => {
+    setDay(startOfDay(Date.now()))
+    setPosition(null)
+    setPlaying(false)
+    setLive(true)
+  }
+  const back10 = () => {
+    if (!live) {
+      if (position !== null) seek(position - 10_000)
+      return
+    }
+    // The file being written may not be listed yet: start from what is.
+    const end = Math.max(0, ...((master ? recordings[master] : undefined) ?? []).map((r) => r.end_ms))
+    seek((end > 0 ? Math.min(clock, end) : clock) - 10_000)
+    setPlaying(true)
+  }
   const onGap = useCallback(
     (next: number | null) => {
       if (next === null || next >= dayEnd) setPlaying(false)
@@ -134,11 +179,11 @@ export function PlaybackPage() {
     setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : s.length >= MAX_CAMERAS ? s : [...s, id]))
 
   const win = useMemo(() => {
-    if (zoom >= 1440 || position === null) return { start: day, end: dayEnd }
+    if (zoom >= 1440 || at === null) return { start: day, end: dayEnd }
     const half = (zoom * MINUTE) / 2
-    const start = Math.max(day, Math.min(dayEnd - 2 * half, position - half))
+    const start = Math.max(day, Math.min(dayEnd - 2 * half, at - half))
     return { start, end: start + 2 * half }
-  }, [zoom, position, day, dayEnd])
+  }, [zoom, at, day, dayEnd])
 
   // Events of the shown cameras, oldest first; the side list shows those of the timeline window.
   const events = useMemo(
@@ -147,14 +192,14 @@ export function PlaybackPage() {
   )
   const inWindow = useMemo(() => events.filter((e) => e.start_ms >= win.start && e.start_ms < win.end).reverse(), [events, win])
   // The event being watched: the last one started before the clock.
-  const current = position === null ? null : [...events].reverse().find((e) => e.start_ms <= position + LEAD_MS && (e.end_ms ?? e.start_ms) + 30_000 >= position) ?? null
+  const current = live || position === null ? null : [...events].reverse().find((e) => e.start_ms <= position + LEAD_MS && (e.end_ms ?? e.start_ms) + 30_000 >= position) ?? null
   const playEvent = (e: NvrEvent) => {
     seek(e.start_ms - LEAD_MS)
     setPlaying(true)
   }
   const eventJump = (dir: -1 | 1) => {
-    if (position === null) return
-    const target = dir > 0 ? events.find((e) => e.start_ms - LEAD_MS > position + 1_000) : [...events].reverse().find((e) => e.start_ms - LEAD_MS < position - 3_000)
+    if (at === null) return
+    const target = dir > 0 ? events.find((e) => e.start_ms - LEAD_MS > at + 1_000) : [...events].reverse().find((e) => e.start_ms - LEAD_MS < at - 3_000)
     if (target) playEvent(target)
   }
 
@@ -176,6 +221,7 @@ export function PlaybackPage() {
           onChange={(e) => {
             const d = fromDateInput(e.target.value)
             if (d === null) return
+            setLive(false)
             setDay(d)
             setPosition(null)
             setPlaying(false)
@@ -207,7 +253,7 @@ export function PlaybackPage() {
         </div>
         <div className="flex flex-wrap gap-2 lg:ml-auto">
           {canBookmark && (
-            <Button icon={<BookmarkIcon className="size-4" />} disabledReason={readOnly ?? (position === null ? t('playback.noPlaybackPosition') : null)} onClick={() => setBookmarking(true)}>
+            <Button icon={<BookmarkIcon className="size-4" />} disabledReason={readOnly ?? (at === null ? t('playback.noPlaybackPosition') : null)} onClick={() => setBookmarking(true)}>
               {t('playback.bookmark')}
             </Button>
           )}
@@ -241,7 +287,9 @@ export function PlaybackPage() {
         <div className="space-y-4">
           <div className="flex flex-wrap gap-4">
             <div className={`grid min-w-0 flex-[999_1_640px] content-start gap-2 ${selected.length > 1 ? 'grid-cols-2' : ''}`}>
-              {selected.map((id) => (
+              {selected.map((id) => live ? (
+                <LiveFrame key={id} camera={cameras.find((c) => c.id === id)} name={nameOf(id)} large={selected.length === 1} />
+              ) : (
                 <RecordingPlayer
                   camera={id}
                   key={id}
@@ -308,7 +356,7 @@ export function PlaybackPage() {
                 aria-label={t('playback.back10S')}
                 title={noVideo ?? t('playback.back10S')}
                 disabled={noVideo !== null}
-                onClick={() => position !== null && seek(position - 10_000)}
+                onClick={back10}
                 className="size-10 rounded-lg border border-line font-mono text-xs hover:bg-line/40 disabled:opacity-40"
               >
                 −10
@@ -316,8 +364,8 @@ export function PlaybackPage() {
               <button
                 type="button"
                 aria-label={playing ? t('playback.pause') : t('common.play')}
-                title={noVideo ?? (playing ? t('playback.pause') : t('common.play'))}
-                disabled={noVideo !== null}
+                title={live ? t('playback.live') : noVideo ?? (playing ? t('playback.pause') : t('common.play'))}
+                disabled={live || noVideo !== null}
                 onClick={() => setPlaying(!playing)}
                 className="flex size-12 items-center justify-center rounded-full bg-accent text-on-accent hover:brightness-110 disabled:opacity-40"
               >
@@ -326,17 +374,20 @@ export function PlaybackPage() {
               <button
                 type="button"
                 aria-label={t('playback.forward10S')}
-                title={noVideo ?? t('playback.forward10S')}
-                disabled={noVideo !== null}
+                title={live ? t('playback.live') : noVideo ?? t('playback.forward10S')}
+                disabled={live || noVideo !== null}
                 onClick={() => position !== null && seek(position + 10_000)}
                 className="size-10 rounded-lg border border-line font-mono text-xs hover:bg-line/40 disabled:opacity-40"
               >
                 +10
               </button>
               <span className="mx-1 font-mono text-[22px] tabular" aria-live="off">
-                {position !== null ? formatTime(position, true) : '—'}
+                {at !== null ? formatTime(at, true) : '—'}
               </span>
-              <Segmented label={t('playback.speed')} options={SPEEDS.map((s) => ({ value: s, label: `×${s}` }))} value={rate} onChange={setRate} />
+              <Button size="sm" variant={live ? 'primary' : 'secondary'} aria-pressed={live} icon={<Radio className="size-4" />} title={t('playback.watchLive')} onClick={goLive}>
+                {t('playback.live')}
+              </Button>
+              {!live && <Segmented label={t('playback.speed')} options={SPEEDS.map((s) => ({ value: s, label: `×${s}` }))} value={rate} onChange={setRate} />}
               <div className="flex gap-1.5">
                 <Button size="sm" icon={<ChevronLeft className="size-4" />} disabledReason={noEvent} onClick={() => eventJump(-1)} aria-label={t('playback.previousEvent')} title={noEvent ?? t('playback.previousEvent')}>
                   <span className="sr-only">{t('playback.previousEvent')}</span>
@@ -362,9 +413,15 @@ export function PlaybackPage() {
                   motion={data.data.motion}
                   events={data.data.markers}
                   bookmarks={canBookmark ? bookmarkMarkers : undefined}
-                  cursor={position}
+                  cursor={at}
                   activeRow={master}
-                  onSelect={(_, t) => seek(t)}
+                  onSelect={(_, t) => {
+                    if (live) {
+                      if (t >= clock) return
+                      setPlaying(true)
+                    }
+                    seek(t)
+                  }}
                 />
               </div>
             </div>
@@ -375,7 +432,7 @@ export function PlaybackPage() {
             cameras={selected.map((id) => ({ id, name: nameOf(id), codec: codecOf(id) }))}
             initialCamera={master}
             day={day}
-            position={position}
+            position={at}
           />
           {canBookmark && (
             <>
@@ -385,7 +442,7 @@ export function PlaybackPage() {
                 onAdded={bookmarkList.reload}
                 cameras={selected.map((id) => ({ id, name: nameOf(id) }))}
                 initialCamera={master}
-                position={position}
+                position={at}
               />
               <BookmarkList
                 list={bookmarkList.data ? shownBookmarks : null}
@@ -410,7 +467,7 @@ export function PlaybackPage() {
                 cameras={selected.map((id) => ({ id, name: nameOf(id) }))}
                 initialCamera={master}
                 day={day}
-                position={position}
+                position={at}
               />
               <ProtectedList
                 list={protectedList.data}
@@ -420,6 +477,7 @@ export function PlaybackPage() {
                 readOnly={readOnly}
                 onPlay={(p) => {
                   setSelected((s) => (s.includes(p.camera) ? s : [p.camera, ...s].slice(0, MAX_CAMERAS)))
+                  setLive(false)
                   setDay(startOfDay(p.start_ms))
                   setPosition(p.start_ms)
                   setPlaying(true)

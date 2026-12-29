@@ -308,6 +308,7 @@ barre latérale repliable en bureau ; sous `lg` (1024 px), barre en bas
 (`MobileNav` : Accueil, Événements, Lecture, « Plus » qui ouvre le tiroir
 avec toutes les pages) et logo à la place du bouton menu ; sous `md`
 (768 px), la vue d'ensemble passe à `PhoneCameras` (une caméra en grand en
-direct, les autres en images rafraîchies toutes les 15 s, sans timeline) ;
+direct, les autres en petit : direct du sous-flux H.264, sinon image
+rafraîchie toutes les 15 s ; sans timeline) ;
 cartes empilées, timeline défilable horizontalement. Essayé sur un vrai
 smartphone le 25/11 (barre, « Plus », vue d'ensemble, filtres) ; pas sur une tablette.

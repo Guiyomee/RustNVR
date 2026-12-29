@@ -37,7 +37,9 @@ export const CameraCard = memo(function CameraCard({ camera, handle }: { camera:
   const demo = useIsDemo()
   const live = useCapability('live_video')
   const [ref, visible] = useInView<HTMLDivElement>()
+  // The picture opens the player on the live view, the name the page of the camera.
   const href = `/cameras/${encodeURIComponent(camera.id)}`
+  const playback = `/playback?camera=${encodeURIComponent(camera.id)}&live=1`
   const reason = fullscreenReason(demo, live, camera)
 
   const motion = camera.motion.active
@@ -50,9 +52,9 @@ export const CameraCard = memo(function CameraCard({ camera, handle }: { camera:
       <div
         role="link"
         tabIndex={0}
-        aria-label={t('cameraCard.openName', { name: camera.name })}
-        onClick={() => navigate(href)}
-        onKeyDown={(e) => e.key === 'Enter' && navigate(href)}
+        aria-label={t('cameraCard.openLiveViewOfName', { name: camera.name })}
+        onClick={() => navigate(playback)}
+        onKeyDown={(e) => e.key === 'Enter' && navigate(playback)}
         className="absolute inset-0 cursor-pointer"
       >
         <CameraPlayer camera={camera} active={visible} />
@@ -61,7 +63,7 @@ export const CameraCard = memo(function CameraCard({ camera, handle }: { camera:
       <div className="pointer-events-none absolute inset-0 flex flex-col justify-between bg-[linear-gradient(rgba(0,0,0,0.55),rgba(0,0,0,0)_35%,rgba(0,0,0,0)_65%,rgba(0,0,0,0.6))] p-2.5">
         <div className="flex items-center gap-2">
           {handle && <span className="pointer-events-auto flex shrink-0 items-center gap-0.5 text-white/80">{handle}</span>}
-          <Link to={href} className="pointer-events-auto min-w-0 truncate text-sm font-semibold text-white hover:underline">
+          <Link to={href} title={t('cameraCard.openName', { name: camera.name })} className="pointer-events-auto min-w-0 truncate text-sm font-semibold text-white hover:underline">
             {camera.name}
           </Link>
           {camera.night && <Moon className="size-3.5 shrink-0 text-white/80" aria-label={t('cameraCard.nightVision')} />}

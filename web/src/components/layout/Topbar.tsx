@@ -153,7 +153,11 @@ export function Topbar() {
         : scope === 'processes'
           ? t('topbar.rustNVRAndItsFFmpeg')
           : t('topbar.rustNVRProcess')
-  const cpu = system?.service_cpu_percent ?? system?.process_cpu_percent
+  // Measured in percent of one core; shown out of all the cores (100 % = the
+  // whole processor) when the server gives their number.
+  const cores = system?.cores
+  const cpuOfOne = system?.service_cpu_percent ?? system?.process_cpu_percent
+  const cpu = cpuOfOne != null && cores ? cpuOfOne / cores : cpuOfOne
   const mem = system?.service_memory_bytes ?? system?.process_rss_bytes
   // Out of the container's limit, or of the machine's memory without one (as docker stats).
   const memOf = system?.service_memory_limit_bytes ?? system?.memory_total_bytes
@@ -197,7 +201,7 @@ export function Topbar() {
           <Metric
             label="CPU"
             value={formatPercent(cpu)}
-            title={t('topbar.whoPercentOfOneCore', { who })}
+            title={cores ? t('topbar.whoPercentOfAllCores', { who, cores }) : t('topbar.whoPercentOfOneCore', { who })}
           />
           <Metric
             label="RAM"

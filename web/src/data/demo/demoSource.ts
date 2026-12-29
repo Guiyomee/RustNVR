@@ -190,6 +190,7 @@ export function createDemoSource(): DataSource {
       user: 'démo',
       cpu_percent: cpu,
       cpu_history: [...history],
+      cores: 4,
       memory_total_bytes: 8 * 1024 ** 3,
       memory_used_bytes: 2.9 * 1024 ** 3,
       process_cpu_percent: 6.4,
