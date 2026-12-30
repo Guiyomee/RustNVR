@@ -4078,6 +4078,7 @@ dependencies = [
 name = "rustnvr-stream"
 version = "2026.12.3"
 dependencies = [
+ "aes",
  "base64 0.23.1",
  "bytes",
  "futures",
