@@ -149,6 +149,20 @@ pub(super) async fn make(
 /// Error of a time-lapse stopped from the interface.
 pub(super) const STOPPED: &str = "arrêté";
 
+/// Error of a conversion abandoned for taking too long.
+pub(super) const TOO_LONG: &str = "conversion trop longue";
+
+/// Attempts used up once a time-lapse failed with `error`, `before` having
+/// been used and `most` being allowed. Stopped from the interface, or too
+/// long (it would run for hours, to fail again): none is left.
+pub(super) fn attempts_after(error: &str, before: u32, most: u32) -> u32 {
+    if error == STOPPED || error == TOO_LONG {
+        most
+    } else {
+        before + 1
+    }
+}
+
 /// Time-lapses waiting or being made: `(camera, day)` → their stop.
 pub(super) type Running = HashMap<(String, String), (u64, CancellationToken)>;
 static RUNNING: std::sync::LazyLock<std::sync::Mutex<Running>> =
@@ -366,7 +380,7 @@ async fn convert(
     };
     let status = tokio::time::timeout(CONVERT_TIMEOUT, run)
         .await
-        .map_err(|_| "conversion trop longue".to_owned())?
+        .map_err(|_| TOO_LONG.to_owned())?
         .map_err(|e| format!("FFmpeg interrompu : {e}"))?;
     let detail = errors.await.unwrap_or_default();
     if status.success() {
@@ -457,16 +471,12 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
                 () = cancel.cancelled() => return,
                 m = make(&shared, &camera, day) => m,
             };
-            match made {
-                // Stopped from the interface: not made again tonight.
-                Err(e) if e == STOPPED => {
-                    failed.insert(key, ATTEMPTS);
-                }
-                Err(e) => {
+            if let Err(e) = made {
+                if e != STOPPED {
                     warn!(camera = %camera, day = %name, error = %e, "time-lapse not made");
-                    *failed.entry(key).or_default() += 1;
                 }
-                Ok(_) => {}
+                let used = failed.entry(key).or_default();
+                *used = attempts_after(&e, *used, ATTEMPTS);
             }
         }
         failed.retain(|(_, d), _| *d == name);
@@ -503,6 +513,15 @@ mod tests {
         assert!(token.is_cancelled());
         assert!(!stop("garage", "2026-11-17"), "already stopped");
         assert!(!stop("jardin", "2026-11-17"));
+    }
+
+    #[test]
+    fn a_time_lapse_too_long_is_not_tried_again() {
+        assert_eq!(attempts_after(TOO_LONG, 0, ATTEMPTS), ATTEMPTS);
+        assert_eq!(attempts_after(STOPPED, 0, ATTEMPTS), ATTEMPTS);
+        // Any other error: tried again, up to the limit.
+        assert_eq!(attempts_after("FFmpeg indisponible", 0, ATTEMPTS), 1);
+        assert_eq!(attempts_after("FFmpeg indisponible", 1, ATTEMPTS), ATTEMPTS);
     }
 
     #[test]

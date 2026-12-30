@@ -53,6 +53,21 @@ export function periodLabel(name: string): string {
   return name
 }
 
+/** First day (`YYYY-MM-DD`) of the period a video is named after, to sort days, weeks, months… together. */
+export function periodStart(name: string): string {
+  const m = /^(\d{4})(?:-([WQH])?(\d{1,2}))?$/.exec(name)
+  if (!m) return name
+  const n = Number(m[3] ?? 1)
+  if (m[2] === 'W') {
+    // Week 1 holds January 4th; Monday first.
+    const d = new Date(Number(m[1]), 0, 4)
+    d.setDate(4 - ((d.getDay() + 6) % 7) + (n - 1) * 7)
+    return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`
+  }
+  const month = m[2] === 'Q' ? (n - 1) * 3 + 1 : m[2] === 'H' ? (n - 1) * 6 + 1 : n
+  return `${m[1]}-${p2(month)}-01`
+}
+
 export const STYLES: { value: TimelapseRule['style']; label: string; help: string }[] = [
   { value: 'interval', label: t('timelapse.interval'), help: t('timelapse.onePictureEveryXBetween') },
   { value: 'same_time', label: t('timelapse.sameTimeEachDay'), help: t('timelapse.onePictureADaySeasons') },

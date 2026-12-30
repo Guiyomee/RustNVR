@@ -5,6 +5,19 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## Non publiée
+
+### Nouveautés
+- **Page « Time-lapse »** dans le menu : les time-lapses de toutes les
+  caméras (quotidiens, au choix et à la demande), classés par jour, avec un
+  filtre par caméra. La vidéo se lit dans la page, « Précédent » et
+  « Suivant » passent d'un jour à l'autre.
+
+### Corrections
+- **Time-lapses** : une conversion abandonnée au bout de 3 h n'est plus
+  retentée automatiquement (jusqu'à quatre fois 3 h de calcul pour un
+  time-lapse au choix). « Préparer » permet toujours de la relancer.
+
 ## 2026.12.03 (2026-12-30)
 
 ### Nouveautés

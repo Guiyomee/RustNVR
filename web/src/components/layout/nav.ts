@@ -1,4 +1,4 @@
-import { CirclePlay, Film, HardDrive, Images, Info, LayoutDashboard, MonitorPlay, Settings, Activity, Video } from 'lucide-react'
+import { CirclePlay, FastForward, Film, HardDrive, Images, Info, LayoutDashboard, MonitorPlay, Settings, Activity, Video } from 'lucide-react'
 import { t } from '../../lib/i18n'
 
 export const NAV_ITEMS = [
@@ -7,6 +7,7 @@ export const NAV_ITEMS = [
   { to: '/events', label: t('common.events'), icon: Activity },
   { to: '/images', label: t('common.pictures'), icon: Images },
   { to: '/videos', label: t('common.videos'), icon: Film },
+  { to: '/timelapses', label: t('nav.timeLapses'), icon: FastForward },
   { to: '/playback', label: t('common.playback'), icon: CirclePlay },
   { to: '/mur', label: t('nav.videoWall'), icon: MonitorPlay },
   { to: '/storage', label: t('common.storage'), icon: HardDrive },

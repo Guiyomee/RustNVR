@@ -23,7 +23,7 @@ const REFRESH_MS = 3_000
 const ready = (i: Timelapse) => (i.state ?? 'ready') === 'ready'
 
 /** Id of the time-lapses made once with settings of their own (as the server). */
-const ON_DEMAND = 'demande'
+export const ON_DEMAND = 'demande'
 const onDemand = (): TimelapseRule => ({ ...NEW_RULE, id: ON_DEMAND, name: t('timelapseCard.onDemand') })
 
 /** The time-lapses of a camera, daily, of its rules and made on demand: watched, downloaded, made again. */
