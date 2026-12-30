@@ -301,3 +301,134 @@ async fn reports_missing_ffmpeg_to_the_viewer() {
     feeder.abort();
     server.shutdown().await;
 }
+
+async fn whep(addr: std::net::SocketAddr, offer: &str) -> String {
+    post_whep(addr, offer, "").await
+}
+
+async fn post_whep(addr: std::net::SocketAddr, offer: &str, query: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let request = format!(
+        "POST /api/v1/cameras/cam/live/webrtc{query} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/sdp\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{offer}",
+        offer.len()
+    );
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+            socket.write_all(request.as_bytes()).await.unwrap();
+            let mut response = String::new();
+            socket.read_to_string(&mut response).await.unwrap();
+            if !response.contains("no recent picture") {
+                break response;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+const AVC_OFFER: &str = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\n\
+        m=video 9 UDP/TLS/RTP/SAVPF 102\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=recvonly\r\n\
+        a=ice-ufrag:test\r\na=ice-pwd:fixture-test-signaling-123\r\na=setup:actpass\r\na=rtcp-mux\r\n\
+        a=fingerprint:sha-256 00:01:02:03:04:05:06:07:08:09:0A:0B:0C:0D:0E:0F:10:11:12:13:14:15:16:17:18:19:1A:1B:1C:1D:1E:1F\r\n\
+        a=rtpmap:102 H264/90000\r\na=fmtp:102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f\r\n";
+
+/// Exercise the actual WHEP handler with a camera fixture and a client
+/// that only offers H.264. The response must not advertise HEVC.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn webrtc_h264_only_receiver_falls_back() {
+    let (server, feeder) = h265_source(LiveSettings::default()).await;
+    let addr = server.local_addr();
+    let response = whep(addr, AVC_OFFER).await;
+    feeder.abort();
+    server.shutdown().await;
+    assert!(response.starts_with("HTTP/1.1 201"), "{response}");
+    assert!(response.contains("a=rtpmap:102 H264/90000"), "{response}");
+    assert!(!response.contains("H265/90000"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn webrtc_checks_the_selected_stream_limit() {
+    let (server, feeder) = h265_source(LiveSettings::default()).await;
+    let addr = server.local_addr();
+    let url = format!("ws://{addr}/api/v1/cameras/cam/live");
+    let mut viewers = Vec::new();
+    for _ in 0..8 {
+        let mut ws = tokio_tungstenite::connect_async(&url).await.unwrap().0;
+        // Wait for subscription before opening the next viewer.
+        assert!(matches!(next(&mut ws).await, Message::Text(_)));
+        viewers.push(ws);
+    }
+    let offer = AVC_OFFER.replace("SAVPF 102", "SAVPF 96 102")
+        + "a=rtpmap:96 H265/90000\r\na=fmtp:96 level-id=180;profile-id=1;tier-flag=0\r\n";
+    let full = whep(addr, &offer).await;
+    assert!(full.starts_with("HTTP/1.1 503") && full.contains("at most 8"));
+    assert!(!full.to_ascii_lowercase().contains("retry-after:"));
+    // The fallback uses a different tap, even when the direct stream is full.
+    let fallback = post_whep(addr, &offer, "?transcode=h264").await;
+    assert!(fallback.starts_with("HTTP/1.1 201"), "{fallback}");
+    assert!(fallback.contains("a=rtpmap:102 H264/90000"));
+    drop(viewers);
+    feeder.abort();
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forced_avc_requires_sendable_video() {
+    let (server, feeder) = h265_source(LiveSettings::default()).await;
+    let addr = server.local_addr();
+    let offer = AVC_OFFER.replace("SAVPF 102", "SAVPF 96 102")
+        + "a=rtpmap:96 H265/90000\r\na=fmtp:96 level-id=180;profile-id=1;tier-flag=0\r\n";
+    let hevc_only = offer
+        .replace("96 102", "96")
+        .lines()
+        .filter(|line| !line.starts_with("a=rtpmap:102") && !line.starts_with("a=fmtp:102"))
+        .collect::<Vec<_>>()
+        .join("\r\n")
+        + "\r\n";
+    for invalid in [
+        hevc_only,
+        offer.replace("a=recvonly", "a=sendonly"),
+        offer.replace("packetization-mode=1", "packetization-mode=2"),
+    ] {
+        let rejected = post_whep(addr, &invalid, "?transcode=h264").await;
+        assert!(
+            rejected.starts_with("HTTP/1.1 400"),
+            "{}",
+            rejected.lines().next().unwrap()
+        );
+    }
+    feeder.abort();
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bundled_port_zero_video_works_without_transcoding() {
+    let (server, feeder) = h265_source(LiveSettings {
+        transcode: false,
+        ..LiveSettings::default()
+    })
+    .await;
+    let offer=AVC_OFFER.replace("BUNDLE 0","BUNDLE 0 1")
+        .replace("m=video 9 UDP/TLS/RTP/SAVPF 102","m=audio 9 UDP/TLS/RTP/SAVPF 111")
+        .replace("a=rtpmap:102", "a=rtpmap:111 opus/48000/2\r\nm=video 0 UDP/TLS/RTP/SAVPF 96 102\r\n\
+            c=IN IP4 0.0.0.0\r\na=mid:1\r\na=bundle-only\r\na=recvonly\r\na=rtcp-mux\r\na=setup:actpass\r\n\
+            a=rtpmap:96 H265/90000\r\na=fmtp:96 level-id=180;profile-id=1;tier-flag=0\r\na=rtpmap:102");
+    let response = whep(server.local_addr(), &offer).await;
+    assert!(
+        response.starts_with("HTTP/1.1 201") && response.contains("a=rtpmap:96 H265/90000"),
+        "{response}"
+    );
+    assert!(response.contains("a=group:BUNDLE 0 1") && response.contains("a=sendonly"));
+    let rejected = whep(
+        server.local_addr(),
+        &offer
+            .replace("BUNDLE 0 1", "BUNDLE 0")
+            .replace("a=bundle-only\r\n", ""),
+    )
+    .await;
+    assert!(!rejected.starts_with("HTTP/1.1 201"), "{rejected}");
+    feeder.abort();
+    server.shutdown().await;
+}

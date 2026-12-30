@@ -965,9 +965,18 @@ avec la réponse SDP du serveur.
 - `stream=main|sub` : comme pour `/live` ;
 - son : envoyé en Opus quand l'offre contient une piste audio et que le son de
   la caméra est de l'Opus (G.711 converti) ; l'AAC ne passe pas en WebRTC ;
-- caméra H.265 : la vidéo passe par la conversion H.264 (`live.transcode`),
-  car les navigateurs ne reçoivent pas le H.265 en WebRTC ; 503 si la
-  conversion est désactivée ;
+- caméra H.265 : envoi direct si l’offre accepte le profil Main, le palier
+  Main et le niveau de la caméra (jusqu’à 6.0) et si VPS/SPS/PPS sont disponibles.
+  Sinon, ou avec `transcode=h264`, conversion H.264 (503 si désactivée).
+  Le type de charge et le niveau retenus dans la réponse SDP sont vérifiés avant
+  l’envoi. Si les paramètres de la caméra deviennent incompatibles, la session
+  est fermée avant l’envoi de la première image incompatible. Le client doit
+  alors renégocier. Les caméras H.264 restent en envoi direct ;
+- une ligne vidéo de port zéro reste recevable si son MID figure dans le
+  groupe BUNDLE (`max-bundle`) ;
+- sans piste vidéo compatible en émission, la réponse est 400. La limite de
+  8 spectateurs s’applique au flux choisi (direct ou converti), avec une
+  réponse 503 si elle est atteinte ;
 - candidats ICE « host » uniquement (pas de STUN/TURN) : l'adresse locale par
   laquelle le serveur joint le client, une socket UDP à port éphémère par
   spectateur. Le navigateur doit pouvoir joindre le serveur en UDP (réseau
