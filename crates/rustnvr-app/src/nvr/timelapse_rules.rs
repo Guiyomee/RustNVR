@@ -17,7 +17,7 @@
 //! daily ones, at a low priority.
 
 use super::Shared;
-use super::timelapse::{self as daily, STOPPED};
+use super::timelapse::{self as daily, STOPPED, TOO_LONG, attempts_after};
 use rustnvr_api::timelapse::{COVER, DIR, Job, period_days, period_name, rule_dir, rule_job};
 use rustnvr_core::timelapse::{ON_DEMAND_ID, TimelapsePeriod, TimelapseRule, TimelapseStyle};
 use rustnvr_core::{CameraId, NvrEvent, TimelapseReady};
@@ -33,6 +33,9 @@ use tracing::{debug, info, warn};
 /// Folder of the pictures of a rule, and the mark of a day taken.
 const PICTURES: &str = "pictures";
 const DONE: &str = "done";
+/// Mark of a day whose pictures took too long: only taken again when asked
+/// from the interface.
+const GIVEN_UP: &str = "given-up";
 /// A day is taken this long after the end of its hours (its last segment
 /// closed).
 const MARGIN_MS: i64 = 15 * 60_000;
@@ -273,7 +276,7 @@ async fn run_ffmpeg(
     };
     let status = tokio::time::timeout(FFMPEG_TIMEOUT, work)
         .await
-        .map_err(|_| "conversion trop longue".to_owned())?
+        .map_err(|_| TOO_LONG.to_owned())?
         .map_err(|e| format!("FFmpeg interrompu : {e}"))?;
     let stderr = errors.await.unwrap_or_default();
     if status.success() {
@@ -429,19 +432,28 @@ fn day_over(rule: &TimelapseRule, day: jiff::civil::Date) -> bool {
     window(rule, day).is_some_and(|(_, end)| end + MARGIN_MS <= now_ms())
 }
 
+/// Whether the pictures of the day folder `dir` took too long before.
+fn given_up(dir: &Path) -> bool {
+    dir.join(GIVEN_UP).is_file()
+}
+
 /// Takes the pictures of `rule` on `day` into `home` if not done yet; how
-/// many there are.
+/// many there are. A day given up on is only taken again with `asked`.
 async fn take_day(
     shared: &Shared,
     camera: &CameraId,
     rule: &TimelapseRule,
     day: jiff::civil::Date,
     home: &Path,
+    asked: bool,
     progress: &mut (dyn FnMut(f64) + Send),
 ) -> Result<usize, String> {
     let dir = home.join(PICTURES).join(day.to_string());
     if dir.join(DONE).is_file() {
         return Ok(pictures_of(&dir).len());
+    }
+    if !asked && given_up(&dir) {
+        return Err(TOO_LONG.to_owned());
     }
     let db = shared
         .database
@@ -513,6 +525,9 @@ async fn take_day(
         )
         .await;
         let _ = tokio::fs::remove_file(&list_path).await;
+        if result.as_ref().is_err_and(|e| e == TOO_LONG) {
+            let _ = tokio::fs::write(dir.join(GIVEN_UP), b"").await;
+        }
         result?;
     }
     tokio::fs::write(
@@ -537,12 +552,14 @@ async fn rule_of(shared: &Shared, camera: &CameraId, rule: &str) -> Option<Timel
 
 /// Makes the video `name` of `rule` of `camera` (replacing it), from the
 /// days of its period up to yesterday, and announces it. Where it is goes
-/// to the API while it is made, and why it failed if it does.
+/// to the API while it is made, and why it failed if it does. `asked`: from
+/// the interface, the days given up on are taken again.
 pub(super) async fn make(
     shared: &Shared,
     camera: &CameraId,
     rule: &TimelapseRule,
     name: &str,
+    asked: bool,
 ) -> Result<PathBuf, String> {
     let key = rule_job(&rule.id, name);
     daily::report(shared, camera, &key, Some(Job::Waiting));
@@ -550,7 +567,7 @@ pub(super) async fn make(
     let id = daily::NEXT_JOB.fetch_add(1, Ordering::Relaxed);
     daily::running().insert((camera.to_string(), key.clone()), (id, token.clone()));
     let result = tokio::select! {
-        r = make_it(shared, camera, rule, name, &key) => r,
+        r = make_it(shared, camera, rule, name, &key, asked) => r,
         () = token.cancelled() => Err(STOPPED.to_owned()),
     };
     {
@@ -596,6 +613,7 @@ async fn make_it(
     rule: &TimelapseRule,
     name: &str,
     key: &str,
+    asked: bool,
 ) -> Result<PathBuf, String> {
     if !shared.ffmpeg_ok {
         return Err("FFmpeg indisponible".to_owned());
@@ -642,7 +660,7 @@ async fn make_it(
         if !day_over(rule, *day) {
             continue;
         }
-        if let Err(e) = take_day(shared, camera, rule, *day, &home, &mut progress).await {
+        if let Err(e) = take_day(shared, camera, rule, *day, &home, asked, &mut progress).await {
             warn!(camera = %camera, rule = %rule.id, day = %day, error = %e, "time-lapse pictures not taken");
             problem.get_or_insert(e);
         }
@@ -774,7 +792,7 @@ pub(super) async fn make_now(
         Some(Job::Waiting),
     );
     tokio::spawn(async move {
-        if let Err(e) = make(&shared, &camera, &rule, &name).await
+        if let Err(e) = make(&shared, &camera, &rule, &name, true).await
             && e != STOPPED
         {
             warn!(camera = %camera, rule = %rule.id, video = %name, error = %e, "time-lapse not made");
@@ -829,7 +847,7 @@ pub(super) async fn make_once(
             }
         };
         clear(&shared);
-        if let Err(e) = make(&shared, &camera, &rule, &name).await
+        if let Err(e) = make(&shared, &camera, &rule, &name, true).await
             && e != STOPPED
         {
             warn!(camera = %camera, video = %name, error = %e, "time-lapse on demand not made");
@@ -988,7 +1006,8 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
                         let take = async {
                             match daily::ONE_AT_A_TIME.acquire().await {
                                 Ok(_permit) => {
-                                    take_day(&shared, camera, rule, day, &home, &mut |_| {}).await
+                                    take_day(&shared, camera, rule, day, &home, false, &mut |_| {})
+                                        .await
                                 }
                                 Err(e) => Err(e.to_string()),
                             }
@@ -999,7 +1018,8 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
                         };
                         if let Err(e) = taken {
                             warn!(camera = %camera, rule = %rule.id, day = %day, error = %e, "time-lapse pictures not taken");
-                            *failed.entry(key).or_default() += 1;
+                            let used = failed.entry(key).or_default();
+                            *used = attempts_after(&e, *used, ATTEMPTS);
                         }
                     }
                     // The video of the period ending that day.
@@ -1015,17 +1035,14 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
                     }
                     let made = tokio::select! {
                         () = cancel.cancelled() => return,
-                        m = make(&shared, camera, rule, &name) => m,
+                        m = make(&shared, camera, rule, &name, false) => m,
                     };
-                    match made {
-                        Err(e) if e == STOPPED => {
-                            failed.insert(key, ATTEMPTS);
-                        }
-                        Err(e) => {
+                    if let Err(e) = made {
+                        if e != STOPPED {
                             warn!(camera = %camera, rule = %rule.id, video = %name, error = %e, "time-lapse not made");
-                            *failed.entry(key).or_default() += 1;
                         }
-                        Ok(_) => {}
+                        let used = failed.entry(key).or_default();
+                        *used = attempts_after(&e, *used, ATTEMPTS);
                     }
                 }
             }
