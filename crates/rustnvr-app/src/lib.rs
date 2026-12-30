@@ -13,5 +13,6 @@ pub mod mcp_store;
 pub mod mqtt_store;
 pub mod nvr;
 pub mod storage_store;
+pub mod texts;
 
 pub use nvr::Nvr;

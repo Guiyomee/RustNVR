@@ -10,6 +10,7 @@ import { Button } from '../ui/Button'
 import { Badge } from '../ui/Card'
 import { ErrorState, LoadingState } from '../ui/States'
 import { t } from '../../lib/i18n'
+import { SaveBar } from '../ui/Unsaved'
 
 const inputCls = 'mt-1 h-9 w-full rounded-md border border-line bg-bg-2 px-3 text-sm text-fg outline-none focus:border-accent disabled:opacity-60'
 
@@ -310,14 +311,14 @@ export function MqttSettings() {
       </details>
 
       {error && <p className="rounded-md border border-err/40 bg-err/10 px-3 py-2 text-sm text-err">{error}</p>}
-      <div className="flex flex-wrap items-center gap-3">
+      <SaveBar dirty={form !== null}>
         <Button variant="primary" icon={<Save className="size-4" />} disabledReason={viewerReason ?? problems[0] ?? (form === null ? t('common.noChange') : busy ? t('common.saving') : null)} onClick={() => void save()}>
           {t('mqttSettings.saveAndConnect')}
         </Button>
         <span className="text-xs text-muted">
           {t('mqttSettings.topics')}<code>{f.topic_prefix || 'rustnvr'}/&lt;caméra&gt;/motion</code>, <code>…/status</code>, <code>…/snapshot</code>, <code>…/motion_detection/set</code>{t('mqttSettings.oNOFF')}
         </span>
-      </div>
+      </SaveBar>
     </div>
   )
 }

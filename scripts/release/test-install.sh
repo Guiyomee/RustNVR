@@ -56,6 +56,11 @@ echo "v1; rm -rf /" > /var/lib/rustnvr/update-request
 if bash /usr/local/bin/rustnvr-update --from-request; then echo "ÉCHEC : demande invalide acceptée"; exit 1; fi
 [ ! -e /var/lib/rustnvr/update-request ] || { echo "ÉCHEC : demande invalide gardée"; exit 1; }
 grep -q '^state=failed' /var/lib/rustnvr-update/status || { echo "ÉCHEC : état de la demande invalide"; exit 1; }
+# Nor an older version, still published: its install.sh would run as root.
+as_rustnvr 'echo v2026.12.01 > /var/lib/rustnvr/update-request'
+if bash /usr/local/bin/rustnvr-update --from-request; then echo "ÉCHEC : version plus ancienne acceptée"; exit 1; fi
+grep -q 'plus ancienne' /var/lib/rustnvr-update/log || { echo "ÉCHEC : raison du refus absente"; exit 1; }
+[ ! -e /var/lib/rustnvr/update-request ] || { echo "ÉCHEC : demande plus ancienne gardée"; exit 1; }
 ln -s /etc/shadow /var/lib/rustnvr/update-request
 if bash /usr/local/bin/rustnvr-update --from-request; then echo "ÉCHEC : lien symbolique accepté"; exit 1; fi
 [ ! -e /var/lib/rustnvr/update-request ] && [ ! -L /var/lib/rustnvr/update-request ] || { echo "ÉCHEC : lien symbolique gardé"; exit 1; }

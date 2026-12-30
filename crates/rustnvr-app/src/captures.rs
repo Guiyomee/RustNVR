@@ -369,6 +369,8 @@ mod tests {
                 zone: None,
                 plate: None,
                 plate_owner: None,
+                by_camera: false,
+                parked: false,
             }],
             kept: vec!["person".into()],
         }

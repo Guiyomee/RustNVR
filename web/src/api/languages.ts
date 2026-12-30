@@ -36,10 +36,14 @@ export function fetchServedLanguage(code: string): Promise<Record<string, string
   return getJson<Record<string, string>>(`/lang/${encodeURIComponent(code)}.json`)
 }
 
-/** The translation files of the server (none when it cannot be reached; the public demo has no server). */
-export async function fetchLanguages(): Promise<Languages['languages']> {
-  if (DEMO_SITE) return []
-  return (await getJson<Languages>('/api/v1/languages'))?.languages ?? []
+/**
+ * The translation files of the server and its own language (none when it
+ * cannot be reached; the public demo has no server).
+ */
+export async function fetchLanguages(): Promise<Languages> {
+  if (DEMO_SITE) return { languages: [], server: null }
+  const found = await getJson<Languages>('/api/v1/languages')
+  return { languages: found?.languages ?? [], server: found?.server ?? null }
 }
 
 /** The texts of one of them (key → text), or `null`. */

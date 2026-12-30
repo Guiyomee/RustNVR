@@ -278,9 +278,10 @@ impl EventSelectionBody {
             None | Some("") => None,
             Some("motion") => Some(rustnvr_core::EventKind::Motion),
             Some("manual") => Some(rustnvr_core::EventKind::Manual),
+            Some("camera") => Some(rustnvr_core::EventKind::Camera),
             Some(other) => {
                 return Err(ApiError::bad_request(format!(
-                    "unknown event kind `{other}` (motion, manual)"
+                    "unknown event kind `{other}` (motion, manual, camera)"
                 )));
             }
         };

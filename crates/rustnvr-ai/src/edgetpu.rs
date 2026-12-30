@@ -343,6 +343,8 @@ impl EdgeTpuDetector {
                     zone: None,
                     plate: None,
                     plate_owner: None,
+                    by_camera: false,
+                    parked: false,
                 })
             })
             .collect())

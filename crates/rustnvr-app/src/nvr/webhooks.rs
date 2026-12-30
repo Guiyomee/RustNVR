@@ -10,11 +10,15 @@
 //! its caption). These three share one message (title, text, colour),
 //! written as a Discord embed and rendered for each service when sent.
 //!
+//! These messages are in the language of RustNVR (`crate::texts::Words`,
+//! keys `notifications.*`); RustNVR's JSON is the same in every language.
+//!
 //! Each webhook has its own bounded queue, served by its own task: a slow or
 //! unreachable address delays neither the NVR nor the other webhooks.
 //! Addresses may carry tokens: only their host is logged.
 
 use super::Shared;
+use crate::texts::Words;
 use base64::Engine as _;
 use bytes::Bytes;
 use rustnvr_api::{ControlError, WebhookTestResult};
@@ -39,10 +43,14 @@ use tracing::{info, warn};
 /// a warning).
 const QUEUE: usize = 50;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// A video (up to 9 MB) takes longer to send than a message.
+const CLIP_TIMEOUT: Duration = Duration::from_secs(60);
 /// A failed call is tried once more after…
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 /// Events followed at the same time, at most (older ones forgotten).
 const FOLLOWED: usize = 500;
+/// The last ended events are remembered: they may still come again.
+const LATE_EVENTS: i64 = 50;
 
 /// Name of the picture attached to Discord, ntfy and Telegram messages.
 const DISCORD_PICTURE: &str = "evenement.jpg";
@@ -72,6 +80,9 @@ enum Body {
         payload: Value,
         mp4: Bytes,
         delivery: Delivery,
+        /// Sent in its place when it cannot be (the webhook got no other
+        /// message about the event: `clip_only`).
+        alert: Option<Box<Body>>,
     },
 }
 
@@ -148,10 +159,26 @@ fn cut(text: &str, max: usize) -> String {
 fn message(
     hook: &WebhookConfig,
     kind: WebhookEvent,
-    mut payload: Value,
+    payload: Value,
     jpeg: Option<Bytes>,
     vars: &[(&'static str, String)],
 ) -> Body {
+    let (payload, delivery) = customized(hook, kind, payload, vars);
+    Body::Message {
+        payload,
+        jpeg,
+        delivery,
+    }
+}
+
+/// `payload` with the title and text chosen for `kind`, if any, and how it
+/// is delivered.
+fn customized(
+    hook: &WebhookConfig,
+    kind: WebhookEvent,
+    mut payload: Value,
+    vars: &[(&'static str, String)],
+) -> (Value, Delivery) {
     let chosen = hook.messages.get(&kind);
     if let Some(m) = chosen {
         let embed = &mut payload["embeds"][0];
@@ -163,18 +190,15 @@ fn message(
             embed["description"] = cut(render(text.trim(), vars).trim(), 4000).into();
         }
     }
-    Body::Message {
-        payload,
-        jpeg,
-        delivery: Delivery {
-            priority: chosen.and_then(|m| m.priority),
-            silent: chosen.is_some_and(|m| m.silent),
-        },
-    }
+    let delivery = Delivery {
+        priority: chosen.and_then(|m| m.priority),
+        silent: chosen.is_some_and(|m| m.silent),
+    };
+    (payload, delivery)
 }
 
 /// `{heure}` and `{date}` of `at_ms`, in the server's local time.
-fn when_vars(at_ms: i64) -> Vars {
+fn when_vars(w: &Words, at_ms: i64) -> Vars {
     let local = jiff::Timestamp::from_millisecond(at_ms)
         .map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()));
     let format = |f: &str| {
@@ -183,35 +207,64 @@ fn when_vars(at_ms: i64) -> Vars {
             .map(|t| t.strftime(f).to_string())
             .unwrap_or_default()
     };
-    vec![("heure", format("%H:%M:%S")), ("date", format("%d/%m/%Y"))]
+    let date = w.fill(
+        "notifications.date",
+        &[
+            ("day", &format("%d")),
+            ("month", &format("%m")),
+            ("year", &format("%Y")),
+        ],
+    );
+    vec![("heure", format("%H:%M:%S")), ("date", date)]
 }
 
 /// An object for a message: `Voiture 92 %`, with its plate when read
-/// (`Voiture 92 % (AB123CD)`).
-fn object_text(o: &rustnvr_core::DetectedObject) -> String {
+/// (`Voiture 92 % (AB123CD)`); `Personne (caméra)` when the camera detected
+/// it itself; `Voiture (garée)`, `Camion (garé)` for a parked vehicle.
+fn object_text(w: &Words, o: &rustnvr_core::DetectedObject) -> String {
+    let name = w.object(&o.label);
+    if o.by_camera {
+        return w.fill("notifications.byTheCamera", &[("object", &name)]);
+    }
+    if o.parked {
+        let key = match o.label.as_str() {
+            "car" | "motorcycle" => "notifications.parkedFeminine",
+            _ => "notifications.parked",
+        };
+        return w.fill(key, &[("object", &name)]);
+    }
     let plate = match (o.plate.as_deref(), o.plate_owner.as_deref()) {
         (Some(p), Some(owner)) => format!(" ({p}, {owner})"),
         (Some(p), None) => format!(" ({p})"),
         _ => String::new(),
     };
-    format!(
-        "{} {:.0} %{plate}",
-        object_name(&o.label),
-        f64::from(o.score) * 100.0
-    )
+    let score = format!("{:.0}", f64::from(o.score) * 100.0);
+    w.fill(
+        "notifications.objectScore",
+        &[("object", &name), ("score", &score)],
+    ) + &plate
+}
+
+/// What started an event without object: the motion, the camera itself or
+/// someone (a manual event).
+fn trigger_text(w: &Words, event: &DetectionEvent) -> String {
+    w.get(match event.kind {
+        rustnvr_core::EventKind::Manual => "notifications.manualEvent",
+        rustnvr_core::EventKind::Camera => "notifications.cameraDetection",
+        _ => "notifications.motion",
+    })
 }
 
 /// Variables of a call about an event.
-fn event_vars(event: &DetectionEvent, camera_name: &str) -> Vars {
+fn event_vars(w: &Words, event: &DetectionEvent, camera_name: &str) -> Vars {
     let objet = match event.objects.first() {
-        Some(o) => object_name(&o.label).to_owned(),
-        None if event.kind == rustnvr_core::EventKind::Manual => "Événement manuel".to_owned(),
-        None => "Mouvement".to_owned(),
+        Some(o) => w.object(&o.label),
+        None => trigger_text(w, event),
     };
     let objets = event
         .objects
         .iter()
-        .map(object_text)
+        .map(|o| object_text(w, o))
         .collect::<Vec<_>>()
         .join(" · ");
     let plaque = event
@@ -231,6 +284,7 @@ fn event_vars(event: &DetectionEvent, camera_name: &str) -> Vars {
         ("objets", objets),
         ("plaque", plaque),
         ("zones", event.zones.join(", ")),
+        ("description", event.description.clone().unwrap_or_default()),
         (
             "duree",
             event
@@ -239,7 +293,7 @@ fn event_vars(event: &DetectionEvent, camera_name: &str) -> Vars {
                 .unwrap_or_default(),
         ),
     ];
-    vars.extend(when_vars(event.end_ms.unwrap_or(event.start_ms)));
+    vars.extend(when_vars(w, event.end_ms.unwrap_or(event.start_ms)));
     vars
 }
 
@@ -483,6 +537,7 @@ async fn post(client: &reqwest::Client, hook: &WebhookConfig, body: &Body) -> Re
                 payload,
                 mp4,
                 delivery,
+                ..
             },
         ) => ntfy_request(client, hook, payload, Some((mp4, CLIP_FILE)), *delivery)?,
         (
@@ -491,6 +546,7 @@ async fn post(client: &reqwest::Client, hook: &WebhookConfig, body: &Body) -> Re
                 payload,
                 mp4,
                 delivery,
+                ..
             },
         ) => telegram_video_request(client, hook, payload, mp4, *delivery)?,
         (_, Body::Clip { payload, mp4, .. }) => {
@@ -543,6 +599,10 @@ async fn post(client: &reqwest::Client, hook: &WebhookConfig, body: &Body) -> Re
                 .part("files[0]", picture);
             request.multipart(form)
         }
+    };
+    let request = match body {
+        Body::Clip { .. } => request.timeout(CLIP_TIMEOUT),
+        _ => request,
     };
     let response = request.send().await.map_err(|e| Failure {
         status: None,
@@ -606,24 +666,49 @@ async fn send_calls(mut rx: mpsc::Receiver<Call>, cancel: CancellationToken) {
             _ = cancel.cancelled() => return,
             call = rx.recv() => match call { Some(c) => c, None => return },
         };
-        let mut result = post(&client, &call.hook, &call.body).await;
-        if result.is_err() {
-            tokio::select! {
-                _ = cancel.cancelled() => return,
-                _ = tokio::time::sleep(RETRY_AFTER) => {}
-            }
-            result = post(&client, &call.hook, &call.body).await;
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = deliver(&client, &call, RETRY_AFTER) => {}
         }
-        // Every call is logged, sent or not: whether a notification went
-        // out can be read in the log afterwards.
-        let (what, title) = call.body.summary();
-        match result {
-            Ok(status) => {
-                info!(webhook = %call.hook.name, host = call.hook.host(), status, what, title, "webhook sent")
-            }
-            Err(e) => {
-                warn!(webhook = %call.hook.name, host = call.hook.host(), what, title, error = %e.message, "webhook call failed")
-            }
+    }
+}
+
+/// Makes a call; a video that cannot be sent gives way to its alert.
+async fn deliver(client: &reqwest::Client, call: &Call, retry_after: Duration) {
+    if deliver_body(client, &call.hook, &call.body, retry_after).await {
+        return;
+    }
+    if let Body::Clip {
+        alert: Some(alert), ..
+    } = &call.body
+    {
+        deliver_body(client, &call.hook, alert, retry_after).await;
+    }
+}
+
+/// Posts `body`, once more after a failure; whether it was accepted.
+async fn deliver_body(
+    client: &reqwest::Client,
+    hook: &WebhookConfig,
+    body: &Body,
+    retry_after: Duration,
+) -> bool {
+    let mut result = post(client, hook, body).await;
+    if result.is_err() {
+        tokio::time::sleep(retry_after).await;
+        result = post(client, hook, body).await;
+    }
+    // Every call is logged, sent or not: whether a notification went out
+    // can be read in the log afterwards.
+    let (what, title) = body.summary();
+    match result {
+        Ok(status) => {
+            info!(webhook = %hook.name, host = hook.host(), status, what, title, "webhook sent");
+            true
+        }
+        Err(e) => {
+            warn!(webhook = %hook.name, host = hook.host(), what, title, error = %e.message, "webhook call failed");
+            false
         }
     }
 }
@@ -632,7 +717,46 @@ async fn send_calls(mut rx: mpsc::Receiver<Call>, cancel: CancellationToken) {
 #[derive(Default)]
 struct Sent {
     motion: bool,
-    objects: bool,
+    /// Kinds of objects (labels) already announced: a new one (the person
+    /// found after the dog in a long event) makes another « objects » call.
+    objects: Vec<String>,
+    /// Its end was announced. An event may come again after its end, when
+    /// its picture or its objects are late.
+    ended: bool,
+    /// Webhooks (their queue key) its video is being made for.
+    clips: Vec<String>,
+}
+
+/// Forgets events once more than [`FOLLOWED`] are kept: the ended ones,
+/// but for the latest (`now_id`: the event that comes).
+fn forget_old(sent: &mut HashMap<i64, Sent>, now_id: i64) {
+    if sent.len() <= FOLLOWED {
+        return;
+    }
+    sent.retain(|id, s| !s.ended || *id > now_id.saturating_sub(LATE_EVENTS));
+    if sent.len() > FOLLOWED {
+        sent.clear();
+    }
+}
+
+/// The kinds of `objects` not in `announced` yet (added there).
+fn new_kinds(announced: &mut Vec<String>, objects: &[rustnvr_core::DetectedObject]) -> Vec<String> {
+    let mut new = Vec::new();
+    // A parked vehicle is not news.
+    for o in objects.iter().filter(|o| o.counts()) {
+        if !announced.contains(&o.label) {
+            announced.push(o.label.clone());
+            new.push(o.label.clone());
+        }
+    }
+    new
+}
+
+/// Whether `hook` gets the « objects » call that announces the kinds
+/// `fresh`: with an object filter, only when one of them is in it (a hook
+/// for people is not called again because a dog joined).
+fn wants_kinds(hook: &WebhookConfig, fresh: &[String]) -> bool {
+    hook.objects.is_empty() || fresh.iter().any(|l| hook.objects.contains(l))
 }
 
 /// Whether the schedule of `hook` covers `at_ms` (local time of the
@@ -657,12 +781,13 @@ fn wanted(hook: &WebhookConfig, kind: WebhookEvent, event: &DetectionEvent) -> b
     if hook.objects.is_empty() {
         return true;
     }
-    // With an object filter: only calls about one of these objects.
+    // With an object filter: only calls about one of these objects (a
+    // parked vehicle is not one).
     kind != WebhookEvent::Motion
         && event
             .objects
             .iter()
-            .any(|o| hook.objects.contains(&o.label))
+            .any(|o| o.counts() && hook.objects.contains(&o.label))
 }
 
 /// JSON sent when a time-lapse video is ready.
@@ -692,12 +817,13 @@ fn kind_name(kind: WebhookEvent) -> &'static str {
         WebhookEvent::Ai => "ai",
         WebhookEvent::Clip => "clip",
         WebhookEvent::Timelapse => "timelapse",
+        WebhookEvent::Description => "description",
     }
 }
 
 /// JSON sent for `event`.
 fn body(kind: &str, event: &DetectionEvent, camera_name: &str, image: Option<&[u8]>) -> Value {
-    json!({
+    let mut v = json!({
         "type": kind,
         "camera": event.camera.as_str(),
         "camera_name": camera_name,
@@ -715,7 +841,12 @@ fn body(kind: &str, event: &DetectionEvent, camera_name: &str, image: Option<&[u
             base64::engine::general_purpose::STANDARD.encode(jpeg)
         )),
         "rustnvr": rustnvr_core::release_version(),
-    })
+    });
+    // The sentence of the vision model, when it is already there.
+    if let Some(d) = &event.description {
+        v["event"]["description"] = d.as_str().into();
+    }
+    v
 }
 
 /// JSON sent when the clip of `event` is ready: the event, then the clip.
@@ -727,33 +858,6 @@ fn clip_body(event: &DetectionEvent, camera_name: &str, url: &str, bytes: u64) -
         o.insert("clip_bytes".into(), bytes.into());
     }
     v
-}
-
-/// French name of the usual object labels (the others stay in English).
-fn object_name(label: &str) -> &str {
-    match label {
-        "person" => "Personne",
-        "car" => "Voiture",
-        "truck" => "Camion",
-        "bus" => "Bus",
-        "motorcycle" => "Moto",
-        "bicycle" => "Vélo",
-        "boat" => "Bateau",
-        "train" => "Train",
-        "airplane" => "Avion",
-        "dog" => "Chien",
-        "cat" => "Chat",
-        "bird" => "Oiseau",
-        "horse" => "Cheval",
-        "sheep" => "Mouton",
-        "cow" => "Vache",
-        "bear" => "Ours",
-        "backpack" => "Sac à dos",
-        "handbag" => "Sac à main",
-        "suitcase" => "Valise",
-        "umbrella" => "Parapluie",
-        other => other,
-    }
 }
 
 /// « 45 s », « 2 min 05 s », « 1 h 02 min ».
@@ -769,6 +873,7 @@ fn duration_text(ms: i64) -> String {
 /// Discord message (`payload_json`) for `event`; the embed shows the
 /// attached picture when `with_picture`.
 fn discord_payload(
+    w: &Words,
     kind: &str,
     event: &DetectionEvent,
     camera_name: &str,
@@ -777,25 +882,22 @@ fn discord_payload(
     let objects = event
         .objects
         .iter()
-        .map(object_text)
+        .map(|o| object_text(w, o))
         .collect::<Vec<_>>()
         .join(" · ");
     let (title, color, at_ms) = match kind {
-        "motion" if event.kind == rustnvr_core::EventKind::Manual => (
-            format!("Événement manuel · {camera_name}"),
-            0xF5_9E_0B,
-            event.start_ms,
-        ),
         "motion" => (
-            format!("Mouvement · {camera_name}"),
+            format!("{} · {camera_name}", trigger_text(w, event)),
             0xF5_9E_0B,
             event.start_ms,
         ),
         "objects" => {
             let first = event
                 .objects
-                .first()
-                .map_or("Objet", |o| object_name(&o.label));
+                .iter()
+                .find(|o| o.counts())
+                .or(event.objects.first())
+                .map_or_else(|| w.get("notifications.object"), |o| w.object(&o.label));
             (
                 format!("{first} · {camera_name}"),
                 0x3B_82_F6,
@@ -803,32 +905,43 @@ fn discord_payload(
             )
         }
         "end" => (
-            format!("Fin de l'événement · {camera_name}"),
+            w.fill("notifications.endTitle", &[("camera", camera_name)]),
             0x6B_72_80,
             event.end_ms.unwrap_or(event.start_ms),
         ),
-        _ => ("Essai RustNVR".to_owned(), 0x22_C5_5E, event.start_ms),
+        "description" => (
+            w.fill("notifications.descriptionTitle", &[("camera", camera_name)]),
+            0x8B_5C_F6,
+            event.start_ms,
+        ),
+        _ => (w.get("notifications.testTitle"), 0x22_C5_5E, event.start_ms),
     };
     let mut lines = Vec::new();
     if kind == "test" {
-        lines.push("Le webhook fonctionne : les événements arriveront ici.".to_owned());
+        lines.push(w.get("notifications.testText"));
+    }
+    if let Some(d) = &event.description {
+        lines.push(format!("*{d}*"));
     }
     if !objects.is_empty() {
         lines.push(objects);
     }
     if !event.zones.is_empty() {
-        lines.push(format!("Zones : {}", event.zones.join(", ")));
+        lines.push(w.fill("notifications.zones", &[("zones", &event.zones.join(", "))]));
     }
     if let (Some(end), "end") = (event.end_ms, kind) {
-        lines.push(format!("Durée : {}", duration_text(end - event.start_ms)));
+        lines.push(w.fill(
+            "notifications.duration",
+            &[("duration", &duration_text(end - event.start_ms))],
+        ));
     }
     let footer = if kind == "test" {
         format!("RustNVR {}", rustnvr_core::release_version())
     } else {
         format!(
-            "RustNVR {} · événement {}",
+            "RustNVR {} · {}",
             rustnvr_core::release_version(),
-            event.id
+            w.fill("notifications.event", &[("id", &event.id.to_string())])
         )
     };
     let mut embed = json!({
@@ -853,6 +966,7 @@ fn discord_payload(
 /// What to post to `hook` for `event`: a message for Discord, ntfy and
 /// Telegram, RustNVR's JSON otherwise.
 fn request(
+    w: &Words,
     hook: &WebhookConfig,
     kind: &str,
     event: &DetectionEvent,
@@ -864,14 +978,15 @@ fn request(
         let call = match kind {
             "objects" => WebhookEvent::Objects,
             "end" => WebhookEvent::End,
+            "description" => WebhookEvent::Description,
             _ => WebhookEvent::Motion,
         };
         message(
             hook,
             call,
-            discord_payload(kind, event, camera_name, jpeg.is_some()),
+            discord_payload(w, kind, event, camera_name, jpeg.is_some()),
             jpeg.cloned(),
-            &event_vars(event, camera_name),
+            &event_vars(w, event, camera_name),
         )
     } else {
         Body::Json(body(kind, event, camera_name, jpeg.map(|b| &b[..])))
@@ -926,12 +1041,12 @@ struct CrossingCall<'a> {
 }
 
 /// « dans le sens de la flèche » or « dans l'autre sens ».
-fn direction_text(forward: bool) -> &'static str {
-    if forward {
-        "dans le sens de la flèche"
+fn direction_text(w: &Words, forward: bool) -> String {
+    w.get(if forward {
+        "notifications.withTheArrow"
     } else {
-        "dans l'autre sens"
-    }
+        "notifications.againstTheArrow"
+    })
 }
 
 /// JSON sent for a crossing.
@@ -981,32 +1096,44 @@ fn discord_message(
     payload
 }
 
+/// What crossed a line: the object seen there, if any.
+fn crosser_text(w: &Words, c: &CrossingCall<'_>) -> String {
+    c.object
+        .map_or_else(|| w.get("notifications.crossing"), |o| w.object(o))
+}
+
 /// Variables of a crossing.
-fn crossing_vars(c: &CrossingCall<'_>) -> Vars {
+fn crossing_vars(w: &Words, c: &CrossingCall<'_>) -> Vars {
     let mut vars = vec![
         ("camera", c.camera_name.to_owned()),
         ("ligne", c.line.to_owned()),
-        ("sens", direction_text(c.forward).to_owned()),
+        ("sens", direction_text(w, c.forward)),
         ("compte", c.today.to_string()),
-        ("objet", c.object.map_or("Passage", object_name).to_owned()),
+        ("objet", crosser_text(w, c)),
     ];
-    vars.extend(when_vars(c.at_ms));
+    vars.extend(when_vars(w, c.at_ms));
     vars
 }
 
 /// Discord message for a crossing.
-fn crossing_discord(c: &CrossingCall<'_>, with_picture: bool) -> Value {
-    let what = c.object.map_or("Passage", object_name);
-    let passages = if c.today > 1 { "passages" } else { "passage" };
+fn crossing_discord(w: &Words, c: &CrossingCall<'_>, with_picture: bool) -> Value {
+    let crossed = w.fill(
+        "notifications.crossed",
+        &[
+            ("line", c.line),
+            ("direction", &direction_text(w, c.forward)),
+        ],
+    );
+    let today = if c.today > 1 {
+        "notifications.crossingsToday"
+    } else {
+        "notifications.crossingToday"
+    };
+    let today = w.fill(today, &[("count", &c.today.to_string())]);
     discord_message(
-        format!("{what} · {} · {}", c.line, c.camera_name),
+        format!("{} · {} · {}", crosser_text(w, c), c.line, c.camera_name),
         0x8B_5C_F6,
-        format!(
-            "Ligne « {} » franchie {}.\nAujourd'hui : {} {passages}.",
-            c.line,
-            direction_text(c.forward),
-            c.today
-        ),
+        format!("{crossed}\n{today}"),
         c.at_ms,
         with_picture,
     )
@@ -1028,38 +1155,35 @@ fn storage_body(destination: &str, name: &str, problem: Option<&str>, at_ms: i64
 }
 
 /// Variables of a change of a destination.
-fn storage_vars(name: &str, problem: Option<&str>, at_ms: i64) -> Vars {
+fn storage_vars(w: &Words, name: &str, problem: Option<&str>, at_ms: i64) -> Vars {
+    let etat = if problem.is_some() {
+        "notifications.storageDegraded"
+    } else {
+        "notifications.storageBack"
+    };
     let mut vars = vec![
         ("stockage", name.to_owned()),
-        (
-            "etat",
-            if problem.is_some() {
-                "dégradé"
-            } else {
-                "rétabli"
-            }
-            .to_owned(),
-        ),
-        ("erreur", problem.unwrap_or_default().to_owned()),
+        ("etat", w.get(etat)),
+        ("erreur", problem.map(|p| w.problem(p)).unwrap_or_default()),
     ];
-    vars.extend(when_vars(at_ms));
+    vars.extend(when_vars(w, at_ms));
     vars
 }
 
 /// Discord message when a destination changes state.
-fn storage_discord(name: &str, problem: Option<&str>, at_ms: i64) -> Value {
+fn storage_discord(w: &Words, name: &str, problem: Option<&str>, at_ms: i64) -> Value {
     match problem {
         Some(problem) => discord_message(
-            format!("Stockage dégradé · {name}"),
+            w.fill("notifications.storageDegradedTitle", &[("storage", name)]),
             0xEF_44_44,
-            problem.to_owned(),
+            w.problem(problem),
             at_ms,
             false,
         ),
         None => discord_message(
-            format!("Stockage rétabli · {name}"),
+            w.fill("notifications.storageBackTitle", &[("storage", name)]),
             0x22_C5_5E,
-            "La destination est de nouveau utilisable.".to_owned(),
+            w.get("notifications.storageBackText"),
             at_ms,
             false,
         ),
@@ -1378,67 +1502,99 @@ fn recording_body(change: &RecordingChange, camera_name: &str, at_ms: i64) -> Va
 }
 
 /// Variables of the recording of a camera failing or working again.
-fn recording_vars(change: &RecordingChange, camera_name: &str, at_ms: i64) -> Vars {
+fn recording_vars(w: &Words, change: &RecordingChange, camera_name: &str, at_ms: i64) -> Vars {
     let (etat, error, failed_for, errors) = match change {
-        RecordingChange::Failed { error, .. } => ("en erreur", error.as_str(), None, 1),
+        RecordingChange::Failed { error, .. } => {
+            ("notifications.recordingFailed", w.problem(error), None, 1)
+        }
         RecordingChange::Back {
             failed_for, errors, ..
-        } => ("rétabli", "", Some(failed_for), *errors),
+        } => (
+            "notifications.recordingBack",
+            String::new(),
+            Some(*failed_for),
+            *errors,
+        ),
     };
     let mut vars = vec![
         ("camera", camera_name.to_owned()),
-        ("etat", etat.to_owned()),
-        ("erreur", error.to_owned()),
+        ("etat", w.get(etat)),
+        ("erreur", error),
         ("echecs", errors.to_string()),
         (
             "duree",
             failed_for
-                .map(|d| duration_text(i64::try_from(d.as_millis()).unwrap_or(i64::MAX)))
+                .map(|d| duration_text(millis(d)))
                 .unwrap_or_default(),
         ),
     ];
-    vars.extend(when_vars(at_ms));
+    vars.extend(when_vars(w, at_ms));
     vars
 }
 
 /// Discord message when the recording of a camera fails or works again.
-fn recording_discord(change: &RecordingChange, camera_name: &str, at_ms: i64) -> Value {
+fn recording_discord(w: &Words, change: &RecordingChange, camera_name: &str, at_ms: i64) -> Value {
     match change {
         RecordingChange::Failed { error, .. } => discord_message(
-            format!("Erreur d'enregistrement · {camera_name}"),
+            w.fill(
+                "notifications.recordingFailedTitle",
+                &[("camera", camera_name)],
+            ),
             0xEF_44_44,
-            format!("L'enregistrement a échoué : {error}\nRustNVR réessaie tout seul."),
+            w.fill(
+                "notifications.recordingFailedText",
+                &[("error", &w.problem(error))],
+            ),
             at_ms,
             false,
         ),
         RecordingChange::Back {
             failed_for, errors, ..
-        } => discord_message(
-            format!("Enregistrement rétabli · {camera_name}"),
-            0x22_C5_5E,
-            format!(
-                "De nouveau enregistrée après {} ({errors} échec{}).",
-                duration_text(i64::try_from(failed_for.as_millis()).unwrap_or(i64::MAX)),
-                if *errors > 1 { "s" } else { "" }
-            ),
-            at_ms,
-            false,
-        ),
+        } => {
+            let text = if *errors > 1 {
+                "notifications.recordingBackTextMany"
+            } else {
+                "notifications.recordingBackText"
+            };
+            discord_message(
+                w.fill(
+                    "notifications.recordingBackTitle",
+                    &[("camera", camera_name)],
+                ),
+                0x22_C5_5E,
+                w.fill(
+                    text,
+                    &[
+                        ("duration", &duration_text(millis(*failed_for))),
+                        ("count", &errors.to_string()),
+                    ],
+                ),
+                at_ms,
+                false,
+            )
+        }
     }
 }
 
-/// How a frozen or covered picture is said.
-fn picture_texts(problem: Option<PictureProblem>) -> (&'static str, &'static str) {
+/// How a frozen, covered or normal again picture is said: its state, the
+/// title and the text of its message.
+fn picture_keys(problem: Option<PictureProblem>) -> (&'static str, &'static str, &'static str) {
     match problem {
         Some(PictureProblem::Frozen) => (
-            "figée",
-            "L'image ne change plus depuis 5 min, alors que la caméra envoie toujours son flux. Redémarrez-la si cela dure.",
+            "notifications.pictureFrozen",
+            "notifications.pictureFrozenTitle",
+            "notifications.pictureFrozenText",
         ),
         Some(PictureProblem::Covered) => (
-            "masquée",
-            "L'image est devenue d'un coup uniforme (noire, blanche ou d'une seule couleur) depuis 1 min : objectif couvert, caméra masquée ou lumière éteinte.",
+            "notifications.pictureCovered",
+            "notifications.pictureCoveredTitle",
+            "notifications.pictureCoveredText",
         ),
-        None => ("rétablie", "L'image est de nouveau normale."),
+        None => (
+            "notifications.pictureBack",
+            "notifications.pictureBackTitle",
+            "notifications.pictureBackText",
+        ),
     }
 }
 
@@ -1464,35 +1620,38 @@ fn picture_body(
 
 /// Variables of the picture of a camera going wrong or right again (those
 /// of « camera offline », for the same custom message).
-fn picture_vars(camera_name: &str, problem: Option<PictureProblem>, at_ms: i64) -> Vars {
-    let (etat, text) = picture_texts(problem);
+fn picture_vars(w: &Words, camera_name: &str, problem: Option<PictureProblem>, at_ms: i64) -> Vars {
+    let (etat, _, text) = picture_keys(problem);
     let mut vars = vec![
         ("camera", camera_name.to_owned()),
-        ("etat", etat.to_owned()),
-        (
-            "erreur",
-            if problem.is_some() { text } else { "" }.to_owned(),
-        ),
+        ("etat", w.get(etat)),
+        ("erreur", problem.map(|_| w.get(text)).unwrap_or_default()),
         ("duree", String::new()),
     ];
-    vars.extend(when_vars(at_ms));
+    vars.extend(when_vars(w, at_ms));
     vars
 }
 
 /// Discord message when the picture of a camera goes wrong or is right again.
-fn picture_discord(camera_name: &str, problem: Option<PictureProblem>, at_ms: i64) -> Value {
-    let (etat, text) = picture_texts(problem);
-    let title = match problem {
-        Some(PictureProblem::Frozen) => format!("Image figée · {camera_name}"),
-        Some(PictureProblem::Covered) => format!("Image masquée · {camera_name}"),
-        None => format!("Image {etat} · {camera_name}"),
-    };
+fn picture_discord(
+    w: &Words,
+    camera_name: &str,
+    problem: Option<PictureProblem>,
+    at_ms: i64,
+) -> Value {
+    let (_, title, text) = picture_keys(problem);
     let colour = if problem.is_some() {
         0xEF_44_44
     } else {
         0x22_C5_5E
     };
-    discord_message(title, colour, text.to_owned(), at_ms, false)
+    discord_message(
+        w.fill(title, &[("camera", camera_name)]),
+        colour,
+        w.get(text),
+        at_ms,
+        false,
+    )
 }
 
 /// Object recognition is reported failing after this many failures in a row.
@@ -1564,43 +1723,44 @@ fn ai_body(change: &AiChange, at_ms: i64) -> Value {
 }
 
 /// Variables of object recognition failing or working again.
-fn ai_vars(change: &AiChange, at_ms: i64) -> Vars {
+fn ai_vars(w: &Words, change: &AiChange, at_ms: i64) -> Vars {
     let mut vars = match change {
         AiChange::Failed { error, failures } => vec![
-            ("etat", "en panne".to_owned()),
+            ("etat", w.get("notifications.aiFailed")),
             ("erreur", error.clone()),
             ("echecs", failures.to_string()),
             ("duree", String::new()),
         ],
         AiChange::Back { failed_for } => vec![
-            ("etat", "rétablie".to_owned()),
+            ("etat", w.get("notifications.aiBack")),
             ("erreur", String::new()),
             ("echecs", String::new()),
             ("duree", duration_text(millis(*failed_for))),
         ],
     };
-    vars.extend(when_vars(at_ms));
+    vars.extend(when_vars(w, at_ms));
     vars
 }
 
 /// Discord message when object recognition fails or works again.
-fn ai_discord(change: &AiChange, at_ms: i64) -> Value {
+fn ai_discord(w: &Words, change: &AiChange, at_ms: i64) -> Value {
     match change {
         AiChange::Failed { error, failures } => discord_message(
-            "IA en panne".to_owned(),
+            w.get("notifications.aiFailedTitle"),
             0xEF_44_44,
-            format!(
-                "La reconnaissance d'objets a échoué {failures} fois de suite : {error}\nLes mouvements sont toujours enregistrés, mais plus aucun objet n'est reconnu."
+            w.fill(
+                "notifications.aiFailedText",
+                &[("count", &failures.to_string()), ("error", error)],
             ),
             at_ms,
             false,
         ),
         AiChange::Back { failed_for } => discord_message(
-            "IA rétablie".to_owned(),
+            w.get("notifications.aiBackTitle"),
             0x22_C5_5E,
-            format!(
-                "La reconnaissance d'objets fonctionne de nouveau, après {} en panne.",
-                duration_text(millis(*failed_for))
+            w.fill(
+                "notifications.aiBackText",
+                &[("duration", &duration_text(millis(*failed_for)))],
             ),
             at_ms,
             false,
@@ -1631,37 +1791,42 @@ fn camera_body(change: &CameraChange, camera_name: &str, at_ms: i64) -> Value {
 }
 
 /// Variables of a camera going offline or coming back.
-fn camera_vars(change: &CameraChange, camera_name: &str, at_ms: i64) -> Vars {
-    let ms = |d: &Duration| i64::try_from(d.as_millis()).unwrap_or(i64::MAX);
+fn camera_vars(w: &Words, change: &CameraChange, camera_name: &str, at_ms: i64) -> Vars {
     let (etat, error, down_for) = match change {
         CameraChange::Offline {
             error, down_for, ..
-        } => ("hors ligne", error.as_deref(), down_for),
-        CameraChange::Online { down_for, .. } => ("rétablie", None, down_for),
+        } => ("notifications.cameraOffline", error.as_deref(), down_for),
+        CameraChange::Online { down_for, .. } => ("notifications.cameraBack", None, down_for),
     };
     let mut vars = vec![
         ("camera", camera_name.to_owned()),
-        ("etat", etat.to_owned()),
+        ("etat", w.get(etat)),
         ("erreur", error.unwrap_or_default().to_owned()),
-        ("duree", duration_text(ms(down_for))),
+        ("duree", duration_text(millis(*down_for))),
     ];
-    vars.extend(when_vars(at_ms));
+    vars.extend(when_vars(w, at_ms));
     vars
 }
 
 /// Discord message when a camera goes offline or comes back.
-fn camera_discord(change: &CameraChange, camera_name: &str, at_ms: i64) -> Value {
-    let ms = |d: &Duration| i64::try_from(d.as_millis()).unwrap_or(i64::MAX);
+fn camera_discord(w: &Words, change: &CameraChange, camera_name: &str, at_ms: i64) -> Value {
     match change {
         CameraChange::Offline {
             down_for, error, ..
         } => {
-            let mut text = format!("Plus d'image depuis {}.", duration_text(ms(down_for)));
+            let mut text = w.fill(
+                "notifications.cameraOfflineText",
+                &[("duration", &duration_text(millis(*down_for)))],
+            );
             if let Some(e) = error {
-                text.push_str(&format!("\nDernière erreur : {e}"));
+                text.push('\n');
+                text.push_str(&w.fill("notifications.lastError", &[("error", e)]));
             }
             discord_message(
-                format!("Caméra hors ligne · {camera_name}"),
+                w.fill(
+                    "notifications.cameraOfflineTitle",
+                    &[("camera", camera_name)],
+                ),
                 0xEF_44_44,
                 text,
                 at_ms,
@@ -1669,16 +1834,25 @@ fn camera_discord(change: &CameraChange, camera_name: &str, at_ms: i64) -> Value
             )
         }
         CameraChange::Online { down_for, .. } => discord_message(
-            format!("Caméra rétablie · {camera_name}"),
+            w.fill("notifications.cameraBackTitle", &[("camera", camera_name)]),
             0x22_C5_5E,
-            format!(
-                "De nouveau en ligne après {} sans image.",
-                duration_text(ms(down_for))
+            w.fill(
+                "notifications.cameraBackText",
+                &[("duration", &duration_text(millis(*down_for)))],
             ),
             at_ms,
             false,
         ),
     }
+}
+
+/// The words of the messages in `language` (files read off the runtime).
+async fn words(shared: &Shared, language: Option<String>) -> Arc<Words> {
+    let dir = shared.lang_dir();
+    tokio::task::spawn_blocking(move || Words::load(language.as_deref(), dir.as_deref()))
+        .await
+        .map(Arc::new)
+        .unwrap_or_default()
 }
 
 /// Follows the events and queues the calls.
@@ -1699,6 +1873,8 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
     // Journeys between cameras, followed here too: an event is known to
     // join one as soon as its objects are, before it is called.
     let mut trips = Trips::default();
+    let mut language = shared.general().language;
+    let mut w = words(&shared, language.clone()).await;
     loop {
         let event = tokio::select! {
             _ = cancel.cancelled() => return,
@@ -1716,6 +1892,7 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
                     | NvrEvent::PictureState { .. }
                     | NvrEvent::EventClip { state: EventClipState::Ready { .. }, .. }
                     | NvrEvent::Timelapse(_)
+                    | NvrEvent::Described { .. }
                     | NvrEvent::StreamState { role: StreamRole::Main, .. })) => Some(e),
                 Ok(_) => continue,
                 Err(RecvError::Lagged(n)) => {
@@ -1772,10 +1949,17 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
         if hooks.iter().all(|h| !h.enabled) {
             continue;
         }
+        // Another language chosen meanwhile: the next messages are in it.
+        let chosen = shared.general().language;
+        if chosen != language {
+            w = words(&shared, chosen.clone()).await;
+            language = chosen;
+        }
         // Clips held for a journey that did not come: sent now.
         for held in held_clips {
             tokio::spawn(send_clip(
                 shared.clone(),
+                w.clone(),
                 held.event,
                 held.camera_name,
                 held.hooks,
@@ -1783,7 +1967,7 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
             ));
         }
         for trip in ended_trips {
-            send_journey(&shared, &hooks, trip, &mut queues, &clip_tx).await;
+            send_journey(&shared, &w, &hooks, trip, &mut queues, &clip_tx).await;
         }
         for change in changes {
             let camera = change.camera();
@@ -1794,9 +1978,9 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
                     message(
                         hook,
                         WebhookEvent::Camera,
-                        camera_discord(&change, &name, at_ms),
+                        camera_discord(&w, &change, &name, at_ms),
                         None,
-                        &camera_vars(&change, &name, at_ms),
+                        &camera_vars(&w, &change, &name, at_ms),
                     )
                 } else {
                     Body::Json(camera_body(&change, &name, at_ms))
@@ -1816,9 +2000,9 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
                     message(
                         hook,
                         WebhookEvent::Recording,
-                        recording_discord(&change, &name, at_ms),
+                        recording_discord(&w, &change, &name, at_ms),
                         None,
-                        &recording_vars(&change, &name, at_ms),
+                        &recording_vars(&w, &change, &name, at_ms),
                     )
                 } else {
                     Body::Json(recording_body(&change, &name, at_ms))
@@ -1836,9 +2020,9 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
                     message(
                         hook,
                         WebhookEvent::Ai,
-                        ai_discord(&change, at_ms),
+                        ai_discord(&w, &change, at_ms),
                         None,
-                        &ai_vars(&change, at_ms),
+                        &ai_vars(&w, &change, at_ms),
                     )
                 } else {
                     Body::Json(ai_body(&change, at_ms))
@@ -1862,6 +2046,21 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
                     .filter(|h| !gets_messages(h) && wanted(h, WebhookEvent::Clip, &event))
                 {
                     queues.push(hook, Body::Json(clip_body(&event, &name, &url, bytes)));
+                }
+                continue;
+            }
+            NvrEvent::Described { event, picture } => {
+                if muted(&shared, &event.camera).await {
+                    continue;
+                }
+                let name = camera_name(&shared, &event.camera).await;
+                for hook in hooks
+                    .iter()
+                    .filter(|h| wanted(h, WebhookEvent::Description, &event))
+                {
+                    // The picture the model was given, as it saw it.
+                    let jpeg = hook.image.then_some(&picture);
+                    queues.push(hook, request(&w, hook, "description", &event, &name, jpeg));
                 }
                 continue;
             }
@@ -1909,9 +2108,9 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
                         message(
                             hook,
                             WebhookEvent::Crossing,
-                            crossing_discord(&call, jpeg.is_some()),
+                            crossing_discord(&w, &call, jpeg.is_some()),
                             jpeg.cloned(),
-                            &crossing_vars(&call),
+                            &crossing_vars(&w, &call),
                         )
                     } else {
                         Body::Json(crossing_body(&call, jpeg.map(|b| &b[..])))
@@ -1928,9 +2127,9 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
                         message(
                             hook,
                             WebhookEvent::Camera,
-                            picture_discord(&name, problem, at_ms),
+                            picture_discord(&w, &name, problem, at_ms),
                             None,
-                            &picture_vars(&name, problem, at_ms),
+                            &picture_vars(&w, &name, problem, at_ms),
                         )
                     } else {
                         Body::Json(picture_body(&camera, &name, problem, at_ms))
@@ -1953,9 +2152,9 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
                         message(
                             hook,
                             WebhookEvent::Storage,
-                            storage_discord(&name, problem.as_deref(), at_ms),
+                            storage_discord(&w, &name, problem.as_deref(), at_ms),
                             None,
-                            &storage_vars(&name, problem.as_deref(), at_ms),
+                            &storage_vars(&w, &name, problem.as_deref(), at_ms),
                         )
                     } else {
                         Body::Json(storage_body(&destination, &name, problem.as_deref(), at_ms))
@@ -1969,21 +2168,26 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
         if muted(&shared, &event.camera).await {
             continue;
         }
-        if sent.len() > FOLLOWED {
-            sent.clear();
-        }
+        forget_old(&mut sent, event.id);
         let state = sent.entry(event.id).or_default();
         let mut kinds = Vec::new();
         if event.has_thumbnail && !state.motion {
             state.motion = true;
             kinds.push(WebhookEvent::Motion);
         }
-        if !event.objects.is_empty() && !state.objects {
-            state.objects = true;
+        // With the picture, after « motion »: what a camera detects itself
+        // is there before the thumbnail (the AI finds its objects after).
+        // Again when a new kind of object joins the event.
+        let fresh = if event.has_thumbnail {
+            new_kinds(&mut state.objects, &event.objects)
+        } else {
+            Vec::new()
+        };
+        if !fresh.is_empty() {
             kinds.push(WebhookEvent::Objects);
         }
-        if event.end_ms.is_some() {
-            sent.remove(&event.id);
+        if event.end_ms.is_some() && !state.ended {
+            state.ended = true;
             kinds.push(WebhookEvent::End);
         }
         if kinds.is_empty() {
@@ -1998,11 +2202,21 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
             let (held, wanting): (Vec<WebhookConfig>, Vec<WebhookConfig>) = hooks
                 .iter()
                 .filter(|h| calls(h) && wants_clip(h, &event) && cooldowns.event(h, &event, now))
+                // Once, even when the event comes again after its end.
+                .filter(|h| {
+                    let key = Queues::key(h);
+                    let new = !state.clips.contains(&key);
+                    if new {
+                        state.clips.push(key);
+                    }
+                    new
+                })
                 .cloned()
                 .partition(|h| h.journeys && arrows.involves(event.camera.as_str()));
             if !wanting.is_empty() {
                 tokio::spawn(send_clip(
                     shared.clone(),
+                    w.clone(),
                     event.clone(),
                     camera_name.clone(),
                     wanting,
@@ -2025,7 +2239,14 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
         for kind in kinds {
             let targets: Vec<&WebhookConfig> = hooks
                 .iter()
-                .filter(|h| calls(h) && wanted(h, kind, &event) && cooldowns.event(h, &event, now))
+                .filter(|h| {
+                    calls(h)
+                        // The video is its only message about the event.
+                        && !video_only(h)
+                        && wanted(h, kind, &event)
+                        && (kind != WebhookEvent::Objects || wants_kinds(h, &fresh))
+                        && cooldowns.event(h, &event, now)
+                })
                 .collect();
             if targets.is_empty() {
                 continue;
@@ -2039,7 +2260,7 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
                 let jpeg = image.as_ref().filter(|_| hook.image);
                 queues.push(
                     hook,
-                    request(hook, kind_name(kind), &event, &camera_name, jpeg),
+                    request(&w, hook, kind_name(kind), &event, &camera_name, jpeg),
                 );
             }
         }
@@ -2152,9 +2373,13 @@ fn trip_duration(trip: &rustnvr_core::journey::JourneyUpdate) -> Option<i64> {
 
 /// The message of a journey (a Discord message, rendered for ntfy and
 /// Telegram).
-fn journey_discord(trip: &rustnvr_core::journey::JourneyUpdate, names: &[String]) -> Value {
+fn journey_discord(
+    w: &Words,
+    trip: &rustnvr_core::journey::JourneyUpdate,
+    names: &[String],
+) -> Value {
     let start = trip.steps.first().map_or(0, |s| s.start_ms);
-    let heure = when_vars(start)
+    let heure = when_vars(w, start)
         .into_iter()
         .find(|(n, _)| *n == "heure")
         .map(|(_, v)| v)
@@ -2162,10 +2387,10 @@ fn journey_discord(trip: &rustnvr_core::journey::JourneyUpdate, names: &[String]
     let mut details = vec![heure];
     match trip.direction {
         Some(rustnvr_core::journey::JourneyDirection::Arrival) => {
-            details.push("arrivée".to_owned())
+            details.push(w.get("notifications.arrival"))
         }
         Some(rustnvr_core::journey::JourneyDirection::Departure) => {
-            details.push("départ".to_owned())
+            details.push(w.get("notifications.departure"))
         }
         None => {}
     }
@@ -2175,7 +2400,7 @@ fn journey_discord(trip: &rustnvr_core::journey::JourneyUpdate, names: &[String]
     json!({
         "username": "RustNVR",
         "embeds": [{
-            "title": format!("🚶 Trajet · {}", object_name(&trip.label)),
+            "title": w.fill("notifications.journeyTitle", &[("object", &w.object(&trip.label))]),
             "description": format!("{}\n{}", names.join(" → "), details.join(" · ")),
             "color": 0x3B_82_F6,
         }],
@@ -2208,6 +2433,7 @@ fn journey_body(trip: &rustnvr_core::journey::JourneyUpdate, names: &[String]) -
 /// message, with its video for those with `clip`.
 async fn send_journey(
     shared: &Arc<Shared>,
+    w: &Words,
     hooks: &[WebhookConfig],
     trip: rustnvr_core::journey::JourneyUpdate,
     queues: &mut Queues,
@@ -2230,7 +2456,7 @@ async fn send_journey(
     for s in &trip.steps {
         names.push(camera_name(shared, &s.camera).await);
     }
-    let payload = journey_discord(&trip, &names);
+    let payload = journey_discord(w, &trip, &names);
     let mut with_video = Vec::new();
     for hook in targets {
         let delivery = delivery_of(hook);
@@ -2293,22 +2519,30 @@ async fn send_journey_clip(
     };
     for hook in hooks {
         let delivery = delivery_of(&hook);
+        let alone = Body::Message {
+            payload: payload.clone(),
+            jpeg: None,
+            delivery,
+        };
         let body = match &mp4 {
             Some(mp4) => Body::Clip {
                 payload: payload.clone(),
                 mp4: mp4.clone(),
                 delivery,
+                alert: Some(Box::new(alone)),
             },
-            None => Body::Message {
-                payload: payload.clone(),
-                jpeg: None,
-                delivery,
-            },
+            None => alone,
         };
         if out.send((hook, body)).await.is_err() {
             return;
         }
     }
+}
+
+/// Whether `hook` is called for the objects of `event`: it wants them and
+/// one that counts was recognized.
+fn wants_objects(hook: &WebhookConfig, event: &DetectionEvent) -> bool {
+    event.objects.iter().any(|o| o.counts()) && wanted(hook, WebhookEvent::Objects, event)
 }
 
 /// Whether `hook` wants the clip of `event`: a messaging webhook with
@@ -2317,70 +2551,139 @@ async fn send_journey_clip(
 fn wants_clip(hook: &WebhookConfig, event: &DetectionEvent) -> bool {
     hook.clip
         && gets_messages(hook)
-        && (wanted(hook, WebhookEvent::Objects, event) || wanted(hook, WebhookEvent::Motion, event))
+        && (wants_objects(hook, event) || wanted(hook, WebhookEvent::Motion, event))
 }
 
-/// The message of the clip of `event` (a Discord message, rendered for ntfy
-/// and Telegram).
-fn clip_discord(event: &DetectionEvent, camera_name: &str) -> Value {
-    let vars = event_vars(event, camera_name);
+/// Whether the video of an event is the only message `hook` gets about it
+/// (`clip_only`); not without the detections, which bring the videos.
+fn video_only(hook: &WebhookConfig) -> bool {
+    hook.clip
+        && hook.clip_only
+        && gets_messages(hook)
+        && [WebhookEvent::Motion, WebhookEvent::Objects]
+            .iter()
+            .any(|k| hook.events.contains(k))
+}
+
+/// Variables of the message of a clip: those of its event, at its start.
+fn clip_vars(w: &Words, event: &DetectionEvent, camera_name: &str) -> Vars {
+    let mut vars = event_vars(w, event, camera_name);
+    vars.retain(|(name, _)| !matches!(*name, "heure" | "date"));
+    vars.extend(when_vars(w, event.start_ms));
+    vars
+}
+
+/// The default message of a clip (a Discord message, rendered for ntfy and
+/// Telegram), from its variables.
+fn clip_discord(w: &Words, vars: &[(&'static str, String)]) -> Value {
     let var = |name: &str| {
         vars.iter()
             .find(|(n, _)| *n == name)
-            .map(|(_, v)| v.clone())
+            .map(|(_, v)| v.as_str())
             .unwrap_or_default()
     };
-    let start = when_vars(event.start_ms);
-    let heure = start
-        .iter()
-        .find(|(n, _)| *n == "heure")
-        .map(|(_, v)| v.clone())
-        .unwrap_or_default();
-    let mut text = format!("Vidéo de {heure}");
-    let duree = var("duree");
-    if !duree.is_empty() {
-        text.push_str(&format!(" · événement de {duree}"));
+    let mut text = w.fill("notifications.clipText", &[("time", var("heure"))]);
+    let duration = var("duree");
+    if !duration.is_empty() {
+        text.push_str(" · ");
+        text.push_str(&w.fill("notifications.clipEvent", &[("duration", duration)]));
     }
     json!({
         "username": "RustNVR",
         "embeds": [{
-            "title": format!("🎬 {} · {camera_name}", var("objet")),
+            "title": format!("🎬 {} · {}", var("objet"), var("camera")),
             "description": text,
             "color": 0x3B_82_F6,
         }],
     })
 }
 
+/// The video of `event` for `hook`, with the message chosen for it.
+fn clip_request(
+    w: &Words,
+    hook: &WebhookConfig,
+    event: &DetectionEvent,
+    camera_name: &str,
+    mp4: Bytes,
+    alert: Option<Body>,
+) -> Body {
+    let vars = clip_vars(w, event, camera_name);
+    let (payload, mut delivery) =
+        customized(hook, WebhookEvent::Clip, clip_discord(w, &vars), &vars);
+    if !hook.messages.contains_key(&WebhookEvent::Clip) {
+        // Nothing chosen for the video: as quiet as the messages before it.
+        delivery.silent = hook
+            .messages
+            .get(&WebhookEvent::Objects)
+            .or_else(|| hook.messages.get(&WebhookEvent::Motion))
+            .is_some_and(|m| m.silent);
+    }
+    Body::Clip {
+        payload,
+        mp4,
+        delivery,
+        alert: alert.map(Box::new),
+    }
+}
+
+/// The message about `event` for a `hook` that only gets videos, when this
+/// one cannot be made or sent: the one it would have had at the start.
+fn alert_request(
+    w: &Words,
+    hook: &WebhookConfig,
+    event: &DetectionEvent,
+    camera_name: &str,
+    jpeg: Option<&Bytes>,
+) -> Body {
+    let started = DetectionEvent {
+        end_ms: None,
+        ..event.clone()
+    };
+    let kind = if wants_objects(hook, event) {
+        "objects"
+    } else {
+        "motion"
+    };
+    let jpeg = jpeg.filter(|_| hook.image);
+    request(w, hook, kind, &started, camera_name, jpeg)
+}
+
 /// Makes the clip of `event` (once its recordings are finished) and hands
-/// it to the webhooks that want it.
+/// it to the webhooks that want it; without it, those that only get videos
+/// (`clip_only`) get the message about the event.
 async fn send_clip(
     shared: Arc<Shared>,
+    w: Arc<Words>,
     event: DetectionEvent,
     camera_name: String,
     hooks: Vec<WebhookConfig>,
     out: mpsc::Sender<(WebhookConfig, Body)>,
 ) {
     let mp4 = match super::clips::event_clip(&shared, &event).await {
-        Ok(mp4) => mp4,
+        Ok(mp4) => Some(mp4),
         Err(e) => {
             warn!(camera = %event.camera, id = event.id, error = %e, "event clip not made");
-            return;
+            None
         }
     };
-    let payload = clip_discord(&event, &camera_name);
+    let jpeg = if hooks.iter().any(|h| video_only(h) && h.image) {
+        // The boxes are drawn only for a message that surely goes.
+        let kind = if mp4.is_none() {
+            WebhookEvent::Objects
+        } else {
+            WebhookEvent::Motion
+        };
+        picture(&shared, kind, &event).await.map(Bytes::from)
+    } else {
+        None
+    };
     for hook in hooks {
-        let silent = hook
-            .messages
-            .get(&WebhookEvent::Objects)
-            .or_else(|| hook.messages.get(&WebhookEvent::Motion))
-            .is_some_and(|m| m.silent);
-        let body = Body::Clip {
-            payload: payload.clone(),
-            mp4: mp4.clone(),
-            delivery: Delivery {
-                priority: None,
-                silent,
-            },
+        let alert = video_only(&hook)
+            .then(|| alert_request(&w, &hook, &event, &camera_name, jpeg.as_ref()));
+        let body = match (&mp4, alert) {
+            (Some(mp4), alert) => clip_request(&w, &hook, &event, &camera_name, mp4.clone(), alert),
+            (None, Some(alert)) => alert,
+            (None, None) => continue,
         };
         if out.send((hook, body)).await.is_err() {
             return;
@@ -2389,7 +2692,9 @@ async fn send_clip(
 }
 
 /// Calls `hook` once with a sample event, for the « Essayer » button.
-pub(super) async fn test(hook: &WebhookConfig) -> WebhookTestResult {
+pub(super) async fn test(shared: &Shared, hook: &WebhookConfig) -> WebhookTestResult {
+    let w = words(shared, shared.general().language).await;
+    let name = w.get("notifications.testTitle");
     let sample = DetectionEvent {
         id: 0,
         camera: rustnvr_core::CameraId::new("test").expect("valid identifier"),
@@ -2401,12 +2706,13 @@ pub(super) async fn test(hook: &WebhookConfig) -> WebhookTestResult {
         has_thumbnail: false,
         objects: Vec::new(),
         journey: None,
+        description: None,
     };
     let started = Instant::now();
     let result = post(
         &client(),
         hook,
-        &request(hook, "test", &sample, "Essai RustNVR", None),
+        &request(&w, hook, "test", &sample, &name, None),
     )
     .await;
     let ms = started.elapsed().as_millis() as u64;
@@ -2491,6 +2797,14 @@ mod tests {
     use rustnvr_core::config::Config;
     use rustnvr_core::{CameraId, DetectedObject, EventKind};
 
+    fn fr() -> Words {
+        Words::load(None, None)
+    }
+
+    fn en() -> Words {
+        Words::load(Some("en"), None)
+    }
+
     fn hook() -> WebhookConfig {
         WebhookConfig {
             name: "n8n".into(),
@@ -2511,6 +2825,7 @@ mod tests {
             cooldown_minutes: 0,
             schedule: Vec::new(),
             clip: false,
+            clip_only: false,
             journeys: false,
         }
     }
@@ -2534,10 +2849,69 @@ mod tests {
                     zone: None,
                     plate: None,
                     plate_owner: None,
+                    by_camera: false,
+                    parked: false,
                 })
                 .collect(),
             journey: None,
+            description: None,
         }
+    }
+
+    #[test]
+    fn the_description_goes_with_the_picture_sent_to_the_model() {
+        let mut e = event("sonnette", &["person"]);
+        e.description = Some("Une personne dépose un colis.".into());
+        let picture = Bytes::from_static(b"\xff\xd8seen");
+        let described = WebhookConfig {
+            events: vec![WebhookEvent::Description],
+            objects: vec!["person".into()],
+            ..hook()
+        };
+        assert!(wanted(&described, WebhookEvent::Description, &e));
+        assert!(
+            !wanted(&hook(), WebhookEvent::Description, &e),
+            "not asked for"
+        );
+        assert!(!wanted(
+            &described,
+            WebhookEvent::Description,
+            &event("sonnette", &["dog"])
+        ));
+        let Body::Json(v) = request(
+            &fr(),
+            &described,
+            "description",
+            &e,
+            "Sonnette",
+            Some(&picture),
+        ) else {
+            panic!("JSON expected");
+        };
+        assert_eq!(v["type"], "description");
+        assert_eq!(v["event"]["description"], "Une personne dépose un colis.");
+        assert_eq!(v["image"], "data:image/jpeg;base64,/9hzZWVu");
+        let discord = WebhookConfig {
+            url: "https://discord.com/api/webhooks/1/abc".into(),
+            ..described
+        };
+        let Body::Message { payload, jpeg, .. } = request(
+            &fr(),
+            &discord,
+            "description",
+            &e,
+            "Sonnette",
+            Some(&picture),
+        ) else {
+            panic!("message expected");
+        };
+        assert_eq!(payload["embeds"][0]["title"], "Description · Sonnette");
+        assert!(
+            payload["embeds"][0]["description"]
+                .as_str()
+                .is_some_and(|d| d.contains("*Une personne dépose un colis.*"))
+        );
+        assert_eq!(jpeg, Some(picture));
     }
 
     #[test]
@@ -2557,6 +2931,7 @@ mod tests {
             payload: json!({ "content": "Vidéo de 21:34" }),
             mp4: Bytes::from_static(b"mp4"),
             delivery: Delivery::default(),
+            alert: None,
         };
         assert_eq!(clip.summary(), ("video", "Vidéo de 21:34".to_owned()));
     }
@@ -2630,7 +3005,7 @@ mod tests {
         assert!(!wants_journey(&door_only, trip, &["entree"]));
         assert!(!wants_journey(&grouping, trip, &[]), "all muted");
         let names = vec!["Sonnette".to_owned(), "Entrée".to_owned()];
-        let message = journey_discord(trip, &names);
+        let message = journey_discord(&fr(), trip, &names);
         let text = message["embeds"][0]["description"]
             .as_str()
             .unwrap_or_default();
@@ -2680,7 +3055,7 @@ mod tests {
         };
         assert!(!wants_clip(&cars, &ended));
 
-        let payload = clip_discord(&ended, "Jardin");
+        let payload = clip_discord(&fr(), &clip_vars(&fr(), &ended, "Jardin"));
         let title = payload["embeds"][0]["title"].as_str().expect("title");
         assert!(title.contains("Personne · Jardin"), "{title}");
         let mp4 = Bytes::from_static(b"mp4");
@@ -2714,6 +3089,266 @@ mod tests {
     }
 
     #[test]
+    fn messages_follow_the_language_of_rustnvr() {
+        let mut e = event("garden", &["person", "car", "truck", "dog", "vehicle"]);
+        e.objects[1].parked = true;
+        e.objects[2].plate = Some("AB123CD".into());
+        e.objects[4].by_camera = true;
+        e.zones = vec!["Path".into()];
+        let title = |v: &Value| v["embeds"][0]["title"].as_str().unwrap_or("").to_owned();
+        let text = |v: &Value| {
+            v["embeds"][0]["description"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned()
+        };
+        let d = discord_payload(&en(), "objects", &e, "Garden", false);
+        assert_eq!(title(&d), "Person · Garden");
+        assert_eq!(
+            text(&d),
+            "Person 90% · Car (parked) · Truck 90% (AB123CD) · Dog 90% · Vehicle (camera)\nZones: Path"
+        );
+        let mut empty = event("garden", &[]);
+        assert_eq!(
+            title(&discord_payload(&en(), "motion", &empty, "Garden", false)),
+            "Motion · Garden"
+        );
+        empty.kind = EventKind::Manual;
+        assert_eq!(
+            title(&discord_payload(&fr(), "motion", &empty, "Jardin", false)),
+            "Événement manuel · Jardin"
+        );
+        let d = storage_discord(
+            &en(),
+            "NAS",
+            Some("/nas est sur le disque système : le partage réseau n'est pas monté"),
+            1,
+        );
+        assert_eq!(title(&d), "Storage degraded · NAS");
+        assert_eq!(
+            text(&d),
+            "/nas is on the system disk: the network share is not mounted"
+        );
+        let offline = CameraChange::Offline {
+            camera: CameraId::new("garage").expect("id"),
+            error: Some("timeout".into()),
+            down_for: Duration::from_secs(61),
+        };
+        let d = camera_discord(&en(), &offline, "Garage", 1);
+        assert_eq!(title(&d), "Camera offline · Garage");
+        assert_eq!(text(&d), "No picture for 1 min 01 s.\nLast error: timeout");
+        let v: HashMap<_, _> = camera_vars(&en(), &offline, "Garage", 0)
+            .into_iter()
+            .collect();
+        assert_eq!(v["etat"], "offline");
+        assert!(v["date"].starts_with("19"), "{}", v["date"]);
+        // No message is left with a key or a variable of its text.
+        let all = [
+            discord_payload(&en(), "end", &e, "Garden", false),
+            discord_payload(&en(), "test", &e, "Garden", false),
+            discord_payload(&en(), "description", &e, "Garden", false),
+            picture_discord(&en(), "Garden", Some(PictureProblem::Frozen), 1),
+            picture_discord(&en(), "Garden", Some(PictureProblem::Covered), 1),
+            picture_discord(&en(), "Garden", None, 1),
+            ai_discord(
+                &en(),
+                &AiChange::Failed {
+                    error: "x".into(),
+                    failures: 3,
+                },
+                1,
+            ),
+            ai_discord(
+                &en(),
+                &AiChange::Back {
+                    failed_for: Duration::from_secs(5),
+                },
+                1,
+            ),
+            storage_discord(&en(), "NAS", None, 1),
+            recording_discord(
+                &en(),
+                &RecordingChange::Back {
+                    camera: CameraId::new("garage").expect("id"),
+                    failed_for: Duration::from_secs(5),
+                    errors: 2,
+                },
+                "Garage",
+                1,
+            ),
+            clip_discord(&en(), &clip_vars(&en(), &e, "Garden")),
+        ];
+        for d in all {
+            let s = d["embeds"][0].to_string();
+            assert!(!s.contains("notifications."), "{s}");
+            assert!(!title(&d).contains('{') && !text(&d).contains('{'), "{s}");
+        }
+    }
+
+    /// A Telegram webhook sending the videos alone.
+    fn videos_only() -> WebhookConfig {
+        WebhookConfig {
+            url: String::new(),
+            kind: Some(WebhookKind::Telegram),
+            token: Some("123:AAH-secret".into()),
+            chat_id: Some("42".into()),
+            clip: true,
+            clip_only: true,
+            ..hook()
+        }
+    }
+
+    #[test]
+    fn the_video_can_be_the_only_message() {
+        assert!(video_only(&videos_only()));
+        for other in [
+            WebhookConfig {
+                clip: false,
+                ..videos_only()
+            },
+            WebhookConfig {
+                clip_only: false,
+                ..videos_only()
+            },
+            // RustNVR's JSON has no video.
+            WebhookConfig {
+                kind: Some(WebhookKind::Json),
+                ..videos_only()
+            },
+            // No detection, so no video: the end of the events still goes.
+            WebhookConfig {
+                events: vec![WebhookEvent::End, WebhookEvent::Camera],
+                ..videos_only()
+            },
+        ] {
+            assert!(!video_only(&other), "{:?}", other.events);
+        }
+        // Called for objects only: no video of a mere motion.
+        let objects = WebhookConfig {
+            events: vec![WebhookEvent::Objects],
+            ..videos_only()
+        };
+        assert!(!wants_clip(&objects, &event("jardin", &[])));
+        assert!(wants_clip(&objects, &event("jardin", &["person"])));
+
+        // Without its video, the event is told as at its start.
+        let ended = DetectionEvent {
+            end_ms: Some(9_001),
+            ..event("jardin", &["person"])
+        };
+        let jpeg = Bytes::from_static(b"\xff\xd8");
+        let Body::Message { payload, jpeg, .. } =
+            alert_request(&fr(), &videos_only(), &ended, "Jardin", Some(&jpeg))
+        else {
+            panic!("a message expected");
+        };
+        assert_eq!(payload["embeds"][0]["title"], "Personne · Jardin");
+        assert!(jpeg.is_some());
+    }
+
+    #[test]
+    fn the_message_of_a_video_can_be_chosen() {
+        let ended = DetectionEvent {
+            end_ms: Some(9_001),
+            ..event("jardin", &["person"])
+        };
+        let mut hook = videos_only();
+        hook.messages.insert(
+            WebhookEvent::Objects,
+            rustnvr_core::config::WebhookMessage {
+                silent: true,
+                ..Default::default()
+            },
+        );
+        let made = |hook: &WebhookConfig| {
+            let mp4 = Bytes::from_static(b"mp4");
+            match clip_request(&fr(), hook, &ended, "Jardin", mp4, None) {
+                Body::Clip {
+                    payload, delivery, ..
+                } => (payload["embeds"][0].clone(), delivery),
+                _ => panic!("a video expected"),
+            }
+        };
+        let (embed, delivery) = made(&hook);
+        assert_eq!(embed["title"], "🎬 Personne · Jardin");
+        assert!(delivery.silent, "as the messages about objects");
+        hook.messages.insert(
+            WebhookEvent::Clip,
+            rustnvr_core::config::WebhookMessage {
+                title: Some("{objet} filmée".into()),
+                text: Some("{camera}, {duree}".into()),
+                priority: Some(4),
+                silent: false,
+            },
+        );
+        let (embed, delivery) = made(&hook);
+        assert_eq!(embed["title"], "Personne filmée");
+        assert_eq!(embed["description"], "Jardin, 9 s");
+        assert_eq!(
+            delivery,
+            Delivery {
+                priority: Some(4),
+                silent: false
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_video_refused_gives_way_to_its_message() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        // Refuses the videos, takes the rest.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let url = format!("http://{}/maison", listener.local_addr().expect("addr"));
+        let server = tokio::spawn(async move {
+            let mut lines = Vec::new();
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut buf = vec![0u8; 8192];
+                let n = socket.read(&mut buf).await.expect("read");
+                let line = String::from_utf8_lossy(&buf[..n])
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned();
+                let status = if line.contains("evenement.mp4") {
+                    "413 Content Too Large"
+                } else {
+                    "200 OK"
+                };
+                let answer =
+                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                socket.write_all(answer.as_bytes()).await.expect("write");
+                lines.push(line);
+            }
+            lines
+        });
+        let hook = WebhookConfig {
+            url,
+            kind: Some(WebhookKind::Ntfy),
+            token: None,
+            ..videos_only()
+        };
+        let e = event("jardin", &["person"]);
+        let alert = alert_request(&fr(), &hook, &e, "Jardin", None);
+        let mp4 = Bytes::from_static(b"mp4");
+        let call = Call {
+            body: clip_request(&fr(), &hook, &e, "Jardin", mp4, Some(alert)),
+            hook,
+        };
+        deliver(&client(), &call, Duration::ZERO).await;
+        let lines = server.await.expect("server");
+        assert!(lines[0].contains("evenement.mp4") && lines[1].contains("evenement.mp4"));
+        assert!(
+            lines[2].starts_with("POST /maison?title=Personne+%C2%B7+Jardin")
+                && !lines[2].contains("filename"),
+            "{}",
+            lines[2]
+        );
+    }
+
+    #[test]
     fn the_schedule_follows_the_start_of_the_event() {
         let e = event("jardin", &[]);
         let (day, _) = super::super::detection::week_minute_at(e.start_ms);
@@ -2734,6 +3369,51 @@ mod tests {
         assert!(!wanted(&other_day, WebhookEvent::Motion, &e));
         assert!(!wanted(&other_day, WebhookEvent::End, &e));
         assert!(in_schedule(&hook(), e.start_ms), "no schedule: always");
+    }
+
+    #[test]
+    fn ongoing_and_latest_events_are_remembered() {
+        let mut sent: HashMap<i64, Sent> = (1..=600)
+            .map(|id| {
+                let ended = id != 7;
+                (
+                    id,
+                    Sent {
+                        ended,
+                        ..Sent::default()
+                    },
+                )
+            })
+            .collect();
+        forget_old(&mut sent, 601);
+        assert!(sent.contains_key(&7), "still going on");
+        assert!(sent.contains_key(&600) && !sent.contains_key(&100));
+        assert_eq!(sent.len(), 50);
+    }
+
+    #[test]
+    fn a_new_kind_of_object_is_announced_again() {
+        // A long event of the garden: the dog first, the person later.
+        let mut announced = Vec::new();
+        let dog = event("jardin", &["dog"]);
+        assert_eq!(new_kinds(&mut announced, &dog.objects), ["dog"]);
+        assert!(new_kinds(&mut announced, &dog.objects).is_empty());
+        let both = event("jardin", &["dog", "person"]);
+        let fresh = new_kinds(&mut announced, &both.objects);
+        assert_eq!(fresh, ["person"]);
+        // Who gets the second call: no filter, or a filter with the person.
+        assert!(wants_kinds(&hook(), &fresh));
+        let persons = WebhookConfig {
+            objects: vec!["person".into(), "car".into()],
+            ..hook()
+        };
+        assert!(wants_kinds(&persons, &fresh));
+        // A hook for dogs is not called again because a person joined.
+        let dogs = WebhookConfig {
+            objects: vec!["dog".into()],
+            ..hook()
+        };
+        assert!(!wants_kinds(&dogs, &fresh));
     }
 
     #[test]
@@ -2880,7 +3560,7 @@ mod tests {
             error: "no answer within 5s".into(),
             failures: 3,
         };
-        let d = ai_discord(&failed, 1);
+        let d = ai_discord(&fr(), &failed, 1);
         assert_eq!(d["embeds"][0]["title"], "IA en panne");
         assert!(
             d["embeds"][0]["description"]
@@ -2893,7 +3573,7 @@ mod tests {
             (Some("ai"), Some(false))
         );
         let back = back.expect("back");
-        let v: HashMap<_, _> = ai_vars(&back, 0).into_iter().collect();
+        let v: HashMap<_, _> = ai_vars(&fr(), &back, 0).into_iter().collect();
         assert_eq!(v["etat"], "rétablie");
         assert_eq!(v["duree"], "2 min 00 s");
         assert_eq!(ai_body(&back, 1)["ai"]["failed_ms"], 120_000);
@@ -2902,11 +3582,11 @@ mod tests {
     #[test]
     fn frozen_and_covered_pictures_are_camera_calls() {
         let cam = CameraId::new("garage").expect("id");
-        let d = picture_discord("Garage", Some(PictureProblem::Frozen), 1);
+        let d = picture_discord(&fr(), "Garage", Some(PictureProblem::Frozen), 1);
         assert_eq!(d["embeds"][0]["title"], "Image figée · Garage");
-        let d = picture_discord("Garage", Some(PictureProblem::Covered), 1);
+        let d = picture_discord(&fr(), "Garage", Some(PictureProblem::Covered), 1);
         assert_eq!(d["embeds"][0]["title"], "Image masquée · Garage");
-        let d = picture_discord("Garage", None, 1);
+        let d = picture_discord(&fr(), "Garage", None, 1);
         assert_eq!(d["embeds"][0]["title"], "Image rétablie · Garage");
         let j = picture_body(&cam, "Garage", Some(PictureProblem::Covered), 5);
         assert_eq!(j["type"], "picture");
@@ -2914,7 +3594,7 @@ mod tests {
         assert_eq!(j["picture"]["ok"], false);
         assert_eq!(picture_body(&cam, "Garage", None, 5)["picture"]["ok"], true);
         // The custom message of « camera » calls reads right.
-        let v = picture_vars("Garage", Some(PictureProblem::Frozen), 0);
+        let v = picture_vars(&fr(), "Garage", Some(PictureProblem::Frozen), 0);
         assert_eq!(
             render("Caméra {etat} · {camera}", &v),
             "Caméra figée · Garage"
@@ -2990,7 +3670,7 @@ mod tests {
         };
         assert!(wants_camera(&hook, "garage") && !wants_camera(&hook, "jardin"));
         let offline = &due[0];
-        let d = camera_discord(offline, "Garage", 1);
+        let d = camera_discord(&fr(), offline, "Garage", 1);
         assert_eq!(d["embeds"][0]["title"], "Caméra hors ligne · Garage");
         assert!(
             d["embeds"][0]["description"]
@@ -3002,7 +3682,7 @@ mod tests {
             down_for: Duration::from_secs(300),
         };
         assert_eq!(
-            camera_discord(&back, "Garage", 1)["embeds"][0]["title"],
+            camera_discord(&fr(), &back, "Garage", 1)["embeds"][0]["title"],
             "Caméra rétablie · Garage"
         );
         let j = camera_body(offline, "Garage", 1);
@@ -3070,9 +3750,9 @@ mod tests {
             ),
             (&json!(true), &json!(3), &json!(90_000))
         );
-        let d = recording_discord(first.as_ref().expect("failed"), "Jardin", 5);
+        let d = recording_discord(&fr(), first.as_ref().expect("failed"), "Jardin", 5);
         assert_eq!(d["embeds"][0]["title"], "Erreur d'enregistrement · Jardin");
-        let d = recording_discord(back.as_ref().expect("back"), "Jardin", 5);
+        let d = recording_discord(&fr(), back.as_ref().expect("back"), "Jardin", 5);
         assert_eq!(d["embeds"][0]["title"], "Enregistrement rétabli · Jardin");
         assert!(
             d["embeds"][0]["description"]
@@ -3111,7 +3791,7 @@ mod tests {
             today: 3,
             object: Some("person"),
         };
-        let d = crossing_discord(&call, true);
+        let d = crossing_discord(&fr(), &call, true);
         assert_eq!(d["embeds"][0]["title"], "Personne · Portail · Jardin");
         assert!(
             d["embeds"][0]["description"]
@@ -3123,7 +3803,7 @@ mod tests {
         assert_eq!(j["type"], "crossing");
         assert_eq!(j["crossing"]["object"], "person");
         assert_eq!(j["crossing"]["direction"], "forward");
-        let lost = storage_discord("NAS", Some("/nas n'est pas monté"), 1);
+        let lost = storage_discord(&fr(), "NAS", Some("/nas n'est pas monté"), 1);
         assert_eq!(lost["embeds"][0]["title"], "Stockage dégradé · NAS");
         assert!(lost.get("attachments").is_none());
         let back = storage_body("nas", "NAS", None, 1);
@@ -3143,7 +3823,7 @@ mod tests {
             payload,
             jpeg: sent,
             ..
-        } = request(&discord, "objects", &e, "Jardin", Some(&jpeg))
+        } = request(&fr(), &discord, "objects", &e, "Jardin", Some(&jpeg))
         else {
             panic!("Discord address: Discord message expected");
         };
@@ -3162,14 +3842,14 @@ mod tests {
             payload,
             jpeg: None,
             ..
-        } = request(&discord, "motion", &e, "Jardin", None)
+        } = request(&fr(), &discord, "motion", &e, "Jardin", None)
         else {
             panic!("Discord message without picture expected");
         };
         assert!(payload.get("attachments").is_none());
         assert_eq!(payload["embeds"][0]["title"], "Mouvement · Jardin");
         e.end_ms = Some(125_001);
-        let end = discord_payload("end", &e, "Jardin", false);
+        let end = discord_payload(&fr(), "end", &e, "Jardin", false);
         assert!(
             end["embeds"][0]["description"]
                 .as_str()
@@ -3177,7 +3857,7 @@ mod tests {
         );
         // Any other address keeps RustNVR's JSON.
         assert!(matches!(
-            request(&hook(), "motion", &e, "Jardin", None),
+            request(&fr(), &hook(), "motion", &e, "Jardin", None),
             Body::Json(_)
         ));
     }
@@ -3254,7 +3934,7 @@ mod tests {
         .await;
         let hook = WebhookConfig { url, ..hook() };
         let body = Body::Message {
-            payload: discord_payload("motion", &event("jardin", &[]), "Jardin", true),
+            payload: discord_payload(&fr(), "motion", &event("jardin", &[]), "Jardin", true),
             jpeg: Some(Bytes::from_static(b"\xff\xd8JPEG")),
             delivery: Delivery::default(),
         };
@@ -3285,6 +3965,7 @@ mod tests {
             ..hook()
         };
         let body = request(
+            &fr(),
             &hook,
             "objects",
             &event("jardin", &["person"]),
@@ -3320,7 +4001,7 @@ mod tests {
             ..hook
         };
         let lost = Body::Message {
-            payload: storage_discord("NAS", Some("/nas n'est pas monté"), 1),
+            payload: storage_discord(&fr(), "NAS", Some("/nas n'est pas monté"), 1),
             jpeg: None,
             delivery: Delivery::default(),
         };
@@ -3344,7 +4025,13 @@ mod tests {
             chat_id: Some("-10042".into()),
             ..hook()
         };
-        let payload = discord_payload("objects", &event("jardin", &["person"]), "Jardin <1>", true);
+        let payload = discord_payload(
+            &fr(),
+            "objects",
+            &event("jardin", &["person"]),
+            "Jardin <1>",
+            true,
+        );
         let text = telegram_request(&client(), &hook, &payload, None, Delivery::default())
             .expect("request")
             .build()
@@ -3410,7 +4097,7 @@ mod tests {
         e.zones = vec!["Allée".into()];
         let Body::Message {
             payload, delivery, ..
-        } = request(&hook, "objects", &e, "Jardin", None)
+        } = request(&fr(), &hook, "objects", &e, "Jardin", None)
         else {
             panic!("a message expected");
         };
@@ -3431,7 +4118,7 @@ mod tests {
         // Kinds without a chosen message keep the default one.
         let Body::Message {
             payload, delivery, ..
-        } = request(&hook, "motion", &e, "Jardin", None)
+        } = request(&fr(), &hook, "motion", &e, "Jardin", None)
         else {
             panic!("a message expected");
         };
@@ -3445,7 +4132,7 @@ mod tests {
             error: Some("délai dépassé".into()),
             down_for: Duration::from_secs(75),
         };
-        let v = vars(camera_vars(&offline, "Garage", 0));
+        let v = vars(camera_vars(&fr(), &offline, "Garage", 0));
         assert_eq!(
             (
                 v["etat"].as_str(),
@@ -3454,7 +4141,7 @@ mod tests {
             ),
             ("hors ligne", "délai dépassé", "1 min 15 s")
         );
-        let v = vars(storage_vars("NAS", None, 0));
+        let v = vars(storage_vars(&fr(), "NAS", None, 0));
         assert_eq!(
             (v["stockage"].as_str(), v["etat"].as_str()),
             ("NAS", "rétabli")
@@ -3464,7 +4151,10 @@ mod tests {
             failed_for: Duration::from_secs(30),
             errors: 4,
         };
-        assert_eq!(vars(recording_vars(&back, "Garage", 0))["echecs"], "4");
+        assert_eq!(
+            vars(recording_vars(&fr(), &back, "Garage", 0))["echecs"],
+            "4"
+        );
         assert_eq!(
             render(
                 "{durée} {échecs}",
@@ -3472,7 +4162,7 @@ mod tests {
             ),
             "1 s 2"
         );
-        assert!(vars(when_vars(0))["date"].contains("1970"));
+        assert!(vars(when_vars(&fr(), 0))["date"].contains("1970"));
     }
 
     #[test]
@@ -3521,7 +4211,7 @@ mod tests {
             kind: Some(WebhookKind::Ntfy),
             ..hook()
         };
-        let lost = storage_discord("NAS", Some("absent"), 1);
+        let lost = storage_discord(&fr(), "NAS", Some("absent"), 1);
         let quiet = Delivery {
             priority: Some(2),
             silent: false,

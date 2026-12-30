@@ -2,6 +2,7 @@
 
 use crate::control::{
     AiModelView, AiProbeInput, AiProbeResult, AiTestResult, AiView, MqttInput, MqttView,
+    VisionModelsInput, VisionModelsView,
 };
 use crate::dto::EventDto;
 use crate::routes::{ApiError, control};
@@ -152,6 +153,19 @@ pub(crate) async fn event(
     ))
 }
 
+/// `POST /events/{id}/describe`: the vision model describes the event now
+/// (administrators: a paid service bills each picture); the event after.
+pub(crate) async fn describe_event(
+    State(state): State<Arc<ApiState>>,
+    principal: Option<axum::Extension<crate::auth::Principal>>,
+    Path(id): Path<String>,
+) -> Result<Json<EventDto>, ApiError> {
+    let id = event_id(&id)?;
+    find_event(&state, principal.as_deref(), id).await?;
+    control(&state)?.describe_event(id).await?;
+    Ok(Json(find_event(&state, principal.as_deref(), id).await?))
+}
+
 /// Event `id`, if `principal` (`None`: open access) sees its camera.
 pub(crate) async fn find_event(
     state: &ApiState,
@@ -291,7 +305,7 @@ pub(crate) async fn apply_motion(
     if !problems.is_empty() {
         return Err(ApiError::bad_request(problems.join("; ")));
     }
-    if settings.enabled && !state.ffmpeg_ok() {
+    if settings.motion_analysed() && !state.ffmpeg_ok() {
         return Err(ApiError::unavailable(
             "la détection de mouvement nécessite FFmpeg, qui n'a pas pu être lancé (voir live.ffmpeg)",
         ));
@@ -492,6 +506,16 @@ pub(crate) async fn ai_test(
     Ok(Json(control(&state)?.ai_test(q.camera).await?))
 }
 
+/// `POST /ai/vision/models`: the models a vision service offers
+/// (administrators: the address and key are theirs to choose).
+pub(crate) async fn vision_models(
+    State(state): State<Arc<ApiState>>,
+    Json(input): Json<VisionModelsInput>,
+) -> Result<Json<VisionModelsView>, ApiError> {
+    let models = control(&state)?.vision_models(input).await?;
+    Ok(Json(VisionModelsView { models }))
+}
+
 /// `POST /ai/probe`: checks a recognition server (not stored) with a test
 /// pattern.
 pub(crate) async fn ai_probe(
@@ -607,6 +631,13 @@ pub(crate) async fn install_update(
     if !crate::self_update::valid_tag(&input.version) {
         return Err(ApiError::bad_request(format!(
             "version attendue sous la forme v2026.11.10, pas {:?}",
+            input.version
+        )));
+    }
+    let current = rustnvr_core::release_version();
+    if rustnvr_core::config::is_newer_version(current, &input.version) {
+        return Err(ApiError::bad_request(format!(
+            "{} est plus ancienne que la version installée ({current}) : un retour en arrière se fait dans un terminal, avec rustnvr-update --version",
             input.version
         )));
     }

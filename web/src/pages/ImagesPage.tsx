@@ -2,7 +2,7 @@ import { ChevronLeft, ChevronRight, Images, Sparkles, Trash2 } from 'lucide-reac
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { describeError } from '../api/client'
 import { captureUrl, deleteCapture, getAi, getCaptureDays, getCapturePictures, replayCaptures } from '../api/endpoints'
-import { useAuth, useReadOnly } from '../auth/AuthGate'
+import { useAuth, useIsViewer, useReadOnly } from '../auth/AuthGate'
 import { DeletePicturesDialog } from '../components/images/DeletePicturesDialog'
 import { Button } from '../components/ui/Button'
 import { Card, PageHeader } from '../components/ui/Card'
@@ -190,7 +190,9 @@ export function ImagesPage() {
   const cameras = useLive((s) => s.cameras)
   const name = (id: string) => cameras.find((c) => c.id === id)?.name ?? id
   const days = useAsync(() => (demo ? Promise.resolve([]) : getCaptureDays()), [demo])
-  const ai = useAsync(() => (demo ? Promise.resolve(null) : getAi()), [demo])
+  // The AI settings are for administrators, as is « Rejouer ».
+  const viewer = useIsViewer()
+  const ai = useAsync(() => (demo || viewer ? Promise.resolve(null) : getAi()), [demo, viewer])
   const list = useMemo(() => days.data ?? [], [days.data])
   const cameraIds = [...new Set(list.map((d) => d.camera))]
   const [camera, setCamera] = useState<string | null>(null)

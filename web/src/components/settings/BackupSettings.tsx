@@ -9,6 +9,7 @@ import { formatBytes, formatDateTime } from '../../lib/format'
 import { t } from '../../lib/i18n'
 import type { AutoBackupView, BackupPreview, BackupRestored, Destination } from '../../types/api'
 import { Button } from '../ui/Button'
+import { SaveBar } from '../ui/Unsaved'
 
 const inputCls = 'mt-1 h-9 w-full rounded-md border border-line bg-bg-2 px-3 text-sm text-fg outline-none focus:border-accent disabled:opacity-60'
 /** Same rule as the server (`backup::MIN_PASSPHRASE`). */
@@ -447,7 +448,7 @@ function AutoBackup({ blocked }: { blocked: string | null }) {
           <input type="password" autoComplete="new-password" className={inputCls} value={again} disabled={blocked !== null || !view} onChange={(e) => setAgain(e.target.value)} />
         </label>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
+      <SaveBar dirty={dirty}>
         <Button variant="primary" icon={<Save className="size-4" />} disabledReason={saveReason} onClick={() => void save()}>
           {t('common.save')}
         </Button>
@@ -455,7 +456,7 @@ function AutoBackup({ blocked }: { blocked: string | null }) {
           {busy === 'run' ? t('backupSettings.backingUp2') : t('backupSettings.backUpNow')}
         </Button>
         {message && <span className={`text-xs ${message.ok ? 'text-ok' : 'text-err'}`}>{message.text}</span>}
-      </div>
+      </SaveBar>
       {view && view.destination && (
         <div className="space-y-1 text-xs text-muted">
           {view.folder && (

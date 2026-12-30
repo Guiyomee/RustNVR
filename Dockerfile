@@ -33,6 +33,9 @@ RUN apt-get update \
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+# Built into the program: the names of the Home Assistant entities, in the
+# language of RustNVR (crates/rustnvr-app/build.rs).
+COPY web/src/locales ./web/src/locales
 # The registry cache is shared by both architectures, built at the same time:
 # locked, or both unpack the same crate at once ("File exists", 13/12).
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \

@@ -10,6 +10,7 @@ import type { Destination, DestinationInput, RemoteInput } from '../../types/api
 import { slugify } from '../cameras/CameraForm'
 import { Button, IconButton } from '../ui/Button'
 import { Badge } from '../ui/Card'
+import { useUnsaved } from '../../lib/unsaved'
 import { Meter } from '../ui/Meter'
 import { ConfirmDialog, Modal } from '../ui/Modal'
 import { ErrorState, LoadingState } from '../ui/States'
@@ -36,6 +37,8 @@ function RetentionEditor({ dest, onSaved, disabledReason }: { dest: Destination;
   const changed =
     (dest.retention_days?.toString() ?? '') !== days.trim() || (dest.max_size_gb?.toString() ?? '') !== gb.trim() || (dest.min_free_gb?.toString() ?? '') !== free.trim()
   const invalid = d === 'invalid' || g === 'invalid' || m === 'invalid'
+  // The button stays next to its fields; leaving still asks.
+  useUnsaved(changed)
   const save = async () => {
     if (d === 'invalid' || g === 'invalid' || m === 'invalid') return
     setBusy(true)

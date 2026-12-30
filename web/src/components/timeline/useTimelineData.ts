@@ -4,6 +4,7 @@ import { useAsync, type AsyncState } from '../../hooks/useAsync'
 import type { NvrEvent, Recording } from '../../types/api'
 import { EVENT_KIND_LABEL } from '../events/EventCard'
 import { objectLabel } from '../../lib/objects'
+import { withBase } from '../../lib/build'
 import { eventPeriods, mergeRecordings, type Period } from './periods'
 import type { TimelineMarker } from './Timeline'
 
@@ -27,6 +28,16 @@ function groupBy<T>(items: T[], key: (t: T) => string): Record<string, T[]> {
 function marker(e: NvrEvent): TimelineMarker {
   const labels = [...new Set(e.objects.map((o) => objectLabel(o.label)))]
   return { id: e.id, at: e.start_ms, label: labels.length > 0 ? labels.join(', ') : EVENT_KIND_LABEL[e.kind], objects: labels.length > 0, thumbnail: e.thumbnail_url }
+}
+
+/**
+ * Timeline preview: the URL of the picture of `camera`'s recording at `at`
+ * (ms), to the second; null where nothing was recorded (and in the demo,
+ * whose recordings have no file).
+ */
+export function recordingPicture(recordings: Record<string, Recording[]> | undefined, camera: string, at: number): string | null {
+  const r = recordings?.[camera]?.find((x) => x.start_ms <= at && at < x.end_ms)
+  return r?.url ? `${withBase(r.url)}?thumbnail=1&at=${Math.floor((at - r.start_ms) / 1000)}` : null
 }
 
 /** Recordings (real or demo, depending on the source) and events of several cameras. */

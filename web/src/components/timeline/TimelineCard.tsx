@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, Clock } from 'lucide-react'
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { useNow } from '../../hooks/useUi'
 import { formatDate, formatTime, startOfDay } from '../../lib/format'
 import { Button, IconButton } from '../ui/Button'
@@ -7,7 +7,7 @@ import { Card, CardHeader } from '../ui/Card'
 import { ErrorState, LoadingState } from '../ui/States'
 import { Segmented } from '../ui/Tabs'
 import { Timeline, type TimelineRow } from './Timeline'
-import { useTimelineData } from './useTimelineData'
+import { recordingPicture, useTimelineData } from './useTimelineData'
 import { t } from '../../lib/i18n'
 
 export type WindowHours = 1 | 6 | 12 | 24
@@ -44,6 +44,9 @@ export function TimelineCard({ rows, onSelect }: { rows: TimelineRow[]; onSelect
     win.start,
     fetchEnd,
   )
+  // The picture of the recording under the pointer, as on the Playback page;
+  // releasing opens that moment there (`onSelect`).
+  const preview = useCallback((camera: string, at: number) => recordingPicture(data.data?.recordings, camera, at), [data.data])
   const shift = (dir: -1 | 1) => setEnd(win.end + (dir * hours * HOUR) / 2)
   const atPresent = end === null || win.end >= now
 
@@ -85,6 +88,7 @@ export function TimelineCard({ rows, onSelect }: { rows: TimelineRow[]; onSelect
               motion={data.data.motion}
               events={data.data.markers}
               onSelect={onSelect}
+              preview={preview}
             />
           )}
         </div>

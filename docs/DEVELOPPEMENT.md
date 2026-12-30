@@ -130,7 +130,12 @@ scripts/release.sh 2026.11.05 --notes notes.md
 
 La version vient de `[workspace.package] version` (Cargo.toml, `2026.11.5`
 pour `2026.11.05`) et de `web/package.json`. Le résumé de chaque version est
-dans [CHANGELOG.md](../CHANGELOG.md).
+dans [CHANGELOG.md](../CHANGELOG.md). Chaque version finale a aussi son
+« Quoi de neuf », court et en français et en anglais, montré dans
+l'interface après la mise à jour :
+`crates/rustnvr-api/whatsnew/2026.11.05.toml` (le format est en tête de
+`crates/rustnvr-api/src/whats_new.rs`, et les tests le vérifient) ;
+`release.sh` refuse une version finale sans lui.
 
 ## Publier une version sur son propre dépôt
 

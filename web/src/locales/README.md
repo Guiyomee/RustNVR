@@ -60,8 +60,16 @@ check of a pull request lists how much of each language is translated.
   French plural ending).
 - **Plain text only**: no HTML. Quotes inside a text are written `\"`.
 - **Keep it short**: buttons and labels have little room.
-- Messages coming from the server (errors, logs) and the names of the Home
-  Assistant entities are not translated yet.
+- The keys `homeAssistant.*` are the names of the Home Assistant entities
+  (« Motion », « Cameras online »…), used by the server in the language an
+  administrator chose (Settings → Interface → « Language of RustNVR »):
+  keep them short, as Home Assistant shows them next to the camera name.
+  `{line}` is the name of a crossing line.
+- The keys `notifications.*` are the messages sent to Discord, ntfy and
+  Telegram, in that same language. A few are parts of a sentence (a state
+  such as « offline », or the reason of a storage failure, written after the
+  path of the folder).
+- Messages coming from the server (errors, logs) are not translated yet.
 
 ## Trying a translation before a new version
 

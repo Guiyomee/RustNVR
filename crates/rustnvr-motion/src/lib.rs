@@ -25,6 +25,8 @@ use crate::tracker::{Change, Tracker};
 use rustnvr_core::config::MotionConfig;
 use rustnvr_core::{CameraId, MotionSettings, PictureProblem, VideoFrame};
 use rustnvr_stream::LiveTap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{mpsc, watch};
@@ -148,9 +150,18 @@ pub struct MotionHandle {
     /// Box around the latest motion of the ongoing event (`[x1, y1, x2,
     /// y2]`, picture fractions); `None` between events.
     pub area: watch::Receiver<Option<[f32; 4]>>,
+    /// Set to have the background learnt again from the next picture.
+    relearn: Arc<AtomicBool>,
 }
 
 impl MotionHandle {
+    /// Has the background learnt again from the next picture: the whole
+    /// picture changed (a motorised camera turned), and the old background
+    /// would show motion everywhere for a while.
+    pub fn relearn(&self) {
+        self.relearn.store(true, Ordering::Relaxed);
+    }
+
     /// Stops detection; an ongoing event is ended first.
     pub async fn stop(self) {
         self.cancel.cancel();
@@ -180,6 +191,7 @@ pub fn spawn_motion(
 ) -> MotionHandle {
     let (status_tx, status) = watch::channel(MotionStatus::default());
     let (area_tx, area) = watch::channel(None);
+    let relearn = Arc::new(AtomicBool::new(false));
     let runner = Runner {
         names: settings
             .zones
@@ -202,12 +214,14 @@ pub fn spawn_motion(
         cancel: cancel.clone(),
         picture: None,
         detector: None,
+        relearn: relearn.clone(),
     };
     MotionHandle {
         task: tokio::spawn(runner.run()),
         cancel,
         status,
         area,
+        relearn,
     }
 }
 
@@ -230,6 +244,8 @@ struct Runner {
     /// renewed FFmpeg does not make the background learnt again.
     detector: Option<Detector>,
     lines: crossing::LineTracker,
+    /// See [`MotionHandle::relearn`].
+    relearn: Arc<AtomicBool>,
 }
 
 /// How one decoding session ended.
@@ -422,6 +438,10 @@ impl Runner {
                     if !self.status.borrow().running {
                         tracing::info!(camera = %self.camera, width = w, height = h, fps = self.options.fps, "motion detection running");
                         self.status.send_modify(|s| { s.running = true; s.error = None; });
+                    }
+                    if self.relearn.swap(false, Ordering::Relaxed) {
+                        tracing::debug!(camera = %self.camera, "motion background learnt again");
+                        detector.relearn();
                     }
                     let analysis = detector.process(&picture);
                     tracing::trace!(camera = %self.camera, motion = analysis.motion, score = analysis.score, "picture analysed");

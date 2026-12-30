@@ -63,7 +63,7 @@ src/
     layout/             AppLayout, Sidebar, Topbar, Logo
     ui/                 Button, Card, StatCard, Sparkline, Meter, StatusIndicator,
                         Modal/ConfirmDialog, Tabs/Segmented, Popover, Loading/Empty/Error/Unavailable
-    cameras/            CameraCard/CameraGrid, CameraPlayer, CameraForm, ZoneEditor, MotionPanel
+    cameras/            CameraCard/CameraGrid, CameraPlayer, CameraForm, ZoneEditor, MotionPanel (sections des réglages de détection), CameraSettings (onglet Réglages)
     events/             EventCard, EventRow
     timeline/           Timeline (réutilisable), TimelineCard, useTimelineData, periods
     playback/           RecordingPlayer (HLS : hls.js chargé à la demande, HLS natif, ou fichier par fichier)
@@ -120,7 +120,9 @@ cachée ne coûte ni réseau, ni décodage, ni travail serveur.
 créer le tampon (message explicite sinon, typiquement H.265), suit le bord du
 direct (saut si plus de 1,5 s de retard), purge le tampon au-delà de 10 s
 derrière la lecture, se reconnecte avec backoff (1 s → 15 s) et relance la
-connexion si rien n'arrive pendant 10 s. Le badge « LIVE » n'apparaît que
+connexion si rien n'arrive pendant 10 s. Si l'image arrive mais que rien de
+plus ne devient lisible pendant 3 s (`SILENT_TRACK_MS` : piste son annoncée
+mais vide), il se reconnecte sans le son. Le badge « LIVE » n'apparaît que
 lorsque l'image défile réellement.
 
 **Conversion H.264.** Si le navigateur ne décode pas le codec reçu (H.265 dans
@@ -206,7 +208,7 @@ restent cochés.
 
 ## Palette et visualisations
 
-Thème clair (Paramètres → Général → Thème : Sombre, Clair ou Système, retenu
+Thème clair (Paramètres → Interface → Thème : Sombre, Clair ou Système, retenu
 par le navigateur, appliqué avant le premier affichage par `lib/theme.ts`) :
 mêmes variables redéfinies sous `:root[data-theme="light"]`, textes à 4,5:1 au
 moins sur les cartes.
@@ -224,7 +226,7 @@ d'un libellé.
 `accent` (boutons, sélection, liens, menu actif en `accent/15`) : cuivre
 `#E08A4E` par défaut (`#A9521F` en thème clair), texte posé dessus
 `on-accent` (`#1A1007`, 7:1). Chaque navigateur peut en choisir une autre
-(Paramètres → Général → Couleur : six couleurs ou une couleur libre,
+(Paramètres → Interface → Couleur : six couleurs ou une couleur libre,
 `lib/accent.ts`, `localStorage` `rustnvr.accent`) : elle est ajustée à
 chaque thème pour garder 4,5:1 sur les cartes, et `on-accent` devient noir
 ou blanc selon ce qui se lit le mieux. Ces deux variables sont posées sur
@@ -251,7 +253,7 @@ plein, « maintenant » en tirets gris.
 
 ## Langues
 
-Anglais, français ou une autre langue, choisie dans Paramètres → Général →
+Anglais, français ou une autre langue, choisie dans Paramètres → Interface →
 Langue et retenue par le navigateur (`localStorage` `rustnvr.lang`) ;
 changer de langue recharge la page. Sans choix, le navigateur prend sa
 propre langue si un fichier existe pour elle, l'anglais sinon. Le code ne contient

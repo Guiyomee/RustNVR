@@ -286,7 +286,7 @@ impl CpuTimes {
     pub fn percent_since(&self, earlier: &CpuTimes) -> Option<f64> {
         let total = self.total.checked_sub(earlier.total)?;
         let busy = self.busy.checked_sub(earlier.busy)?;
-        (total > 0).then(|| 100.0 * busy as f64 / total as f64)
+        (total > 0).then_some(100.0 * busy as f64 / total as f64)
     }
 }
 

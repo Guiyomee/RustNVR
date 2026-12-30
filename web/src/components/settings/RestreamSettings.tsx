@@ -5,6 +5,7 @@ import { useReadOnly } from '../../auth/AuthGate'
 import { getSettings, setSettings } from '../../api/endpoints'
 import { useCapability, useData, useIsDemo } from '../../data/DataContext'
 import { useAsync } from '../../hooks/useAsync'
+import { useInHomeAssistant } from '../../hooks/useHomeAssistant'
 import { t } from '../../lib/i18n'
 import { restreamHost } from '../../lib/restream'
 import type { GeneralSettings, RestreamSettings as Restream } from '../../types/api'
@@ -14,6 +15,7 @@ type Draft = Restream & { password: string }
 import { Button } from '../ui/Button'
 import { ErrorState, LoadingState } from '../ui/States'
 import { ConfigKey } from './SettingsSection'
+import { SaveBar } from '../ui/Unsaved'
 
 const DEFAULT_PORT = 8554
 
@@ -36,6 +38,7 @@ export function RestreamSettings() {
   const writable = useCapability('settings_write') === true
   const viewerReason = useReadOnly()
   const { reloadCapabilities } = useData()
+  const inHomeAssistant = useInHomeAssistant()
   const loaded = useAsync(() => (demo || !writable ? Promise.resolve(null) : getSettings()), [demo, writable])
   const [saved, setSaved] = useState<GeneralSettings | null>(null)
   const [draft, setDraft] = useState<Draft | null>(null)
@@ -199,8 +202,9 @@ export function RestreamSettings() {
           {isLocal(current.listen) && t('restreamSettings.usableFromThisMachineOnly')}
         </p>
       )}
+      {inHomeAssistant && <p className="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">{t('restreamSettings.homeAssistantPort', { port: portOf(r.listen) ?? DEFAULT_PORT })}</p>}
       {error && <p className="rounded-md border border-err/40 bg-err/10 px-3 py-2 text-sm text-err">{error}</p>}
-      <div className="flex flex-wrap items-center gap-3">
+      <SaveBar dirty={changed}>
         <Button
           variant="primary"
           icon={<Save className="size-4" />}
@@ -210,7 +214,7 @@ export function RestreamSettings() {
           {t('common.save')}
         </Button>
         <span className="text-xs text-muted">{t('restreamSettings.appliedAtOnceWithoutRestart')}</span>
-      </div>
+      </SaveBar>
     </div>
   )
 }

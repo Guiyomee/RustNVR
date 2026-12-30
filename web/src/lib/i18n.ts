@@ -14,8 +14,9 @@
 // names its language in itself (`language.name`, « Dansk »), for the
 // settings. How to translate: web/src/locales/README.md.
 //
-// Without a choice saved in this browser, the first language of the browser
-// that has a file is used, English otherwise. The language is loaded once,
+// Without a choice saved in this browser, the language of RustNVR is used
+// when an administrator chose one (Paramètres → Interface, `web.language`),
+// else the first language of the browser that has a file, else English. The language is loaded once,
 // before the rest of the interface (main.tsx), and changing it reloads the
 // page, so that texts defined outside components (menus, lists) follow too.
 // Messages coming from the server (errors, logs) stay in French.
@@ -47,18 +48,23 @@ let texts: Texts = {}
 
 const filled = (o: Texts | null | undefined): Texts => Object.fromEntries(Object.entries(o ?? {}).filter(([, v]) => typeof v === 'string' && v.trim() !== ''))
 
-/** Languages with a file, served with the interface or added on the server (code → file). */
-let available: Promise<Map<Lang, LanguageFile>> | null = null
-function languageFiles(): Promise<Map<Lang, LanguageFile>> {
+/** Languages with a file, served with the interface or added on the server (code → file), and the language of RustNVR. */
+let available: Promise<{ files: Map<Lang, LanguageFile>; server: Lang | null }> | null = null
+function languageFiles(): Promise<{ files: Map<Lang, LanguageFile>; server: Lang | null }> {
   available ??= Promise.all([fetchServedLanguages(), fetchLanguages()]).then(([served, added]) => {
     const files = new Map<Lang, LanguageFile>()
-    for (const f of [...served, ...added]) {
+    for (const f of [...served, ...added.languages]) {
       const known = files.get(f.code)
       files.set(f.code, { code: f.code, name: f.name?.trim() || known?.name, translated: Math.max(known?.translated ?? 0, f.translated) })
     }
-    return files
+    return { files, server: added.server ?? null }
   })
   return available
+}
+
+/** The language of RustNVR itself (`web.language`), `null` when not chosen. */
+export async function serverLanguage(): Promise<Lang | null> {
+  return (await languageFiles()).server
 }
 
 /** The first language of the browser that has a file, else English. */
@@ -74,13 +80,19 @@ function browserLanguage(files: Map<Lang, LanguageFile>): Lang {
   return 'en'
 }
 
+/** Without a choice in this browser: the language of RustNVR, else the browser's. */
+async function defaultLanguage(): Promise<Lang> {
+  const { files, server } = await languageFiles()
+  return server && (server === 'en' || files.has(server)) ? server : browserLanguage(files)
+}
+
 /**
  * Loads the language chosen in this browser: call once, before importing
  * anything that holds texts. A language with no file at all falls back to
  * English.
  */
 export async function loadLanguage(): Promise<void> {
-  current = stored() ?? browserLanguage(await languageFiles())
+  current = stored() ?? (await defaultLanguage())
   if (current !== 'en') {
     const [served, added] = await Promise.all([fetchServedLanguage(current), fetchLanguage(current)])
     if (!served && !added) current = 'en'
@@ -140,7 +152,7 @@ export async function languageChoices(): Promise<LanguageChoice[]> {
     const p = total ? Math.floor((n * 100) / total) : 0
     return p >= 100 ? null : p
   }
-  const others = [...(await languageFiles()).values()].filter((f) => f.code !== 'en')
+  const others = [...(await languageFiles()).files.values()].filter((f) => f.code !== 'en')
   return [
     { code: 'en', name: ENGLISH['language.name'] ?? 'English', percent: null },
     ...others.map((f) => ({ code: f.code, name: f.name || nameOf(f.code), percent: percent(f.translated) })),

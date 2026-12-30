@@ -58,7 +58,7 @@ async fn send_snapshot(state: &ApiState, socket: &mut WebSocket, who: Option<&Pr
         if !send(
             socket,
             &WsMessage::Camera {
-                camera: Box::new(state.camera_dto(c)),
+                camera: Box::new(state.camera_dto_for(c, who)),
             },
         )
         .await
@@ -121,7 +121,7 @@ async fn client(state: Arc<ApiState>, mut socket: WebSocket, mut who: Option<Pri
                     }
                 }
                 if who != before {
-                    let cameras = state.cameras().iter().filter(|c| sees(who.as_ref(), c.id.as_str())).map(|c| state.camera_dto(c)).collect();
+                    let cameras = state.cameras().iter().filter(|c| sees(who.as_ref(), c.id.as_str())).map(|c| state.camera_dto_for(c, who.as_ref())).collect();
                     if !send(&mut socket, &WsMessage::Cameras { cameras }).await {
                         return;
                     }
@@ -134,11 +134,11 @@ async fn client(state: Arc<ApiState>, mut socket: WebSocket, mut who: Option<Pri
                 Ok(NvrEvent::SegmentFinished(info)) if !sees(who.as_ref(), info.camera.as_str()) => true,
                 Ok(NvrEvent::Detection(event)) if !sees(who.as_ref(), event.camera.as_str()) => true,
                 Ok(NvrEvent::StreamState { camera, .. }) => match state.camera(camera.as_str()) {
-                    Some(c) => send(&mut socket, &WsMessage::Camera { camera: Box::new(state.camera_dto(&c)) }).await,
+                    Some(c) => send(&mut socket, &WsMessage::Camera { camera: Box::new(state.camera_dto_for(&c, who.as_ref())) }).await,
                     None => true,
                 },
                 Ok(NvrEvent::CamerasChanged) => {
-                    let cameras = state.cameras().iter().filter(|c| sees(who.as_ref(), c.id.as_str())).map(|c| state.camera_dto(c)).collect();
+                    let cameras = state.cameras().iter().filter(|c| sees(who.as_ref(), c.id.as_str())).map(|c| state.camera_dto_for(c, who.as_ref())).collect();
                     send(&mut socket, &WsMessage::Cameras { cameras }).await
                 }
                 Ok(NvrEvent::SegmentFinished(info)) => match recording_dto(&state, &info) {
@@ -153,12 +153,12 @@ async fn client(state: Arc<ApiState>, mut socket: WebSocket, mut who: Option<Pri
                     let camera = state.camera(event.camera.as_str());
                     send(&mut socket, &WsMessage::Event { event: EventDto::from(&event) }).await
                         && match camera {
-                            Some(c) => send(&mut socket, &WsMessage::Camera { camera: Box::new(state.camera_dto(&c)) }).await,
+                            Some(c) => send(&mut socket, &WsMessage::Camera { camera: Box::new(state.camera_dto_for(&c, who.as_ref())) }).await,
                             None => true,
                         }
                 }
                 Ok(NvrEvent::MotionSettingsChanged { camera, .. } | NvrEvent::PictureState { camera, .. }) => match state.camera(camera.as_str()) {
-                    Some(c) => send(&mut socket, &WsMessage::Camera { camera: Box::new(state.camera_dto(&c)) }).await,
+                    Some(c) => send(&mut socket, &WsMessage::Camera { camera: Box::new(state.camera_dto_for(&c, who.as_ref())) }).await,
                     None => true,
                 },
                 Ok(NvrEvent::Crossing { camera, line, forward, at_ms, today, object, .. }) => {
@@ -189,7 +189,7 @@ async fn client(state: Arc<ApiState>, mut socket: WebSocket, mut who: Option<Pri
                     }
                 }
                 // The state of the destinations comes with `system`; the presence counts with `GET /crossings`.
-                Ok(NvrEvent::Snapshot { .. } | NvrEvent::ObjectSnapshot { .. } | NvrEvent::StorageState { .. } | NvrEvent::Presence { .. } | NvrEvent::EventClip { .. } | NvrEvent::Timelapse(_)) => true,
+                Ok(NvrEvent::Snapshot { .. } | NvrEvent::ObjectSnapshot { .. } | NvrEvent::StorageState { .. } | NvrEvent::Presence { .. } | NvrEvent::EventClip { .. } | NvrEvent::Timelapse(_) | NvrEvent::Described { .. }) => true,
                 // Missed events: resend the full state.
                 Err(RecvError::Lagged(_)) => send_snapshot(&state, &mut socket, who.as_ref()).await,
                 Err(RecvError::Closed) => return,

@@ -78,6 +78,9 @@ pub struct CameraSource {
     pub edit: Option<CameraEditInfo>,
     /// Motion detection enabled for this camera.
     pub motion_enabled: bool,
+    /// Enabled, with only the detections of the camera opening events:
+    /// RustNVR does not analyse the picture.
+    pub motion_camera_only: bool,
     /// Enabled, but outside the ranges of its schedule now (not running).
     pub motion_off_schedule: bool,
     /// Detection state, while it runs.
@@ -190,6 +193,8 @@ pub struct ApiState {
     pub(crate) transcoders: Arc<Transcoders>,
     /// H.264 copies of recordings for browsers without H.265.
     pub(crate) playback: crate::playback::PlaybackConverter,
+    /// Talking through the cameras: their answers, who is talking.
+    pub(crate) talk: Arc<crate::talk::Talk>,
     /// Recent log messages, when the application captures them.
     pub(crate) logs: OnceLock<Arc<crate::logs::LogBuffer>>,
     /// Events and detection settings, once the database is open.
@@ -231,6 +236,10 @@ pub struct ApiState {
     /// Folder of the translation files added by the user
     /// (`<config folder>/lang`).
     pub(crate) lang_dir: OnceLock<PathBuf>,
+    /// Sounds played through the cameras' loudspeakers.
+    pub(crate) sounds: crate::sounds::Sounds,
+    /// Language of RustNVR itself (`web.language`), if chosen.
+    pub(crate) server_language: RwLock<Option<String>>,
     /// Names of the destinations short of space (updated every minute).
     low_space: RwLock<Vec<String>>,
     /// Destinations that cannot be used: name, problem (every minute).
@@ -294,6 +303,7 @@ impl ApiState {
             live_settings: RwLock::new(live_settings),
             transcoders: Arc::new(Transcoders::default()),
             playback: crate::playback::PlaybackConverter::default(),
+            talk: Arc::default(),
             logs: OnceLock::new(),
             database: OnceLock::new(),
             camera_order: RwLock::new(Vec::new()),
@@ -317,6 +327,8 @@ impl ApiState {
             totp_pending: std::sync::Mutex::new(HashMap::new()),
             trusted_proxies: OnceLock::new(),
             lang_dir: OnceLock::new(),
+            sounds: crate::sounds::Sounds::default(),
+            server_language: RwLock::new(None),
             low_space: RwLock::new(Vec::new()),
             storage_problems: RwLock::new(Vec::new()),
             config_restored: std::sync::atomic::AtomicBool::new(false),
@@ -671,6 +683,29 @@ impl ApiState {
         let _ = self.lang_dir.set(dir);
     }
 
+    /// Folder of the sounds played through the cameras (`<config
+    /// folder>/sounds`, see `GET /sounds`); unset, only the sounds of
+    /// RustNVR are offered.
+    pub fn set_sounds_dir(&self, dir: PathBuf) {
+        self.sounds.set_dir(dir);
+    }
+
+    /// Names of the sounds of RustNVR in every language it has (« Carillon »,
+    /// « Chime »…): a sound added or renamed may not take one (409). Their
+    /// English names are always refused.
+    pub fn set_builtin_sound_names(&self, names: Vec<String>) {
+        self.sounds.set_reserved_names(names);
+    }
+
+    /// Language of RustNVR itself (`web.language`; `None`: not chosen),
+    /// given by `GET /languages`.
+    pub fn set_server_language(&self, language: Option<String>) {
+        *self
+            .server_language
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = language;
+    }
+
     /// Usage (percent) above which a destination is short of space.
     pub fn set_low_space_percent(&self, percent: u8) {
         self.low_space_percent.store(percent, Ordering::Relaxed);
@@ -927,6 +962,7 @@ impl ApiState {
                     .unwrap_or_default();
                 MotionDto {
                     enabled: c.motion_enabled,
+                    camera_only: c.motion_camera_only,
                     off_schedule: c.motion_off_schedule,
                     paused: self.detection_paused.load(Ordering::Relaxed),
                     running: status.running,
@@ -1001,6 +1037,22 @@ impl ApiState {
                     dto.bitrate_kbps = Some(kbps);
                 }
             }
+        }
+        dto
+    }
+
+    /// [`Self::camera_dto`] as the account `who` sees it (`None`: open
+    /// access). Only who may change the camera gets its settings (`edit`:
+    /// stream addresses with their path, user name): never a viewer or a
+    /// read-only token.
+    pub(crate) fn camera_dto_for(
+        &self,
+        c: &CameraSource,
+        who: Option<&crate::auth::Principal>,
+    ) -> CameraDto {
+        let mut dto = self.camera_dto(c);
+        if who.is_some_and(|p| !p.admin() || p.read_only) {
+            dto.edit = None;
         }
         dto
     }

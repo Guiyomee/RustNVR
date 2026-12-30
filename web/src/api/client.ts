@@ -46,6 +46,11 @@ export function apiSend<T>(method: 'POST' | 'PUT' | 'DELETE', path: string, body
   return apiRequest<T>(method, path, body, timeoutMs)
 }
 
+/** POST of a file as the body itself (its type as `Content-Type`); answered in JSON. */
+export function apiUpload<T>(path: string, file: Blob, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
+  return apiRequest<T>('POST', path, file, timeoutMs)
+}
+
 /** GET answered by a file (a picture…); errors are JSON as usual. */
 export function apiGetFile(path: string, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Blob> {
   return apiRequest<Blob>('GET', path, undefined, timeoutMs, undefined, true)
@@ -63,11 +68,16 @@ async function apiRequest<T>(method: string, path: string, body: unknown, timeou
   signal?.addEventListener('abort', onAbort, { once: true })
   let response: Response
   try {
+    // A file goes as it is, with its own type (`apiUpload`); anything else as JSON.
+    const raw = body instanceof Blob
     response = await fetch(API_BASE + path, {
       method,
       signal: controller.signal,
-      headers: body === undefined ? { Accept: 'application/json' } : { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers:
+        body === undefined
+          ? { Accept: 'application/json' }
+          : { Accept: 'application/json', 'Content-Type': raw ? body.type || 'application/octet-stream' : 'application/json' },
+      body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
       credentials: 'same-origin',
     })
   } catch (e) {

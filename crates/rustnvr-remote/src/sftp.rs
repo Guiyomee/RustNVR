@@ -88,10 +88,9 @@ impl SftpSink {
             expected: expected.clone(),
             seen: seen.clone(),
         };
-        let config = Arc::new(client::Config {
-            inactivity_timeout: Some(Duration::from_secs(120)),
-            ..Default::default()
-        });
+        let mut config = client::Config::default();
+        config.inactivity_timeout = Some(Duration::from_secs(120));
+        let config = Arc::new(config);
         let connected = tokio::time::timeout(
             CONNECT_TIMEOUT,
             client::connect(config, (t.host.as_str(), t.port), checker),

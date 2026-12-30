@@ -8,3 +8,6 @@ Dockerfile text eol=lf
 # Pictures embedded in the program: never converted.
 *.jpg binary
 *.png binary
+# Test answers of the Retina copy: RTSP messages end their lines with CRLF,
+# kept as in the crates.io package (a Windows checkout dropped them once).
+crates/retina/src/**/testdata/** -text

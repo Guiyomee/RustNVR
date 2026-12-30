@@ -169,6 +169,10 @@ Référence :
 [API](API_CONTRACT.md) ·
 [Choix techniques](docs/adr/0001-choix-techniques-fondamentaux.md)
 
+## Développement
+
+🤖 RustNVR est développé avec l'aide de [Claude](https://claude.com) (Anthropic), qui écrit une bonne partie du code. Les choix et les essais sur de vraies caméras sont faits par le mainteneur.
+
 ## Soutenir
 
 💬 Un retour, une caméra qui ne marche pas, une idée : ouvrez une [issue](https://github.com/Guiyomee/RustNVR/issues) ou demandez sur [Discord](https://discord.gg/6aDKTM6pXY).

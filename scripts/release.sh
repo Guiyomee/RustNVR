@@ -22,8 +22,9 @@
 #                                    # export were taken into Gitea: export anyway
 #
 # 1. checks: clean tree pushed to origin/main, version of Cargo.toml, tag free;
-# 2. exports HEAD with LF line endings (git archive) and refuses any CR in it
-#    (a CRLF export once shipped migrations that refused every database);
+# 2. exports HEAD with LF line endings (git archive) and refuses any CR in it,
+#    test data aside (a CRLF export once shipped migrations that refused every
+#    database);
 # 3. builds the interface (node:24) and the program on Debian 12 (rust:1-bookworm,
 #    so that it runs on Debian 12 and 13), after fmt and clippy -D warnings with
 #    that latest stable Rust (the GitHub image of 2026.11.07 was missed for a
@@ -198,6 +199,16 @@ else
     ! git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null 2>&1 || die "le tag v$VERSION existe déjà sur origin"
 fi
 grep -q "\"version\": \"$CARGO_VERSION\"" web/package.json || die "web/package.json n'a pas la version $CARGO_VERSION"
+# « Quoi de neuf » shown after the update: one file per final release (not a
+# pre-release), checked by the tests of rustnvr-api.
+WHATSNEW=crates/rustnvr-api/whatsnew/$VERSION.toml
+if [[ "$VERSION" != *-* ]] && [ ! -f "$WHATSNEW" ]; then
+    if [ "$REHEARSE" = 1 ]; then
+        say "Attention : $WHATSNEW manque, la version finale sera refusée sans lui"
+    else
+        die "$WHATSNEW manque : le « Quoi de neuf » de la version (voir crates/rustnvr-api/src/whats_new.rs)"
+    fi
+fi
 OUT=${OUT:-$ROOT/dist-release/$VERSION}
 [ -z "$NOTES" ] || [ -f "$NOTES" ] || die "--notes : fichier introuvable : $NOTES"
 [ -z "$PREVIOUS" ] || [ -f "$PREVIOUS" ] || die "--previous : fichier introuvable : $PREVIOUS"
@@ -210,8 +221,10 @@ mkdir -p "$WORK/src" "$WORK/dist" "$WORK/old"
 say "Export de $(git rev-parse --short HEAD) en fins de ligne LF"
 git -c core.autocrlf=false archive HEAD | tar -x -C "$WORK/src"
 # Checked by a Linux grep: the one of Git Bash reports a CR in every file.
+# Left out: the test fixtures, and the RTSP answers of Retina's tests
+# (`testdata`), CRLF on purpose as RTSP wants (`-text` in .gitattributes).
 CR=$(run -v "$(host "$WORK/src"):/src:ro" debian:12 \
-    bash -c "cd /src && grep -rlI --exclude-dir=fixtures -e \$'\\r' . || true")
+    bash -c "cd /src && grep -rlI --exclude-dir=fixtures --exclude-dir=testdata -e \$'\\r' . || true")
 [ -z "$CR" ] || die "fins de ligne CRLF dans l'export : $CR"
 
 # --- 3. Build ----------------------------------------------------------------------

@@ -3,7 +3,7 @@
 
 //! RTSP/1.0 message types.
 
-use std::{borrow::Cow, collections::BTreeMap, fmt, ops::Deref};
+use std::{borrow::Cow, collections::BTreeMap, fmt, ops::Deref, str::FromStr};
 
 use super::table::{is_valid_header_value, is_valid_token};
 use crate::mostly_ascii::MostlyAscii;
@@ -184,10 +184,17 @@ impl TryFrom<Vec<u8>> for Method {
     }
 }
 
+impl FromStr for Method {
+    type Err = InvalidMethodError;
+    fn from_str(v: &str) -> Result<Method, InvalidMethodError> {
+        Self::try_from(v.as_bytes().to_owned())
+    }
+}
+
 impl TryFrom<&'_ str> for Method {
     type Error = InvalidMethodError;
     fn try_from(v: &'_ str) -> Result<Method, InvalidMethodError> {
-        Self::try_from(v.as_bytes().to_owned())
+        v.parse()
     }
 }
 
@@ -261,6 +268,7 @@ impl StatusCode {
     pub const UNAUTHORIZED: StatusCode = StatusCode(401);
     pub const SESSION_NOT_FOUND: StatusCode = StatusCode(454);
     pub const INTERNAL_SERVER_ERROR: StatusCode = StatusCode(500);
+    pub const OPTION_NOT_SUPPORTED: StatusCode = StatusCode(551);
 
     #[inline]
     pub fn as_u16(self) -> u16 {
@@ -388,6 +396,7 @@ impl HeaderName {
         CSEQ => "CSeq",
         PUBLIC => "Public",
         RANGE => "Range",
+        REQUIRE => "Require",
         RTP_INFO => "RTP-Info",
         SESSION => "Session",
         TRANSPORT => "Transport",
@@ -458,10 +467,17 @@ impl TryFrom<Vec<u8>> for HeaderName {
     }
 }
 
+impl FromStr for HeaderName {
+    type Err = InvalidHeaderNameError;
+    fn from_str(v: &str) -> Result<HeaderName, InvalidHeaderNameError> {
+        Self::try_from(v.as_bytes().to_owned())
+    }
+}
+
 impl TryFrom<&'_ str> for HeaderName {
     type Error = InvalidHeaderNameError;
     fn try_from(v: &'_ str) -> Result<HeaderName, InvalidHeaderNameError> {
-        Self::try_from(v.as_bytes().to_owned())
+        v.parse()
     }
 }
 
@@ -525,13 +541,20 @@ impl TryFrom<String> for HeaderValue {
     }
 }
 
-impl TryFrom<&str> for HeaderValue {
-    type Error = InvalidHeaderValueError;
-    fn try_from(v: &str) -> Result<HeaderValue, InvalidHeaderValueError> {
+impl FromStr for HeaderValue {
+    type Err = InvalidHeaderValueError;
+    fn from_str(v: &str) -> Result<HeaderValue, InvalidHeaderValueError> {
         if !is_valid_header_value(v.as_bytes()) {
             return Err(InvalidHeaderValueError);
         }
         Ok(Self(v.to_owned()))
+    }
+}
+
+impl TryFrom<&str> for HeaderValue {
+    type Error = InvalidHeaderValueError;
+    fn try_from(v: &str) -> Result<HeaderValue, InvalidHeaderValueError> {
+        v.parse()
     }
 }
 

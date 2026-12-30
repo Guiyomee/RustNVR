@@ -260,9 +260,17 @@ pub fn clock(ms: i64) -> String {
 
 /// `GET /journeys/settings`: the arrows between cameras, without those of
 /// a camera deleted since (they would make every save of the page refused).
-pub(crate) async fn settings(State(state): State<Arc<ApiState>>) -> Json<JourneySettings> {
+/// An account limited to some cameras sees only the arrows between them.
+pub(crate) async fn settings(
+    State(state): State<Arc<ApiState>>,
+    principal: Option<axum::Extension<crate::auth::Principal>>,
+) -> Json<JourneySettings> {
     let cameras = state.cameras();
-    let ids: Vec<&str> = cameras.iter().map(|c| c.id.as_str()).collect();
+    let ids: Vec<&str> = cameras
+        .iter()
+        .map(|c| c.id.as_str())
+        .filter(|id| crate::auth::sees(principal.as_ref(), id))
+        .collect();
     Json(state.journeys().without_missing(&ids))
 }
 
@@ -306,16 +314,14 @@ pub struct JourneyDto {
 /// first one.
 fn label(events: &[DetectionEvent]) -> Option<String> {
     let first = events.first()?;
-    first
-        .objects
-        .iter()
+    // A parked vehicle does not travel.
+    fn counted(e: &DetectionEvent) -> impl Iterator<Item = &rustnvr_core::DetectedObject> {
+        e.objects.iter().filter(|o| o.counts())
+    }
+    counted(first)
         .map(|o| &o.label)
-        .find(|l| {
-            events
-                .iter()
-                .all(|e| e.objects.iter().any(|o| &o.label == *l))
-        })
-        .or_else(|| first.objects.first().map(|o| &o.label))
+        .find(|l| events.iter().all(|e| counted(e).any(|o| &o.label == *l)))
+        .or_else(|| counted(first).next().map(|o| &o.label))
         .cloned()
 }
 
@@ -402,9 +408,12 @@ mod tests {
                     zone: None,
                     plate: None,
                     plate_owner: None,
+                    by_camera: false,
+                    parked: false,
                 })
                 .collect(),
             journey: Some(1),
+            description: None,
         }
     }
 

@@ -90,6 +90,7 @@ mod tests {
             cameras: None,
             read_only,
             token: true,
+            credential: crate::auth::Credential::default(),
         }
     }
 

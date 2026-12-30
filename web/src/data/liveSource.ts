@@ -9,11 +9,11 @@ import type { DataSource } from './source'
 import { t } from '../lib/i18n'
 import { objectLabel } from '../lib/objects'
 
-/** Provider labels (COCO classes) behind each object kind. */
+/** Provider labels (COCO classes) behind each object kind, with those of what cameras detect themselves (`vehicle`, `animal`). */
 export const OBJECT_KINDS: Partial<Record<EventKind, string[]>> = {
   person: ['person'],
-  vehicle: ['car', 'truck', 'bus', 'motorcycle', 'bicycle'],
-  animal: ['dog', 'cat', 'bird', 'horse', 'sheep', 'cow', 'bear'],
+  vehicle: ['vehicle', 'car', 'truck', 'bus', 'motorcycle', 'bicycle'],
+  animal: ['animal', 'dog', 'cat', 'bird', 'horse', 'sheep', 'cow', 'bear'],
 }
 
 const POLL_MS = 10_000

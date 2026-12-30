@@ -103,6 +103,7 @@ fn app(auth: Option<(&str, &str)>, with_frontend: bool) -> (axum::Router, Fixtur
             record_mode: Default::default(),
             retention: Default::default(),
             motion: None,
+            motion_camera_only: false,
             motion_off_schedule: false,
         },
         CameraSource {
@@ -128,6 +129,7 @@ fn app(auth: Option<(&str, &str)>, with_frontend: bool) -> (axum::Router, Fixtur
             record_mode: Default::default(),
             retention: Default::default(),
             motion: None,
+            motion_camera_only: false,
             motion_off_schedule: false,
         },
     ];
@@ -598,4 +600,209 @@ async fn probe_rejects_invalid_urls_and_reports_unreachable_cameras() {
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
     assert_eq!(body["error"]["code"], "probe_failed");
     assert!(!body.to_string().contains("secret"));
+}
+
+/// A 16-bit PCM WAV file: `seconds` of a 440 Hz tone, stereo at 16 kHz.
+fn tone_wav(seconds: f32) -> Vec<u8> {
+    let rate = 16_000u32;
+    let frames = (seconds * rate as f32) as u32;
+    let data = frames * 4;
+    let mut b = Vec::new();
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(36 + data).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16u32.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&2u16.to_le_bytes());
+    b.extend_from_slice(&rate.to_le_bytes());
+    b.extend_from_slice(&(rate * 4).to_le_bytes());
+    b.extend_from_slice(&4u16.to_le_bytes());
+    b.extend_from_slice(&16u16.to_le_bytes());
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&data.to_le_bytes());
+    for i in 0..frames {
+        let v = (6000.0 * (std::f32::consts::TAU * 440.0 * i as f32 / rate as f32).sin()) as i16;
+        b.extend_from_slice(&v.to_le_bytes());
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b
+}
+
+async fn upload_sound(app: &axum::Router, name: &str, kind: &str, body: Vec<u8>) -> StatusCode {
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/sounds?name={name}"))
+        .header("content-type", kind)
+        .body(Body::from(body))
+        .unwrap();
+    app.clone().oneshot(req).await.unwrap().status()
+}
+
+#[tokio::test]
+async fn keeps_a_library_of_sounds_for_the_loudspeakers() {
+    let (app, f) = app(None, false);
+    // Without a folder: only the sounds of RustNVR, nothing to change.
+    let (status, _, body) = get(&app, "/api/v1/sounds", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let list = json(&body);
+    assert_eq!(list["writable"], false);
+    assert_eq!(list["any_format"], false);
+    let ids: Vec<_> = list["sounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ids, ["builtin-chime", "builtin-beep", "builtin-alarm"]);
+    assert_eq!(
+        upload_sound(&app, "Bonjour", "audio/wav", tone_wav(1.0)).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    // A sound of RustNVR is heard as a WAV file at 8 kHz.
+    let (status, headers, body) = get(&app, "/api/v1/sounds/builtin-beep/audio", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_TYPE], "audio/wav");
+    assert_eq!(&body[..4], b"RIFF");
+    assert_eq!(u32::from_le_bytes(body[24..28].try_into().unwrap()), 8_000);
+
+    let dir = f.root.parent().unwrap().join("sounds");
+    f.state.set_sounds_dir(dir.clone());
+    // Without FFmpeg, WAV only; a form or a JSON body is refused.
+    assert_eq!(
+        upload_sound(&app, "Bonjour", "audio/mpeg", b"ID3 not a wav".to_vec()).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        upload_sound(&app, "Bonjour", "text/plain", tone_wav(1.0)).await,
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+    assert_eq!(
+        upload_sound(&app, "Bonjour", "audio/wav", tone_wav(61.0)).await,
+        StatusCode::BAD_REQUEST,
+        "longer than 60 s"
+    );
+    assert_eq!(
+        upload_sound(
+            &app,
+            "D%C3%A9posez%20le%20colis",
+            "audio/wav",
+            tone_wav(1.5)
+        )
+        .await,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        upload_sound(
+            &app,
+            "d%C3%A9posez%20le%20colis",
+            "audio/wav",
+            tone_wav(1.0)
+        )
+        .await,
+        StatusCode::CONFLICT,
+        "same name"
+    );
+    let (_, _, body) = get(&app, "/api/v1/sounds", &[]).await;
+    let list = json(&body);
+    assert_eq!(list["writable"], true);
+    let added = &list["sounds"][3];
+    assert_eq!(added["id"], "deposez-le-colis");
+    assert_eq!(added["name"], "Déposez le colis");
+    assert_eq!(added["builtin"], false);
+    // Converted to mono 8 kHz, the 1.5 s kept whole.
+    let ms = added["duration_ms"].as_u64().unwrap();
+    assert!((1_450..=1_550).contains(&ms), "{ms}");
+    assert!(dir.join("deposez-le-colis.wav").is_file());
+    let (status, _, body) = get(&app, "/api/v1/sounds/deposez-le-colis/audio", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(u16::from_le_bytes(body[22..24].try_into().unwrap()), 1);
+
+    // The name of a sound of RustNVR, in English or in a language given at
+    // start, is taken.
+    f.state
+        .set_builtin_sound_names(vec!["Carillon".into(), "Bip".into()]);
+    assert_eq!(
+        upload_sound(&app, "chime", "audio/wav", tone_wav(1.0)).await,
+        StatusCode::CONFLICT
+    );
+    for name in ["Chime", " carillon "] {
+        let (status, _) = send_json(
+            &app,
+            "PUT",
+            "/api/v1/sounds/deposez-le-colis",
+            &format!(r#"{{"name":"{name}"}}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{name}");
+    }
+    let (status, body) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/sounds/deposez-le-colis",
+        r#"{"name":"Colis"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["name"], "Colis");
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/sounds/builtin-beep",
+        r#"{"name":"x"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send_json(&app, "DELETE", "/api/v1/sounds/builtin-beep", "").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, _) = get(&app, "/api/v1/sounds/..%2Fsounds%2Findex/audio", &[]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Playing: an unknown camera or sound is not found; without a
+    // controller, no camera to reach.
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/cameras/nope/sounds/builtin-beep/play",
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = send_json(&app, "POST", "/api/v1/cameras/cam/sounds/nope/play", "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/cameras/cam/sounds/builtin-beep/play",
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let (status, _) = send_json(&app, "POST", "/api/v1/cameras/cam/sounds/stop", "").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, _) = send_json(&app, "DELETE", "/api/v1/sounds/deposez-le-colis", "").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(!dir.join("deposez-le-colis.wav").exists());
+    let (status, _) = send_json(&app, "DELETE", "/api/v1/sounds/deposez-le-colis", "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Text to speech: an empty or too long text is refused before anything
+    // else; without a controller, nothing to say it with.
+    let say = |text: &str| format!(r#"{{"text":{}}}"#, serde_json::to_string(text).unwrap());
+    let (status, _) = send_json(&app, "POST", "/api/v1/cameras/cam/say", &say(" \n ")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/cameras/cam/say",
+        &say(&"a".repeat(201)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send_json(&app, "POST", "/api/v1/cameras/nope/say", &say("Bonjour")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = send_json(&app, "POST", "/api/v1/cameras/cam/say", &say("Bonjour")).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let (status, _, _) = get(&app, "/api/v1/speech", &[]).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 }

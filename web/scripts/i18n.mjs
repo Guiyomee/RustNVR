@@ -17,6 +17,12 @@
 //     {value}, when a key of en.json is unused or missing from fr.json, or
 //     when a translation is broken (not a string, a {name} the English text
 //     does not have, HTML). Prints how much of each language is translated.
+//
+// Keys homeAssistant.* are the names RustNVR gives Home Assistant, in its own
+// language, and notifications.* the messages it sends (Discord, ntfy,
+// Telegram): written as "homeAssistant.name" in crates/rustnvr-mqtt/src or
+// crates/rustnvr-app/src, which counts as their use. When those folders are
+// not there (the interface built alone, in Docker), they are kept as they are.
 
 import { parseAst } from 'rolldown/parseAst'
 import fs from 'node:fs'
@@ -33,6 +39,35 @@ const KEY = /^[a-z][A-Za-z0-9]*(\.[a-z][A-Za-z0-9]*)+$/
 const PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g
 /** Keys read outside t() calls: the name of each language, for the settings. */
 const ALWAYS_USED = ['language.name']
+/** Texts the server sends (Home Assistant names, notifications), and where its code names them. */
+const SERVER_TEXT = /^(homeAssistant|notifications)\./
+const SERVER_SOURCES = ['rustnvr-mqtt', 'rustnvr-app'].map((c) => path.resolve(WEB, '..', 'crates', c, 'src'))
+
+/** The homeAssistant.* and notifications.* keys the server uses: key → where; null without its code. */
+function serverKeys() {
+  if (!SERVER_SOURCES.every((dir) => fs.existsSync(dir))) return null
+  const found = new Map()
+  const visit = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name)
+      if (e.isDirectory()) visit(p)
+      else if (e.name.endsWith('.rs')) {
+        const src = fs.readFileSync(p, 'utf8')
+        for (const m of src.matchAll(/"((?:homeAssistant|notifications)\.[A-Za-z0-9]+)"/g)) {
+          if (!found.has(m[1])) found.set(m[1], `${path.relative(WEB, p).replace(/\\/g, '/')}:${src.slice(0, m.index).split('\n').length}`)
+        }
+      }
+    }
+  }
+  SERVER_SOURCES.forEach(visit)
+  return found
+}
+
+/** Keys used outside the t() calls of the interface. */
+function otherKeys(en) {
+  const server = serverKeys()
+  return [...ALWAYS_USED, ...(server ? server.keys() : Object.keys(en).filter((k) => SERVER_TEXT.test(k)))]
+}
 
 const placeholders = (s) => new Set([...s.matchAll(PLACEHOLDER)].map((m) => m[1]))
 const rel = (file) => path.relative(WEB, file).replace(/\\/g, '/')
@@ -96,9 +131,9 @@ function calls() {
 
 function sync() {
   const { found, problems } = calls()
-  const used = new Set([...found.map((c) => c.key), ...ALWAYS_USED])
   const ref = readJson(path.join(LOCALES, REFERENCE))
   if (ref.error) throw new Error(`${REFERENCE}: ${ref.error}`)
+  const used = new Set([...found.map((c) => c.key), ...otherKeys(ref.value)])
   const keys = new Set(Object.keys(ref.value).filter((k) => used.has(k)))
   for (const name of languageFiles()) {
     const { value, error } = readJson(path.join(LOCALES, name))
@@ -123,7 +158,8 @@ function check() {
   const en = ref.value
   const files = Object.fromEntries(languageFiles().filter((n) => n !== REFERENCE).map((n) => [n, readJson(path.join(LOCALES, n))]))
   const fr = files['fr.json']?.value ?? {}
-  const used = new Set(ALWAYS_USED)
+  const used = new Set(otherKeys(en))
+  for (const [key, where] of serverKeys() ?? []) if (!(key in en)) problems.push(`${where}: key ${key} is not in src/locales/${REFERENCE}`)
   for (const c of found) {
     used.add(c.key)
     if (!(c.key in en)) {

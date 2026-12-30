@@ -7,7 +7,7 @@ use sdp_types::Media;
 use std::{net::IpAddr, num::NonZeroU16};
 use url::Url;
 
-use super::{Presentation, Stream};
+use super::{Presentation, Stream, StreamDirection};
 
 /// A static payload type in the [RTP parameters
 /// registry](https://www.iana.org/assignments/rtp-parameters/rtp-parameters.xhtml#rtp-parameters-1).
@@ -76,13 +76,13 @@ static STATIC_PAYLOAD_TYPES: [Option<StaticPayloadType>; 35] = [
     /* 10 */ Some(StaticPayloadType {
         encoding: "l16",
         media: "audio",
-        clock_rate: 441_000,
+        clock_rate: 44_100,
         channels: NonZeroU16::new(2),
     }),
     /* 11 */ Some(StaticPayloadType {
         encoding: "l16",
         media: "audio",
-        clock_rate: 441_000,
+        clock_rate: 44_100,
         channels: NonZeroU16::new(1),
     }),
     /* 12 */ Some(StaticPayloadType {
@@ -183,6 +183,61 @@ static STATIC_PAYLOAD_TYPES: [Option<StaticPayloadType>; 35] = [
     }),
 ];
 
+// RustNVR patch: messages (logs, errors) never show the path of an RTSP
+// address, which may hold a camera's stream name or token: only
+// `scheme://host:port`, and the part after the session's base for a stream.
+
+/// `scheme://host[:port]` of `url` (RustNVR patch).
+pub(crate) fn origin(url: &Url) -> String {
+    let host = url.host_str().unwrap_or("?");
+    match url.port() {
+        Some(port) => format!("{}://{host}:{port}", url.scheme()),
+        None => format!("{}://{host}", url.scheme()),
+    }
+}
+
+/// `url` as shown in a message: its origin, and what follows `base` when it
+/// is below it (`track3`) (RustNVR patch).
+fn below(base: &Url, url: &Url) -> String {
+    match url.as_str().strip_prefix(base.as_str()) {
+        Some(rest) if !rest.trim_start_matches('/').is_empty() => {
+            format!("{} …/{}", origin(url), rest.trim_start_matches('/'))
+        }
+        _ => origin(url),
+    }
+}
+
+/// `text` with each `rtsp://` or `rtsps://` address cut to its host and
+/// port, without user name or path (RustNVR patch): for an SDP or a header
+/// quoted in a message.
+pub(crate) fn hide_urls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("rtsp") {
+        let (before, from) = rest.split_at(i);
+        out.push_str(before);
+        let scheme = if from.starts_with("rtsps://") {
+            "rtsps://"
+        } else if from.starts_with("rtsp://") {
+            "rtsp://"
+        } else {
+            out.push_str("rtsp");
+            rest = &from[4..];
+            continue;
+        };
+        let after = &from[scheme.len()..];
+        let end = after
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '>' | '<' | '\\'))
+            .unwrap_or(after.len());
+        let authority = after[..end].split(['/', '?', '#']).next().unwrap_or("");
+        out.push_str(scheme);
+        out.push_str(authority.rsplit('@').next().unwrap_or(""));
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Joins a control URL to a base URL in a non-RFC-compliant but common way.
 /// This matches what live555 and ffmpeg do.
 ///
@@ -205,7 +260,12 @@ fn join_control(base_url: &Url, control: &str) -> Result<Url, String> {
         },
         control
     ))
-    .map_err(|e| format!("unable to join base url {base_url} with control url {control:?}: {e}"))
+    .map_err(|e| {
+        format!(
+            "unable to join base url {} with a control url: {e}",
+            origin(base_url)
+        )
+    })
 }
 
 /// Returns the `CSeq` from an RTSP response as a `u32`, or `None` if missing/unparseable.
@@ -216,10 +276,25 @@ pub(crate) fn get_cseq(response: &crate::rtsp::msg::Response) -> Option<u32> {
         .and_then(|cseq| u32::from_str_radix(cseq, 10).ok())
 }
 
+/// Returns the clock rate of an encoding whose RTP payload format allows only one.
+fn fixed_clock_rate(media: &str, encoding_name: &str) -> Option<u32> {
+    match (media, encoding_name) {
+        ("video", "h264" | "h265") | ("image" | "video", "jpeg") => Some(90_000),
+        _ => None,
+    }
+}
+
 /// Parses a [MediaDescription] to a [Stream].
 /// On failure, returns an error which is expected to be supplemented with
 /// the [MediaDescription] debug string and packed into a `RtspResponseError`.
-fn parse_media(base_url: &Url, media_description: &Media) -> Result<Stream, String> {
+///
+/// `direction` is the stream's direction, as [`parse_describe`] decides it
+/// from the SDP's direction attributes.
+fn parse_media(
+    base_url: &Url,
+    media_description: &Media,
+    direction: StreamDirection,
+) -> Result<Stream, String> {
     let media = media_description.media.clone().into_boxed_str();
 
     // https://tools.ietf.org/html/rfc8866#section-5.14 says "If the <proto>
@@ -246,7 +321,7 @@ fn parse_media(base_url: &Url, media_description: &Media) -> Result<Stream, Stri
         .fmt
         .split_ascii_whitespace()
         .next()
-        .unwrap();
+        .ok_or_else(|| "media description has no format".to_string())?;
     let rtp_payload_type = u8::from_str_radix(rtp_payload_type_str, 10)
         .map_err(|_| format!("invalid RTP payload type {rtp_payload_type_str:?}"))?;
     if (rtp_payload_type & 0x80) != 0 {
@@ -328,16 +403,29 @@ fn parse_media(base_url: &Url, media_description: &Media) -> Result<Stream, Stri
     let channels;
     match rtpmap {
         Some(rtpmap) => {
-            let (e, rtpmap) = rtpmap
-                .split_once('/')
-                .ok_or_else(|| "invalid rtpmap attribute".to_string())?;
-            encoding_name = e;
-            let (clock_rate_str, channels_str) = match rtpmap.find('/') {
+            let (e, rtpmap) = match rtpmap.split_once('/') {
+                Some((e, rtpmap)) => (e, Some(rtpmap)),
                 None => (rtpmap, None),
-                Some(i) => (&rtpmap[..i], Some(&rtpmap[i + 1..])),
             };
-            clock_rate = u32::from_str_radix(clock_rate_str, 10)
-                .map_err(|_| "bad clockrate in rtpmap".to_string())?;
+            encoding_name = e;
+            let (clock_rate_str, channels_str) = match rtpmap {
+                None => (None, None),
+                Some(rtpmap) => match rtpmap.split_once('/') {
+                    None => (Some(rtpmap), None),
+                    Some((c, channels)) => (Some(c), Some(channels)),
+                },
+            };
+            let clock_rate_from_rtpmap = clock_rate_str
+                .map(|c| {
+                    u32::from_str_radix(c, 10).map_err(|_| "bad clockrate in rtpmap".to_string())
+                })
+                .transpose()?;
+            clock_rate = match clock_rate_from_rtpmap {
+                Some(c) if c != 0 => c,
+                _ => fixed_clock_rate(&media, &encoding_name.to_ascii_lowercase()).ok_or_else(
+                    || format!("rtpmap has no usable clock rate: {clock_rate_str:?}"),
+                )?,
+            };
             channels = channels_str
                 .map(|c| {
                     u16::from_str_radix(c, 10)
@@ -369,8 +457,12 @@ fn parse_media(base_url: &Url, media_description: &Media) -> Result<Stream, Stri
     }
 
     let encoding_name = encoding_name.to_ascii_lowercase().into_boxed_str();
-    let depacketizer =
-        crate::codec::Depacketizer::new(&media, &encoding_name, clock_rate, channels, fmtp);
+    let depacketizer = match direction {
+        StreamDirection::Receiving => {
+            crate::codec::Depacketizer::new(&media, &encoding_name, clock_rate, channels, fmtp)
+        }
+        StreamDirection::Sending => Err("can't depacketize a sending stream".to_owned()),
+    };
 
     Ok(Stream {
         media,
@@ -381,38 +473,58 @@ fn parse_media(base_url: &Url, media_description: &Media) -> Result<Stream, Stri
         control,
         channels,
         framerate,
+        direction,
         state: super::StreamState::Uninit,
     })
 }
 
 use crate::mostly_ascii::MostlyAscii;
 
+/// The SDP direction attributes, as defined in [RFC 8866 section
+/// 6.7](https://datatracker.ietf.org/doc/html/rfc8866#section-6.7).
+const DIRECTION_ATTRIBUTES: [&str; 4] = ["recvonly", "sendrecv", "sendonly", "inactive"];
+
+/// Returns the first direction attribute among `attributes`, if any.
+fn direction_attribute(attributes: &[sdp_types::Attribute]) -> Option<&str> {
+    attributes
+        .iter()
+        .map(|a| a.attribute.as_str())
+        .find(|a| DIRECTION_ATTRIBUTES.contains(a))
+}
+
 /// Parses a successful RTSP `DESCRIBE` response into a [Presentation].
 /// On error, returns a string which is expected to be packed into an `RtspProtocolError`.
+///
+/// `backchannel` says whether the request asked for an ONVIF backchannel.
 pub(crate) fn parse_describe(
     request_url: Url,
     response: &crate::rtsp::msg::Response,
     body: &Bytes,
+    backchannel: bool,
 ) -> Result<Presentation, String> {
     match response.headers.get("Content-Type") {
         Some(v) if &**v == "application/sdp" => {}
         Some(v) => {
             return Err(format!(
                 "DESCRIBE response at {} has unexpected content type {}",
-                request_url.as_str(),
+                origin(&request_url),
                 v,
             ));
         }
         None => {
             warn!(
                 "DESCRIBE response at {} has no content type; trying sdp anyway",
-                request_url.as_str()
+                origin(&request_url)
             );
         }
     }
     let raw_sdp = MostlyAscii::new(&body[..]);
-    let sdp = sdp_types::Session::parse(raw_sdp.bytes)
-        .map_err(|e| format!("Unable to parse SDP: {e}\n\n{raw_sdp:#?}",))?;
+    let sdp = sdp_types::Session::parse(raw_sdp.bytes).map_err(|e| {
+        format!(
+            "Unable to parse SDP: {e}\n\n{}",
+            hide_urls(&format!("{raw_sdp:#?}"))
+        )
+    })?;
 
     // https://tools.ietf.org/html/rfc2326#appendix-C.1.1
     let base_url = response
@@ -431,8 +543,8 @@ pub(crate) fn parse_describe(
                 // scheme prefix. Try prepending the request URL's scheme.
                 // See <https://github.com/scottlamb/moonfire-nvr/issues/356>.
                 let fixed = format!("{}://{v}", request_url.scheme());
-                let url = Url::parse(&fixed).map_err(|e| format!("bad {h} {v:?}: {e}"))?;
-                warn!("repaired schemeless {h} {v:?} to {url}");
+                let url = Url::parse(&fixed).map_err(|e| format!("bad {h} header: {e}"))?;
+                warn!("repaired schemeless {h} to {}", origin(&url));
                 Ok::<_, String>(url)
             })
         })
@@ -453,16 +565,32 @@ pub(crate) fn parse_describe(
     }
     let control = control.unwrap_or(request_url);
 
+    // ONVIF Streaming Specification section 5.3.2: "the server shall include
+    // the a=sendonly in each media section representing media being sent from
+    // the client to the server". A media section without a direction
+    // attribute has the session's (RFC 8866 section 6.7). Without the
+    // backchannel requested, the attribute is ignored as before.
+    let session_direction = direction_attribute(&sdp.attributes);
+
     let streams: Box<[Stream]> = sdp
         .medias
         .iter()
         .enumerate()
         .filter_map(|(i, m)| {
-            parse_media(&base_url, m).map_or_else(
+            let direction = if backchannel
+                && direction_attribute(&m.attributes).or(session_direction) == Some("sendonly")
+            {
+                StreamDirection::Sending
+            } else {
+                StreamDirection::Receiving
+            };
+            parse_media(&base_url, m, direction).map_or_else(
                 |e| {
                     warn!(
-                        "Ignoring unparseable stream {}: {}\nraw SDP: {:#?}",
-                        i, e, raw_sdp
+                        "Ignoring unparseable stream {}: {}\nraw SDP: {}",
+                        i,
+                        e,
+                        hide_urls(&format!("{raw_sdp:#?}"))
                     );
                     None
                 },
@@ -488,7 +616,9 @@ pub(crate) fn parse_describe(
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct SessionHeader {
-    pub(crate) id: Box<str>,
+    /// The session id, trimmed; see [`parse_session_id`]. Kept as a header
+    /// value so later requests can send it back without revalidating.
+    pub(crate) id: crate::rtsp::msg::HeaderValue,
     pub(crate) timeout_sec: u32,
 }
 
@@ -501,10 +631,15 @@ pub(crate) struct SetupResponse {
     pub(crate) server_port: Option<u16>,
 }
 
+/// Parses a `server_port` value into the RTP port.
+///
+/// RFC 2326 section 12.39: `server_port = "server_port" "=" 1*5(DIGIT)
+/// ["-" 1*5(DIGIT)]`, so the range is optional. A single port `P` is RTP on
+/// `P` and, by the convention of RFC 3550 section 11, RTCP on `P+1`.
 fn parse_server_port(server_port: &str) -> Result<u16, ()> {
     if let Some((a, b)) = server_port.split_once('-') {
-        let a = u16::from_str_radix(a, 10).map_err(|_| ())?;
-        let b = u16::from_str_radix(b, 10).map_err(|_| ())?;
+        let a = u16::from_str_radix(a.trim(), 10).map_err(|_| ())?;
+        let b = u16::from_str_radix(b.trim(), 10).map_err(|_| ())?;
         if a.checked_add(1) != Some(b) {
             // It's unclear what a non-consecutive range means.
             return Err(());
@@ -512,11 +647,20 @@ fn parse_server_port(server_port: &str) -> Result<u16, ()> {
         return Ok(a);
     }
 
-    // Not returning a range is allowed by RFC 2326's grammar, but I'm not sure
-    // what it means. RTSP 2.0 allows "RTCP-mux" for using a single port for
-    // both RTP and RTCP, but it's only by client request, and RTSP 1.0 doesn't
-    // reference this.
-    Err(())
+    let a = u16::from_str_radix(server_port.trim(), 10).map_err(|_| ())?;
+    // RTCP is on the next port, which must exist.
+    a.checked_add(1).ok_or(())?;
+    Ok(a)
+}
+
+/// Parses the id part of a `Session` header, which later requests send back.
+///
+/// RFC 2326 section 12.37 has `session-id = 1*( ALPHA | DIGIT | safe )`.
+/// Tolerate surrounding whitespace (`Session: 1 ;timeout=60`), but reject an
+/// id that can't be sent back as a header value, such as an empty one.
+fn parse_session_id(id: &str, session_str: &str) -> Result<crate::rtsp::msg::HeaderValue, String> {
+    crate::rtsp::msg::HeaderValue::try_from(id.trim())
+        .map_err(|_| format!("Empty or invalid session id in Session header {session_str:?}"))
 }
 
 /// Parses a `SETUP` response.
@@ -532,7 +676,7 @@ pub(crate) fn parse_setup(response: &crate::rtsp::msg::Response) -> Result<Setup
     let session_str: &str = session;
     let session = match session_str.split_once(';') {
         None => SessionHeader {
-            id: session_str.into(),
+            id: parse_session_id(session_str, session_str)?,
             timeout_sec: 60, // default
         },
         Some((id, timeout_str)) => {
@@ -548,7 +692,7 @@ pub(crate) fn parse_setup(response: &crate::rtsp::msg::Response) -> Result<Setup
                     ));
                 }
                 SessionHeader {
-                    id: id.into(),
+                    id: parse_session_id(id, session_str)?,
                     timeout_sec,
                 }
             } else {
@@ -565,8 +709,15 @@ pub(crate) fn parse_setup(response: &crate::rtsp::msg::Response) -> Result<Setup
     let mut source = None;
     let mut server_port = None;
     let transport_str: &str = transport;
+    // RFC 2326 section 4 (via RFC 2616 section 2.2) allows implied linear
+    // whitespace around the `;` and `=` tokens, so trim both.
     for part in transport_str.split(';') {
-        if let Some(v) = part.strip_prefix("ssrc=") {
+        let Some((name, value)) = part.split_once('=') else {
+            continue;
+        };
+        let (name, value) = (name.trim(), value.trim());
+        if name == "ssrc" {
+            let v = value;
             // RFC 2326 section 12.39 asks for eight hex digits without a
             // prefix. Some cameras send a 16-bit value instead: Rubetek sends
             // `ssrc=0x6f7c`, and another camera sends `ssrc=A046` while its
@@ -581,11 +732,15 @@ pub(crate) fn parse_setup(response: &crate::rtsp::msg::Response) -> Result<Setup
                 Ok(parsed) if v.len() > 4 => ssrc = Some(parsed),
                 _ => warn!("Ignoring nonconforming ssrc in Transport header {transport_str:?}"),
             }
-        } else if let Some(interleaved) = part.strip_prefix("interleaved=") {
-            let mut channels = interleaved.splitn(2, '-');
-            let n = channels.next().expect("splitn returns at least one part");
+        } else if name == "interleaved" {
+            let mut channels = value.splitn(2, '-');
+            let n = channels
+                .next()
+                .expect("splitn returns at least one part")
+                .trim();
             let n = u8::from_str_radix(n, 10).map_err(|_| format!("bad channel number {n}"))?;
             if let Some(m) = channels.next() {
+                let m = m.trim();
                 let m = u8::from_str_radix(m, 10)
                     .map_err(|_| format!("bad second channel number {m}"))?;
                 if n.checked_add(1) != Some(m) {
@@ -593,12 +748,14 @@ pub(crate) fn parse_setup(response: &crate::rtsp::msg::Response) -> Result<Setup
                 }
             }
             channel_id = Some(n);
-        } else if let Some(s) = part.strip_prefix("source=") {
+        } else if name == "source" {
+            let s = value;
             source = Some(
                 s.parse()
                     .map_err(|_| format!("Transport header has unparseable source {s:?}"))?,
             );
-        } else if let Some(s) = part.strip_prefix("server_port=") {
+        } else if name == "server_port" {
+            let s = value;
             server_port = Some(parse_server_port(s).map_err(|()| {
                 format!("Transport header {:?} has bad server_port", &**transport)
             })?);
@@ -651,7 +808,10 @@ pub(crate) fn parse_play(
         let stream = match stream {
             Some(s) => s,
             None => {
-                log::warn!("RTP-Info contains unknown stream {}", url);
+                log::warn!(
+                    "RTP-Info contains unknown stream {}",
+                    below(&presentation.base_url, &url)
+                );
                 continue;
             }
         };
@@ -662,7 +822,10 @@ pub(crate) fn parse_play(
                 // here simply because I didn't include all the SETUP steps.
                 debug!(
                     "PLAY response described stream {} in Uninit state",
-                    stream.control.as_ref().unwrap_or(&presentation.control)
+                    below(
+                        &presentation.base_url,
+                        stream.control.as_ref().unwrap_or(&presentation.control)
+                    )
                 );
                 continue;
             }
@@ -747,13 +910,48 @@ mod tests {
     use super::*;
     use crate::testutil::{init_logging, response};
 
+    /// Checks static payload types' clock rates against those in RFC 3551 tables 4 and 5.
+    #[test]
+    fn static_payload_type_clock_rates() {
+        for (pt, t) in STATIC_PAYLOAD_TYPES.iter().enumerate() {
+            let Some(t) = t else { continue };
+            assert!(
+                [8_000, 11_025, 16_000, 22_050, 44_100, 90_000].contains(&t.clock_rate),
+                "payload type {pt} ({}) has clock rate {}",
+                t.encoding,
+                t.clock_rate,
+            );
+        }
+    }
+
+    /// RustNVR patch: no RTSP path in messages.
+    #[test]
+    fn messages_show_no_rtsp_path() {
+        let base = Url::parse("rtsp://192.0.2.7/Preview_01_main/").unwrap();
+        let track = Url::parse("rtsp://192.0.2.7/Preview_01_main/track3").unwrap();
+        assert_eq!(origin(&track), "rtsp://192.0.2.7");
+        assert_eq!(
+            origin(&Url::parse("rtsp://192.0.2.7:8554/live?token=x").unwrap()),
+            "rtsp://192.0.2.7:8554"
+        );
+        assert_eq!(below(&base, &track), "rtsp://192.0.2.7 …/track3");
+        let other = Url::parse("rtsp://192.0.2.7/Preview_01_sub/track3").unwrap();
+        assert_eq!(below(&base, &other), "rtsp://192.0.2.7");
+        assert_eq!(below(&base, &base), "rtsp://192.0.2.7");
+        let sdp = "o=- 1 1 IN IP4 192.0.2.7\r\na=control:rtsp://user:pw@192.0.2.7:554/h264/ch1/main/av_stream\r\nrtspish a=control:rtsps://cam/x\\r\n";
+        assert_eq!(
+            hide_urls(sdp),
+            "o=- 1 1 IN IP4 192.0.2.7\r\na=control:rtsp://192.0.2.7:554\r\nrtspish a=control:rtsps://cam\\r\n"
+        );
+    }
+
     fn parse_describe(
         raw_url: &str,
         raw_response: &'static [u8],
     ) -> Result<super::Presentation, String> {
         let url = Url::parse(raw_url).unwrap();
         let (resp, body) = response(raw_response);
-        super::parse_describe(url, &resp, &body)
+        super::parse_describe(url, &resp, &body, false)
     }
 
     fn dummy_stream_state_init(ssrc: Option<u32>) -> StreamState {
@@ -809,7 +1007,7 @@ mod tests {
         init_logging();
         let url = Url::parse("rtsp://127.0.0.1/").unwrap();
         let (response, body) = sdp_response(include_bytes!("testdata/anpviz_sdp.txt"));
-        super::parse_describe(url, &response, &body).unwrap();
+        super::parse_describe(url, &response, &body, false).unwrap();
     }
 
     #[test]
@@ -817,7 +1015,7 @@ mod tests {
         init_logging();
         let url = Url::parse("rtsp://127.0.0.1/").unwrap();
         let (response, body) = sdp_response(include_bytes!("testdata/geovision_sdp.txt"));
-        super::parse_describe(url, &response, &body).unwrap();
+        super::parse_describe(url, &response, &body, false).unwrap();
     }
 
     #[test]
@@ -825,7 +1023,7 @@ mod tests {
         init_logging();
         let url = Url::parse("rtsp://127.0.0.1/").unwrap();
         let (response, body) = sdp_response(include_bytes!("testdata/ubiquiti_sdp.txt"));
-        let d = super::parse_describe(url, &response, &body).unwrap();
+        let d = super::parse_describe(url, &response, &body, false).unwrap();
         assert_eq!(d.streams.len(), 3);
     }
 
@@ -838,8 +1036,26 @@ mod tests {
         init_logging();
         let url = Url::parse("rtsp://127.0.0.1/").unwrap();
         let (response, body) = sdp_response(include_bytes!("testdata/tplink_sdp.txt"));
-        let p = super::parse_describe(url, &response, &body).unwrap();
+        let p = super::parse_describe(url, &response, &body, false).unwrap();
         assert_eq!(p.streams.len(), 2);
+    }
+
+    /// Malformed SDP should be an error, not a panic. `sdp-types` 0.1 hit an
+    /// `assert_eq!` when a malformed line was followed by a non-`m=` line.
+    #[test]
+    fn malformed_sdp() {
+        init_logging();
+        for body in [
+            &b"v=0\n \na=x\n"[..],
+            &b"v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=cam\r\nc=IN IP4 127.=rtpmap:96 \
+               H264/90000\r\n\x9a\xc2\x99\x92\x8b\x8f\xc5\xc66 packetizaon-mo-id=42cindexlength=3\
+               \r\na=control\r\n"[..],
+        ] {
+            let url = Url::parse("rtsp://127.0.0.1/").unwrap();
+            let (response, body) = sdp_response(body);
+            let e = super::parse_describe(url, &response, &body, false).unwrap_err();
+            assert!(e.starts_with("Unable to parse SDP"), "{e}");
+        }
     }
 
     #[test]
@@ -910,7 +1126,7 @@ mod tests {
         assert_eq!(
             setup_response.session,
             SessionHeader {
-                id: "634214675641".into(),
+                id: crate::rtsp::msg::HeaderValue::try_from("634214675641").unwrap(),
                 timeout_sec: 60
             }
         );
@@ -1024,7 +1240,7 @@ mod tests {
         assert_eq!(
             setup_response.session,
             SessionHeader {
-                id: "708345999".into(),
+                id: crate::rtsp::msg::HeaderValue::try_from("708345999").unwrap(),
                 timeout_sec: 60
             }
         );
@@ -1112,7 +1328,7 @@ mod tests {
         assert_eq!(
             setup_response.session,
             SessionHeader {
-                id: "F8F8E425".into(),
+                id: crate::rtsp::msg::HeaderValue::try_from("F8F8E425").unwrap(),
                 timeout_sec: 60
             }
         );
@@ -1198,7 +1414,7 @@ mod tests {
         assert_eq!(
             setup_response.session,
             SessionHeader {
-                id: "1642021126".into(),
+                id: crate::rtsp::msg::HeaderValue::try_from("1642021126").unwrap(),
                 timeout_sec: 60
             }
         );
@@ -1231,6 +1447,39 @@ mod tests {
             include_bytes!("testdata/missing_content_type_describe.txt"),
         )
         .unwrap();
+    }
+
+    /// An RTP media description with an empty format list should be skipped, not panic.
+    #[test]
+    fn media_without_format() {
+        init_logging();
+        let url = Url::parse("rtsp://127.0.0.1/").unwrap();
+        let (response, body) = sdp_response(
+            b"v=0\nm=video 0 RTP/AVP \nm=video 0 RTP/AVP 96\na=rtpmap:96 H264/90000\n",
+        );
+        let p = super::parse_describe(url, &response, &body, false).unwrap();
+        assert_eq!(p.streams.len(), 1);
+        assert_eq!(p.streams[0].encoding_name(), "h264");
+    }
+
+    /// A single-rate codec whose rtpmap clock rate is 0 or missing falls back to that rate.
+    /// Other codecs' streams are skipped.
+    #[test]
+    fn rtpmap_without_clock_rate() {
+        init_logging();
+        let url = Url::parse("rtsp://127.0.0.1/").unwrap();
+        let (response, body) = sdp_response(
+            b"v=0\n\
+              m=video 0 RTP/AVP 96\na=rtpmap:96 H264/0\n\
+              m=video 0 RTP/AVP 97\na=rtpmap:97 JPEG\n\
+              m=audio 0 RTP/AVP 98\na=rtpmap:98 L16/0\n",
+        );
+        let p = super::parse_describe(url, &response, &body, false).unwrap();
+        assert_eq!(p.streams.len(), 2);
+        assert_eq!(p.streams[0].encoding_name(), "h264");
+        assert_eq!(p.streams[0].clock_rate_hz, 90_000);
+        assert_eq!(p.streams[1].encoding_name(), "jpeg");
+        assert_eq!(p.streams[1].clock_rate_hz, 90_000);
     }
 
     /// Simulates a negative `rtptime` value in the `PLAY` response, as returned by the OMNY M5S2A
@@ -1404,7 +1653,7 @@ mod tests {
         assert_eq!(
             setup_response.session,
             SessionHeader {
-                id: "9a90de54".into(),
+                id: crate::rtsp::msg::HeaderValue::try_from("9a90de54").unwrap(),
                 timeout_sec: 60
             }
         );
@@ -1417,7 +1666,7 @@ mod tests {
         assert_eq!(
             setup_response.session,
             SessionHeader {
-                id: "9a90de54".into(),
+                id: crate::rtsp::msg::HeaderValue::try_from("9a90de54").unwrap(),
                 timeout_sec: 60
             }
         );
@@ -1482,7 +1731,7 @@ mod tests {
         assert_eq!(
             setup_response.session,
             SessionHeader {
-                id: "9b0d0e54".into(),
+                id: crate::rtsp::msg::HeaderValue::try_from("9b0d0e54").unwrap(),
                 timeout_sec: 60
             }
         );
@@ -1607,7 +1856,7 @@ mod tests {
             SetupResponse {
                 source: None,
                 session: SessionHeader {
-                    id: "708886412".into(),
+                    id: crate::rtsp::msg::HeaderValue::try_from("708886412").unwrap(),
                     timeout_sec: 60,
                 },
                 channel_id: Some(0),
@@ -1629,7 +1878,7 @@ mod tests {
             SetupResponse {
                 source: None,
                 session: SessionHeader {
-                    id: "5657612475258969210".into(),
+                    id: crate::rtsp::msg::HeaderValue::try_from("5657612475258969210").unwrap(),
                     timeout_sec: 60,
                 },
                 channel_id: Some(0),
@@ -1653,7 +1902,7 @@ mod tests {
             SetupResponse {
                 source: None,
                 session: SessionHeader {
-                    id: "1066441024".into(),
+                    id: crate::rtsp::msg::HeaderValue::try_from("1066441024").unwrap(),
                     timeout_sec: 60,
                 },
                 channel_id: Some(0),
@@ -1673,7 +1922,7 @@ mod tests {
             SetupResponse {
                 source: None,
                 session: SessionHeader {
-                    id: "12345678".into(),
+                    id: crate::rtsp::msg::HeaderValue::try_from("12345678").unwrap(),
                     timeout_sec: 60,
                 },
                 channel_id: Some(0),
@@ -1693,7 +1942,7 @@ mod tests {
             SetupResponse {
                 source: None,
                 session: SessionHeader {
-                    id: "12345678".into(),
+                    id: crate::rtsp::msg::HeaderValue::try_from("12345678").unwrap(),
                     timeout_sec: 60,
                 },
                 channel_id: None,
@@ -1701,6 +1950,106 @@ mod tests {
                 server_port: Some(49152),
             }
         );
+    }
+
+    /// Builds a `SETUP` response with the given `Transport` header value.
+    fn setup_with_transport(transport: &str) -> Result<SetupResponse, String> {
+        let raw =
+            format!("RTSP/1.0 200 OK\r\nCSeq: 2\r\nTransport: {transport}\r\nSession: 1\r\n\r\n");
+        // `response` wants `'static` bytes; leaking a few test strings is fine.
+        let raw: &'static str = Box::leak(raw.into_boxed_str());
+        parse_setup(&response(raw.as_bytes()).0)
+    }
+
+    /// RFC 2326 section 12.39: the `server_port` range is optional; a single
+    /// port is RTP, with RTCP on the next one (RFC 3550 section 11).
+    #[test]
+    fn setup_single_server_port() {
+        init_logging();
+        let r = setup_with_transport("RTP/AVP;unicast;server_port=6970").unwrap();
+        assert_eq!(r.server_port, Some(6970));
+        let r = setup_with_transport("RTP/AVP;unicast;server_port=65534").unwrap();
+        assert_eq!(r.server_port, Some(65534));
+        // RTCP would be on port 65536.
+        setup_with_transport("RTP/AVP;unicast;server_port=65535").unwrap_err();
+        setup_with_transport("RTP/AVP;unicast;server_port=").unwrap_err();
+        setup_with_transport("RTP/AVP;unicast;server_port=x").unwrap_err();
+    }
+
+    /// The strict forms still parse, and bad ranges are still rejected.
+    #[test]
+    fn setup_server_port_range_strict_cases() {
+        init_logging();
+        let r = setup_with_transport("RTP/AVP;unicast;server_port=6970-6971").unwrap();
+        assert_eq!(r.server_port, Some(6970));
+        setup_with_transport("RTP/AVP;unicast;server_port=6970-6972").unwrap_err();
+        setup_with_transport("RTP/AVP/TCP;unicast;interleaved=2-3;ssrc=0A1B2C3D").unwrap();
+        let r = setup_with_transport("RTP/AVP/TCP;unicast;interleaved=2-3;ssrc=0A1B2C3D").unwrap();
+        assert_eq!(r.channel_id, Some(2));
+        assert_eq!(r.ssrc, Some(0x0A1B2C3D));
+    }
+
+    /// RFC 2326 section 4 (RFC 2616 section 2.2): whitespace may surround
+    /// `;` and `=`.
+    #[test]
+    fn setup_transport_whitespace_around_separators() {
+        init_logging();
+        let r = setup_with_transport(
+            "RTP/AVP ; unicast ; source = 192.168.1.10 ; server_port = 6970 - 6971 ; ssrc = 0A1B2C3D",
+        )
+        .unwrap();
+        assert_eq!(r.source, Some("192.168.1.10".parse().unwrap()));
+        assert_eq!(r.server_port, Some(6970));
+        assert_eq!(r.ssrc, Some(0x0A1B2C3D));
+        let r = setup_with_transport("RTP/AVP/TCP ; unicast ; interleaved = 4 - 5 ").unwrap();
+        assert_eq!(r.channel_id, Some(4));
+        let r = setup_with_transport(" source=192.168.1.10 ; server_port=6970-6971").unwrap();
+        assert_eq!(r.source, Some("192.168.1.10".parse().unwrap()));
+        assert_eq!(r.server_port, Some(6970));
+    }
+
+    /// A `Session` header with a space before the `;`. Trim it, so the id can
+    /// be sent back as a header value. Sending `"1 "` used to panic at `PLAY`.
+    #[test]
+    fn setup_session_id_trailing_space() {
+        init_logging();
+        let setup_response = response(
+            b"RTSP/1.0 200 OK\r\n\
+              CSeq: 2\r\n\
+              Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\
+              Session: 1 ;timeout=60\r\n\r\n",
+        );
+        let r = parse_setup(&setup_response.0).unwrap();
+        assert_eq!(
+            r.session,
+            SessionHeader {
+                id: crate::rtsp::msg::HeaderValue::try_from("1").unwrap(),
+                timeout_sec: 60,
+            }
+        );
+    }
+
+    /// An empty session id can't be sent back as a header value; reject it.
+    #[test]
+    fn setup_empty_session_id() {
+        init_logging();
+        let setup_response = response(
+            b"RTSP/1.0 200 OK\r\n\
+              CSeq: 2\r\n\
+              Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\
+              Session: ;timeout=60\r\n\r\n",
+        );
+        let e = parse_setup(&setup_response.0).unwrap_err();
+        assert!(e.contains("invalid session id"), "{e}");
+    }
+
+    /// The RTSP parser already rejects control bytes in header values, but
+    /// check that a session id holding one is refused rather than stored.
+    #[test]
+    fn session_id_control_byte() {
+        let e = parse_session_id("1\x012", "1\x012;timeout=60").unwrap_err();
+        assert!(e.contains("invalid session id"), "{e}");
+        assert_eq!(&*parse_session_id(" a b\t", " a b\t").unwrap(), "a b");
     }
 
     /// Tests parsing a DESCRIBE response from an Anjvision camera whose
@@ -1720,6 +2069,159 @@ mod tests {
         assert_eq!(
             p.streams[0].control,
             Some(Url::parse("rtsp://192.168.1.10:554/stream0/trackID=1").unwrap())
+        );
+    }
+
+    fn parse_backchannel_describe(
+        raw_url: &str,
+        raw_response: &'static [u8],
+        backchannel: bool,
+    ) -> super::Presentation {
+        let url = Url::parse(raw_url).unwrap();
+        let (resp, body) = response(raw_response);
+        super::parse_describe(url, &resp, &body, backchannel).unwrap()
+    }
+
+    /// Tests the ONVIF Streaming Specification section 5.3.2.2 example: video
+    /// and audio from the server, and an audio backchannel to it. The example's
+    /// `o=` line lacks the session id and version; they're filled in so the SDP
+    /// parses.
+    #[test]
+    fn onvif_5_3_2_2_backchannel() {
+        init_logging();
+        let raw = include_bytes!("testdata/onvif_backchannel_describe.txt");
+        let p = parse_backchannel_describe("rtsp://192.168.0.1/", raw, true);
+        assert_eq!(p.streams.len(), 3);
+        assert_eq!(p.streams[0].encoding_name(), "jpeg");
+        assert_eq!(p.streams[0].direction(), StreamDirection::Receiving);
+        assert_eq!(p.streams[1].encoding_name(), "pcmu");
+        assert_eq!(p.streams[1].direction(), StreamDirection::Receiving);
+        let back = &p.streams[2];
+        assert_eq!(back.direction(), StreamDirection::Sending);
+        assert_eq!(back.media(), "audio");
+        assert_eq!(back.encoding_name(), "pcmu");
+        assert_eq!(back.rtp_payload_type(), 0);
+        assert_eq!(back.clock_rate_hz(), 8_000);
+        assert!(back.depacketizer.is_err());
+        assert!(back.parameters().is_none());
+        assert_eq!(
+            back.control().unwrap().as_str(),
+            "rtsp://192.168.0.1/audioback"
+        );
+
+        // Without the backchannel option, `a=sendonly` is ignored.
+        let p = parse_backchannel_describe("rtsp://192.168.0.1/", raw, false);
+        assert_eq!(p.streams.len(), 3);
+        for s in &p.streams[..] {
+            assert_eq!(s.direction(), StreamDirection::Receiving);
+        }
+        assert!(p.streams[2].depacketizer.is_ok());
+    }
+
+    /// Tests the ONVIF Streaming Specification section 5.3.2.3 example: a
+    /// backchannel offering several decoders.
+    #[test]
+    fn onvif_backchannel_multiple_formats() {
+        init_logging();
+        let p = parse_backchannel_describe(
+            "rtsp://192.168.0.1/",
+            include_bytes!("testdata/onvif_backchannel_multiple_formats_describe.txt"),
+            true,
+        );
+        assert_eq!(p.streams.len(), 3);
+        assert_eq!(p.streams[0].direction(), StreamDirection::Receiving);
+        assert_eq!(p.streams[1].direction(), StreamDirection::Receiving);
+        let back = &p.streams[2];
+        assert_eq!(back.direction(), StreamDirection::Sending);
+
+        // Retina describes, and sends, the first format.
+        assert_eq!(back.encoding_name(), "pcmu");
+        assert_eq!(back.rtp_payload_type(), 0);
+        assert_eq!(
+            back.control().unwrap().as_str(),
+            "rtsp://192.168.0.1/audioback"
+        );
+    }
+
+    /// Parses `sdp` as a `DESCRIBE` response with the backchannel requested,
+    /// returning each stream's direction.
+    fn backchannel_directions(sdp: &'static [u8]) -> Vec<StreamDirection> {
+        let (response, body) = sdp_response(sdp);
+        let url = Url::parse("rtsp://192.168.0.1/").unwrap();
+        let p = super::parse_describe(url, &response, &body, true).unwrap();
+        p.streams.iter().map(Stream::direction).collect()
+    }
+
+    /// ONVIF Streaming Specification section 5.3.2: every media section marked
+    /// `a=sendonly` is sent from the client to the server, whatever its media
+    /// type; section 5.3 names audio and metadata backchannels.
+    #[test]
+    fn onvif_5_3_2_every_sendonly_media_is_sending() {
+        init_logging();
+        let directions = backchannel_directions(
+            b"v=0\r\n\
+              o=- 0 0 IN IP4 192.168.0.1\r\n\
+              s=Session\r\n\
+              c=IN IP4 0.0.0.0\r\n\
+              t=0 0\r\n\
+              m=video 0 RTP/AVP 96\r\n\
+              a=rtpmap:96 H264/90000\r\n\
+              a=control:track1\r\n\
+              a=recvonly\r\n\
+              m=application 0 RTP/AVP 107\r\n\
+              a=rtpmap:107 vnd.onvif.metadata/90000\r\n\
+              a=control:track2\r\n\
+              a=sendonly\r\n\
+              m=audio 0 RTP/AVP 8\r\n\
+              a=rtpmap:8 PCMA/8000\r\n\
+              a=control:track3\r\n\
+              a=sendonly\r\n",
+        );
+        assert_eq!(
+            directions,
+            [
+                StreamDirection::Receiving,
+                StreamDirection::Sending,
+                StreamDirection::Sending,
+            ]
+        );
+
+        // Even when every media section is `a=sendonly`.
+        let directions = backchannel_directions(
+            b"v=0\r\n\
+              o=- 0 0 IN IP4 192.168.0.1\r\n\
+              s=Session\r\n\
+              c=IN IP4 0.0.0.0\r\n\
+              t=0 0\r\n\
+              m=audio 0 RTP/AVP 0\r\n\
+              a=control:track1\r\n\
+              a=sendonly\r\n",
+        );
+        assert_eq!(directions, [StreamDirection::Sending]);
+    }
+
+    /// RFC 8866 section 6.7: a media section without a direction attribute
+    /// has the session's; its own attribute overrides it.
+    #[test]
+    fn rfc8866_6_7_session_level_direction() {
+        init_logging();
+        let directions = backchannel_directions(
+            b"v=0\r\n\
+              o=- 0 0 IN IP4 192.168.0.1\r\n\
+              s=Session\r\n\
+              c=IN IP4 0.0.0.0\r\n\
+              t=0 0\r\n\
+              a=sendonly\r\n\
+              m=video 0 RTP/AVP 96\r\n\
+              a=rtpmap:96 H264/90000\r\n\
+              a=control:track1\r\n\
+              a=recvonly\r\n\
+              m=audio 0 RTP/AVP 0\r\n\
+              a=control:track2\r\n",
+        );
+        assert_eq!(
+            directions,
+            [StreamDirection::Receiving, StreamDirection::Sending]
         );
     }
 }

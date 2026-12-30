@@ -107,7 +107,8 @@ fn key(target: &OnvifTarget) -> String {
     format!("{user}@{}", target.device_url)
 }
 
-fn control_error(e: OnvifError) -> ControlError {
+/// An ONVIF failure as the API reports it.
+pub(super) fn control_error(e: OnvifError) -> ControlError {
     match e {
         OnvifError::NotOnvif => ControlError::Invalid(
             "la caméra ne répond pas en ONVIF à cette adresse (vérifiez le port ONVIF)".into(),
@@ -292,9 +293,10 @@ pub(super) async fn goto_name(
     command(shared, camera, PtzCommand::Goto(token)).await
 }
 
-/// Reads the presets of every enabled camera with an ONVIF service, for the
-/// Home Assistant selectors (in the background at startup: a camera that
-/// does not answer only delays its own).
+/// Reads the record, the presets and the detections of every enabled camera
+/// with an ONVIF service, for the Home Assistant selectors and the ONVIF tab
+/// (in the background at startup: a camera that does not answer only delays
+/// its own).
 pub(super) async fn read_all(shared: Arc<Shared>) {
     let cameras: Vec<String> = {
         let state = shared.state.lock().await;
@@ -320,6 +322,14 @@ pub(super) async fn read_all(shared: Arc<Shared>) {
             Ok(p) => info!(camera, presets = p.len(), "PTZ presets read"),
             Err(e) => debug!(camera, error = %e, "PTZ presets not read"),
         }
+        match super::onvif_events::detections(&shared, &camera, true).await {
+            Ok(d) => info!(
+                camera,
+                detections = d.detections.len(),
+                "ONVIF detections read"
+            ),
+            Err(e) => debug!(camera, error = %e, "ONVIF detections not read"),
+        }
     }
 }
 
@@ -342,12 +352,25 @@ pub(super) async fn step(
     command(shared, camera, PtzCommand::Stop).await
 }
 
+/// Whether `camera` is moving now (`GetStatus`); `None` when it does not
+/// say.
+pub(super) async fn moving(shared: &Shared, camera: &str) -> Result<Option<bool>, ControlError> {
+    with_camera(shared, camera, |c| async move { c.moving().await }).await
+}
+
 /// Moves `camera`, or changes its presets.
 pub(super) async fn command(
     shared: &Shared,
     camera: &str,
     command: PtzCommand,
 ) -> Result<(), ControlError> {
+    // Its picture changes: the motion seen meanwhile is not motion.
+    match &command {
+        PtzCommand::Move(_) => shared.turning.moved(camera, MOVE_LIMIT),
+        PtzCommand::Stop => shared.turning.moved(camera, Duration::ZERO),
+        PtzCommand::Goto(_) => shared.turning.moved(camera, super::turning::TRAVEL),
+        PtzCommand::SetPreset(_) | PtzCommand::RemovePreset(_) => {}
+    }
     match command {
         PtzCommand::Move(m) => {
             let velocity = Velocity {

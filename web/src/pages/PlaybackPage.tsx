@@ -6,7 +6,7 @@ import { ProtectDialog, ProtectedList } from '../components/playback/ProtectDial
 import { RecordingPlayer } from '../components/playback/RecordingPlayer'
 import { EVENT_KIND_LABEL } from '../components/events/EventCard'
 import { Timeline } from '../components/timeline/Timeline'
-import { useTimelineData } from '../components/timeline/useTimelineData'
+import { recordingPicture, useTimelineData } from '../components/timeline/useTimelineData'
 import { Button } from '../components/ui/Button'
 import { Badge, Card } from '../components/ui/Card'
 import { EmptyState, ErrorState, LoadingState } from '../components/ui/States'
@@ -17,7 +17,7 @@ import { useReadOnly } from '../auth/AuthGate'
 import { useAsync, useInterval } from '../hooks/useAsync'
 import { useNow } from '../hooks/useUi'
 import { formatTime, fromDateInput, startOfDay, toDateInput } from '../lib/format'
-import { objectLabel } from '../lib/objects'
+import { objectLabel, parkedText } from '../lib/objects'
 import { navigate, useLocation } from '../lib/router'
 import type { Bookmark, NvrEvent, Recording } from '../types/api'
 import { t } from '../lib/i18n'
@@ -41,12 +41,13 @@ function sortedAll(recs: Record<string, Recording[]>, ids: string[]): Recording[
   return ids.flatMap((id) => recs[id] ?? []).sort((a, b) => a.start_ms - b.start_ms)
 }
 
-/** « Personne 87 % », « Véhicule 92 % (AB123CD) », else the kind of event. */
+/** « Personne 87 % », « Véhicule 92 % (AB123CD) », « Voiture (garée) » when nothing else, else the kind of event. */
 function eventTitle(e: NvrEvent): string {
-  const best = [...e.objects].sort((a, b) => b.score - a.score)[0]
+  const best = [...e.objects].sort((a, b) => Number(a.parked === true) - Number(b.parked === true) || b.score - a.score)[0]
   if (!best) return EVENT_KIND_LABEL[e.kind]
-  const plate = e.objects.find((o) => o.plate)?.plate
-  return `${objectLabel(best.label)} ${Math.round(best.score * 100)} %${plate ? ` (${plate})` : ''}`
+  const plate = e.objects.find((o) => o.plate && !o.parked)?.plate
+  const score = best.parked ? parkedText(best.label) : best.by_camera ? t('eventCard.byTheCamera') : `${Math.round(best.score * 100)} %`
+  return `${objectLabel(best.label)} ${score}${plate ? ` (${plate})` : ''}`
 }
 
 const chip = (on: boolean) => `h-8 shrink-0 rounded-full border px-3 text-xs font-medium transition-colors disabled:opacity-40 ${on ? 'border-accent bg-accent/15 text-accent' : 'border-line text-muted hover:text-fg'}`
@@ -99,6 +100,8 @@ export function PlaybackPage() {
   }, [shownBookmarks])
 
   const recordings = data.data?.recordings ?? {}
+  // Timeline preview: the picture of the recording under the pointer.
+  const preview = useCallback((camera: string, at: number) => recordingPicture(data.data?.recordings, camera, at), [data.data])
   const all = useMemo(() => sortedAll(data.data?.recordings ?? {}, selected), [data.data, selected])
   const master = selected[0] ?? null
 
@@ -365,6 +368,7 @@ export function PlaybackPage() {
                   cursor={position}
                   activeRow={master}
                   onSelect={(_, t) => seek(t)}
+                  preview={preview}
                 />
               </div>
             </div>

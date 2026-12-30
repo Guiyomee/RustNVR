@@ -105,7 +105,21 @@ export const ALL_OBJECTS = Object.keys(NAMES)
 /** Labels not in [`OBJECT_GROUPS`]. */
 export const OTHER_OBJECTS = ALL_OBJECTS.filter((l) => !OBJECT_GROUPS.some((g) => g.labels.includes(l)))
 
+/** Labels of what cameras detect themselves (ONVIF), not offered to the AI. */
+const CAMERA_NAMES: Record<string, string> = {
+  vehicle: t('eventCard.vehicle'),
+  animal: t('eventCard.animal'),
+  face: t('objects.face'),
+  visitor: t('objects.visitor'),
+  package: t('objects.package'),
+}
+
 /** Name of a label in the language in use (the label itself if unknown). */
 export function objectLabel(label: string): string {
-  return NAMES[label] ?? label
+  return NAMES[label] ?? CAMERA_NAMES[label] ?? label
+}
+
+/** « (garée) » after a parked vehicle, agreeing with its name in French (« Voiture garée », « Camion garé »). */
+export function parkedText(label: string): string {
+  return label === 'car' || label === 'motorcycle' ? t('eventCard.parkedFeminine') : t('eventCard.parked')
 }

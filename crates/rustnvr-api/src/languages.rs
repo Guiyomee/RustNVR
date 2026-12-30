@@ -28,17 +28,7 @@ const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 /// Whether `code` names a language: `da`, `pt-br`, `zh-hant`… (lowercase
 /// letters, an optional region or script).
 fn valid_code(code: &str) -> bool {
-    let (lang, rest) = match code.split_once('-') {
-        Some((lang, rest)) => (lang, Some(rest)),
-        None => (code, None),
-    };
-    (2..=3).contains(&lang.len())
-        && lang.bytes().all(|b| b.is_ascii_lowercase())
-        && rest.is_none_or(|r| {
-            (2..=8).contains(&r.len())
-                && r.bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        })
+    rustnvr_core::config::valid_language_code(code)
 }
 
 /// Reads one translation file: its texts, or why it was refused.
@@ -96,7 +86,42 @@ pub(crate) async fn list(State(state): State<Arc<ApiState>>) -> Json<LanguagesDt
             .unwrap_or_default(),
         None => Vec::new(),
     };
-    Json(LanguagesDto { languages })
+    let server = state
+        .server_language
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    Json(LanguagesDto { languages, server })
+}
+
+/// Body of `PUT /settings/language`.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LanguageInput {
+    /// A language code, or `null`: not chosen.
+    language: Option<String>,
+}
+
+/// `PUT /settings/language` (administrators): the language of RustNVR
+/// itself, stored in `settings.ui.toml`; Home Assistant gets its entity
+/// names again in it.
+pub(crate) async fn set_server(
+    State(state): State<Arc<ApiState>>,
+    Json(input): Json<LanguageInput>,
+) -> Result<Json<LanguagesDto>, ApiError> {
+    let language = input
+        .language
+        .map(|l| l.trim().to_owned())
+        .filter(|l| !l.is_empty());
+    if let Some(bad) = language.as_ref().filter(|l| !valid_code(l)) {
+        return Err(ApiError::bad_request(format!(
+            "{bad:?} n'est pas un code de langue (fr, en, pt-br…)"
+        )));
+    }
+    crate::routes::control(&state)?
+        .set_language(language)
+        .await?;
+    Ok(list(State(state)).await)
 }
 
 /// `GET /languages/{code}`: the texts of one of them (key → text).

@@ -33,6 +33,9 @@ pub enum OnvifError {
     /// with no presets, for instance).
     #[error("la caméra n'implémente pas cette méthode ONVIF optionnelle")]
     NotImplemented,
+    /// ONVIF answers, but announces no event service (or no `PullPoint`).
+    #[error("la caméra n'annonce pas d'événements ONVIF")]
+    NoEvents,
     /// Anything else.
     #[error("{0}")]
     Other(String),
@@ -121,6 +124,7 @@ impl Client {
         })
     }
 
+    /// The `wsse:Security` element of a request (empty without credentials).
     fn security_header(&self) -> String {
         let Some((user, password)) = &self.credentials else {
             return String::new();
@@ -133,7 +137,7 @@ impl Client {
         let digest = password_digest(&nonce, &created, password.expose());
         let b64 = base64::engine::general_purpose::STANDARD.encode(nonce);
         format!(
-            r#"<s:Header><wsse:Security s:mustUnderstand="1" xmlns:wsse="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd" xmlns:wsu="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd"><wsse:UsernameToken><wsse:Username>{}</wsse:Username><wsse:Password Type="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest">{digest}</wsse:Password><wsse:Nonce EncodingType="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary">{b64}</wsse:Nonce><wsu:Created>{created}</wsu:Created></wsse:UsernameToken></wsse:Security></s:Header>"#,
+            r#"<wsse:Security s:mustUnderstand="1" xmlns:wsse="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd" xmlns:wsu="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd"><wsse:UsernameToken><wsse:Username>{}</wsse:Username><wsse:Password Type="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest">{digest}</wsse:Password><wsse:Nonce EncodingType="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary">{b64}</wsse:Nonce><wsu:Created>{created}</wsu:Created></wsse:UsernameToken></wsse:Security>"#,
             escape(user)
         )
     }
@@ -145,28 +149,70 @@ impl Client {
         body: &str,
         authenticated: bool,
     ) -> Result<Element, OnvifError> {
-        let header = if authenticated {
+        self.send(url, body, authenticated, None, None).await
+    }
+
+    /// Posts `body` to `url` with the WS-Addressing `Action` and `To`
+    /// headers (the event service and its subscriptions require them), and
+    /// `timeout` for this request instead of the client's (a `PullMessages`
+    /// waits on the camera side); authenticated. The SOAP `Body`.
+    pub(crate) async fn call_addressed(
+        &self,
+        url: &str,
+        body: &str,
+        action: &str,
+        timeout: Option<Duration>,
+    ) -> Result<Element, OnvifError> {
+        self.send(url, body, true, Some(action), timeout).await
+    }
+
+    async fn send(
+        &self,
+        url: &str,
+        body: &str,
+        authenticated: bool,
+        action: Option<&str>,
+        timeout: Option<Duration>,
+    ) -> Result<Element, OnvifError> {
+        let mut header = if authenticated {
             self.security_header()
         } else {
             String::new()
         };
+        if let Some(action) = action {
+            header.push_str(&format!(
+                r#"<wsa:Action xmlns:wsa="http://www.w3.org/2005/08/addressing">{}</wsa:Action><wsa:To xmlns:wsa="http://www.w3.org/2005/08/addressing">{}</wsa:To>"#,
+                escape(action),
+                escape(url)
+            ));
+        }
+        let header = if header.is_empty() {
+            header
+        } else {
+            format!("<s:Header>{header}</s:Header>")
+        };
         let envelope = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?><s:Envelope {NAMESPACES}>{header}<s:Body>{body}</s:Body></s:Envelope>"#
         );
-        let response = self
+        let mut content_type = "application/soap+xml; charset=utf-8".to_owned();
+        if let Some(action) = action {
+            content_type.push_str(&format!("; action=\"{action}\""));
+        }
+        let mut request = self
             .http
             .post(url)
-            .header("Content-Type", "application/soap+xml; charset=utf-8")
-            .body(envelope)
-            .send()
-            .await
-            .map_err(|e| {
-                if e.is_connect() || e.is_timeout() {
-                    OnvifError::NotOnvif
-                } else {
-                    OnvifError::Other(e.without_url().to_string())
-                }
-            })?;
+            .header("Content-Type", content_type)
+            .body(envelope);
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
+        let response = request.send().await.map_err(|e| {
+            if e.is_connect() || e.is_timeout() {
+                OnvifError::NotOnvif
+            } else {
+                OnvifError::Other(e.without_url().to_string())
+            }
+        })?;
         let status = response.status();
         let (body, cut) = read_capped(response, MAX_SOAP)
             .await

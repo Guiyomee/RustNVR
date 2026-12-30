@@ -123,6 +123,7 @@ async fn capabilities(State(state): State<Arc<ApiState>>) -> Json<CapabilitiesDt
         usage: state.database.get().is_some(),
         backup: state.control.get().is_some(),
         ptz: state.control.get().is_some(),
+        talk: state.control.get().is_some(),
         usb_cameras: cfg!(target_os = "linux") && state.control.get().is_some(),
         power: true,
         mcp: state.mcp_available() && state.mcp().enabled,
@@ -144,7 +145,7 @@ async fn cameras(
             .cameras()
             .iter()
             .filter(|c| auth::sees(principal.as_ref(), c.id.as_str()))
-            .map(|c| state.camera_dto(c))
+            .map(|c| state.camera_dto_for(c, principal.as_deref()))
             .collect(),
     )
 }
@@ -179,13 +180,80 @@ fn camera_dto_or_404(state: &ApiState, id: &str) -> Result<Json<CameraDto>, ApiE
 
 /// `POST /cameras`: JSON body only, so that a page from another site cannot
 /// submit it without a CORS preflight (which this server never grants).
+/// With `copy_from`, the new camera takes the detection settings of that
+/// camera (its zones, masks and lines only with `copy_zones`) and the
+/// viewer accounts that see it.
 async fn create_camera(
     State(state): State<Arc<ApiState>>,
     Json(input): Json<CameraInput>,
 ) -> Result<(StatusCode, Json<CameraDto>), ApiError> {
     let id = input.id.clone().unwrap_or_default();
-    control(&state)?.create(input).await?;
+    let control = control(&state)?;
+    // Read before creating: an unknown source creates nothing.
+    let copy = match input.copy_from.as_deref() {
+        Some(source) => {
+            let source = state
+                .camera(source)
+                .ok_or_else(|| ApiError::not_found(format!("no camera {source:?}")))?
+                .id;
+            let mut settings = control.motion(source.as_str().to_owned()).await?;
+            if !input.copy_zones {
+                settings.zones.clear();
+                settings.masks.clear();
+                settings.lines.clear();
+            }
+            Some((source, settings))
+        }
+        None => None,
+    };
+    control.create(input).await?;
+    if let Some((source, settings)) = copy {
+        copy_camera(&state, control.as_ref(), source.as_str(), &id, settings).await;
+    }
     Ok((StatusCode::CREATED, camera_dto_or_404(&state, &id)?))
+}
+
+/// Gives camera `id`, just created as a copy of `source`, the detection
+/// settings `settings`, the webhooks limited to `source` and the viewer
+/// accounts that see it. The camera exists already: a failure here is
+/// logged, not returned.
+async fn copy_camera(
+    state: &ApiState,
+    control: &dyn NvrControl,
+    source: &str,
+    id: &str,
+    settings: rustnvr_core::MotionSettings,
+) {
+    if let Err(e) = detection::apply_motion(state, id.to_owned(), settings).await {
+        tracing::warn!(camera = %id, %source, error = %e.message(), "copy: detection settings not copied");
+    }
+    // Webhooks for every camera (no list) already cover the copy.
+    let mut hooks = control.webhooks().await;
+    let mut widened = 0;
+    for hook in &mut hooks {
+        if hook.cameras.iter().any(|c| c == source) && !hook.cameras.iter().any(|c| c == id) {
+            hook.cameras.push(id.to_owned());
+            widened += 1;
+        }
+    }
+    if widened > 0 {
+        match control.set_webhooks(hooks).await {
+            Ok(()) => {
+                tracing::info!(camera = %id, %source, webhooks = widened, "copy: webhooks widened");
+            }
+            Err(e) => {
+                tracing::warn!(camera = %id, %source, error = %e, "copy: webhooks not widened");
+            }
+        }
+    }
+    if let Some(db) = state.database.get() {
+        match db.copy_camera_access(source, id).await {
+            Ok(n) => tracing::info!(camera = %id, %source, accounts = n, "camera copied"),
+            Err(e) => {
+                tracing::warn!(camera = %id, %source, error = %e, "copy: viewer accounts not copied");
+            }
+        }
+    }
 }
 
 async fn update_camera(
@@ -193,6 +261,11 @@ async fn update_camera(
     Path(id): Path<String>,
     Json(input): Json<CameraInput>,
 ) -> Result<Json<CameraDto>, ApiError> {
+    if input.copy_from.is_some() {
+        return Err(ApiError::bad_request(
+            "copy_from ne sert qu'à la création d'une caméra",
+        ));
+    }
     control(&state)?.update(id.clone(), input).await?;
     camera_dto_or_404(&state, &id)
 }
@@ -299,11 +372,17 @@ async fn probe_camera(
     run_probe(&state, target, opts).await
 }
 
+/// `GET /cameras/{id}` (a camera this account does not see is refused
+/// before, by `auth::require_auth`).
 async fn camera(
     State(state): State<Arc<ApiState>>,
+    principal: Option<axum::Extension<auth::Principal>>,
     Path(id): Path<String>,
 ) -> Result<Json<CameraDto>, ApiError> {
-    camera_dto_or_404(&state, &id)
+    let c = state
+        .camera(&id)
+        .ok_or_else(|| ApiError::not_found(format!("no camera {id:?}")))?;
+    Ok(Json(state.camera_dto_for(&c, principal.as_deref())))
 }
 
 #[derive(Deserialize)]
@@ -540,14 +619,16 @@ async fn recording_file(
         .uri()
         .query()
         .is_some_and(|q| q.split('&').any(|p| p == "transcode=h264"));
-    // `?thumbnail=1`: its first picture (page Vidéos).
+    // `?thumbnail=1`: its first picture (page Vidéos); with `&at=<seconds>`,
+    // the picture at that second (timeline preview, page Lecture).
     let thumbnail = req
         .uri()
         .query()
         .is_some_and(|q| q.split('&').any(|p| p == "thumbnail=1"));
+    let at = picture_second(req.uri().query())?;
     let key = format!("{dest}_{camera}_{}", file.trim_end_matches(".mp4"));
     if thumbnail {
-        path = state.playback.thumbnail(&state, &path, &key).await?;
+        path = state.playback.thumbnail(&state, &path, &key, at).await?;
     } else if transcode {
         path = state.playback.get(&state, &path, &key).await?;
     }
@@ -563,6 +644,22 @@ async fn recording_file(
         );
     }
     Ok(response)
+}
+
+/// The `at=<seconds>` of a recording picture: 0 when absent, at most a day.
+fn picture_second(query: Option<&str>) -> Result<u32, ApiError> {
+    let Some(value) = query
+        .into_iter()
+        .flat_map(|q| q.split('&'))
+        .find_map(|p| p.strip_prefix("at="))
+    else {
+        return Ok(0);
+    };
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|s| *s <= 86_400)
+        .ok_or_else(|| ApiError::bad_request("at: whole seconds, at most 86400"))
 }
 
 async fn api_not_found(req: Request) -> ApiError {
@@ -660,6 +757,27 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
         .route("/cameras/{id}/playlist.m3u8", get(camera_playlist))
         .route("/cameras/{id}/live", get(live::handler))
         .route("/cameras/{id}/live/webrtc", post(live::webrtc))
+        .route("/cameras/{id}/talk", get(crate::talk::check))
+        .route("/cameras/{id}/talk/ws", get(crate::talk::socket))
+        .route(
+            "/cameras/{id}/sounds/{sound}/play",
+            post(crate::sounds::play),
+        )
+        .route("/cameras/{id}/sounds/stop", post(crate::sounds::stop))
+        .route(
+            "/sounds",
+            get(crate::sounds::list).post(crate::sounds::upload).layer(
+                axum::extract::DefaultBodyLimit::max(crate::sounds::MAX_UPLOAD_BYTES + 65_536),
+            ),
+        )
+        .route(
+            "/sounds/{id}",
+            axum::routing::put(crate::sounds::rename).delete(crate::sounds::remove),
+        )
+        .route("/sounds/{id}/audio", get(crate::sounds::audio))
+        .route("/cameras/{id}/say", post(crate::speech::say))
+        .route("/speech", get(crate::speech::status))
+        .route("/speech/install", post(crate::speech::install))
         .route("/storage", get(storage))
         .route(
             "/recordings/{dest}/{camera}/{day}/{file}",
@@ -689,6 +807,7 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
             get(detection::event).delete(crate::deletion::delete_event),
         )
         .route("/events/{id}/thumbnail", get(detection::thumbnail))
+        .route("/events/{id}/describe", post(detection::describe_event))
         .route("/cameras/{id}/snapshot", get(detection::snapshot))
         .route("/cameras/{id}/events", post(detection::create_manual_event))
         .route(
@@ -731,6 +850,10 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
         .route("/cameras/{id}/ptz/stop", post(crate::ptz::stop))
         .route("/cameras/{id}/reboot", post(crate::ptz::reboot))
         .route("/cameras/{id}/device", get(crate::ptz::device))
+        .route(
+            "/cameras/{id}/onvif/detections",
+            get(crate::onvif::detections),
+        )
         .route("/cameras/{id}/photo", get(crate::ptz::photo))
         .route("/cameras/{id}/ptz/presets", post(crate::ptz::create_preset))
         .route(
@@ -745,6 +868,7 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
         .route("/ai", get(detection::ai).put(detection::set_ai))
         .route("/ai/test", post(detection::ai_test))
         .route("/ai/probe", post(detection::ai_probe))
+        .route("/ai/vision/models", post(detection::vision_models))
         .route("/ai/models/{id}", post(detection::ai_download_model))
         .route("/ai/captures", get(crate::replay::days))
         .route("/ai/captures/delete", post(crate::replay::delete_selection))
@@ -825,6 +949,10 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
             "/settings",
             get(detection::settings).put(detection::set_settings),
         )
+        .route(
+            "/settings/language",
+            axum::routing::put(crate::languages::set_server),
+        )
         .route("/auth/status", get(auth::status))
         .route("/auth/login", post(auth::login))
         .route("/auth/logout", post(auth::logout))
@@ -857,6 +985,8 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
             "/mcp/settings",
             get(crate::mcp::settings).put(crate::mcp::set_settings),
         )
+        .route("/whats-new", get(crate::whats_new::get))
+        .route("/whats-new/seen", post(crate::whats_new::seen))
         .route("/ws", get(ws::handler))
         .fallback(api_not_found);
 

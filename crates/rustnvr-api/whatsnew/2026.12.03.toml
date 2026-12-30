@@ -1,0 +1,129 @@
+# « Quoi de neuf » de RustNVR 2026.12.03, montré une fois à chaque compte
+# après la mise à jour (voir crates/rustnvr-api/src/whats_new.rs).
+# kind : new, improved, fixed, changed, action ; audience : all (défaut), admin.
+# Textes courts : le détail reste dans CHANGELOG.md et les notes de la release.
+
+# À remettre au jour de la sortie.
+date = "2026-12-30"
+
+[[entry]]
+kind = "new"
+fr = "Les voitures garées ne font plus d'événements (au choix, par caméra)."
+en = "Parked cars no longer make events (optional, per camera)."
+link = "/cameras"
+
+[[entry]]
+kind = "new"
+fr = "Parler par le haut-parleur d'une caméra compatible, y jouer un son ou lui faire dire un texte."
+en = "Talk through the loudspeaker of a compatible camera, play a sound on it or have it say a text."
+link = "/cameras"
+
+[[entry]]
+kind = "new"
+fr = "Glisser sur la frise de Lecture montre l'image de chaque instant avant de s'y rendre."
+en = "Dragging along the playback timeline shows the picture of each moment before you go there."
+link = "/playback"
+
+[[entry]]
+kind = "new"
+audience = "admin"
+fr = "Les détections de la caméra elle-même (ONVIF) : personne, véhicule, visiteur… Au choix, elles déclenchent les événements à la place de RustNVR, ou en plus."
+en = "The camera's own detections (ONVIF): person, vehicle, visitor… They can trigger the events instead of RustNVR, or as well."
+link = "/cameras"
+
+[[entry]]
+kind = "new"
+audience = "admin"
+fr = "Notifications Discord, ntfy et Telegram : la vidéo seule au choix, avec son propre texte, et les messages dans la langue de RustNVR."
+en = "Discord, ntfy and Telegram notifications: the video alone if you prefer, with its own text, and messages in the language of RustNVR."
+link = "/settings?section=webhooks"
+
+[[entry]]
+kind = "new"
+audience = "admin"
+fr = "En test : un modèle de vision (Ollama, OpenAI, Claude…) décrit l'événement en une phrase et donne un second avis sur les personnes. Désactivé par défaut."
+en = "In testing: a vision model (Ollama, OpenAI, Claude…) describes the event in a sentence and gives a second opinion on people. Off by default."
+link = "/settings?section=ai"
+
+[[entry]]
+kind = "new"
+fr = "Compteurs d'objets par sorte et par zone dans Home Assistant (avec l'IA)."
+en = "Object counts by kind and by zone in Home Assistant (with AI)."
+
+[[entry]]
+kind = "new"
+audience = "admin"
+fr = "Dupliquer une caméra avec tous ses réglages, à une autre adresse."
+en = "Duplicate a camera with all its settings, at another address."
+link = "/cameras"
+
+[[entry]]
+kind = "new"
+audience = "admin"
+fr = "Langue de RustNVR : les noms dans Home Assistant peuvent passer en anglais ou dans une autre langue."
+en = "RustNVR's language: the names in Home Assistant can be in English or another language."
+link = "/settings?section=general"
+
+[[entry]]
+kind = "new"
+fr = "Filtrer les événements par plaque connue."
+en = "Filter the events by known plate."
+link = "/events"
+
+[[entry]]
+kind = "changed"
+fr = "Paramètres et réglages d'une caméra rangés par groupes, avec une recherche. Détection, Configuration et ONVIF sont maintenant dans l'onglet « Réglages » de la caméra."
+en = "Settings, and those of a camera, arranged in groups with a search. Detection, Configuration and ONVIF are now in the camera's « Settings » tab."
+link = "/settings"
+
+[[entry]]
+kind = "changed"
+fr = "Le son du direct démarre tout seul à l'ouverture d'une caméra ; le bouton du son le coupe, et ce choix est retenu."
+en = "The live sound starts by itself when a camera is opened; the sound button turns it off, and that choice is kept."
+
+[[entry]]
+kind = "improved"
+fr = "Une barre rappelle les changements non enregistrés avant de quitter une page de réglages."
+en = "A bar reminds you of unsaved changes before you leave a settings page."
+
+[[entry]]
+kind = "improved"
+fr = "Une caméra motorisée qui tourne ne fait plus de faux mouvements."
+en = "A motorised camera no longer makes false motion while it turns."
+
+[[entry]]
+kind = "improved"
+audience = "admin"
+fr = "Moins de fausses personnes au loin : l'IA peut les revoir de près (au choix, par caméra)."
+en = "Fewer false people far away: AI can look at them again up close (optional, per camera)."
+
+[[entry]]
+kind = "improved"
+fr = "Interface en danois complète."
+en = "Complete Danish interface."
+
+[[entry]]
+kind = "fixed"
+fr = "Direct bloqué sur « Connexion au direct… » quand la caméra annonce un son sans l'envoyer."
+en = "Live view stuck on « Connecting to the live view… » when the camera announces a sound it does not send."
+
+[[entry]]
+kind = "fixed"
+fr = "Image noire en direct « Faible latence » avec le son."
+en = "Black picture in the « Low latency » live view with sound."
+
+[[entry]]
+kind = "fixed"
+fr = "Un long mouvement ne cache plus une personne qui arrive ensuite."
+en = "A long motion no longer hides a person who arrives later."
+
+[[entry]]
+kind = "fixed"
+fr = "Une vignette d'événement ne déborde plus sur ses voisines."
+en = "An event card no longer spills over its neighbours."
+
+[[entry]]
+kind = "fixed"
+audience = "admin"
+fr = "Sécurité : un compte lecteur ne reçoit plus l'adresse des caméras, et les essais de mots de passe sont mieux bloqués."
+en = "Security: a viewer account no longer receives the cameras' addresses, and password guessing is blocked better."

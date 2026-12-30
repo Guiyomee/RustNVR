@@ -6,7 +6,9 @@
 //! seeking). One conversion runs at a time to bound the CPU used.
 //!
 //! Also the picture of a recording (`?thumbnail=1`, page Vidéos): its first
-//! picture, 320 pixels wide, made once by FFmpeg and kept a week.
+//! picture, 320 pixels wide, made once by FFmpeg and kept a week; with
+//! `&at=<seconds>`, the picture at that second of the recording (preview
+//! while scrubbing the Playback timeline).
 
 use crate::routes::ApiError;
 use crate::state::ApiState;
@@ -167,15 +169,23 @@ impl PlaybackConverter {
         Ok(target)
     }
 
-    /// Path of the picture of `source` (identified by `key`): its first
-    /// picture as a JPEG 320 pixels wide, made first if needed.
+    /// Path of the picture of `source` (identified by `key`) at `at`
+    /// seconds from its start (0: its first picture), as a JPEG 320 pixels
+    /// wide, made first if needed.
     pub(crate) async fn thumbnail(
         &self,
         state: &ApiState,
         source: &Path,
         key: &str,
+        at: u32,
     ) -> Result<PathBuf, ApiError> {
         let dir = self.dir().with_file_name("recording-pictures");
+        let key = if at == 0 {
+            key.to_owned()
+        } else {
+            format!("{key}_{at}s")
+        };
+        let key = key.as_str();
         let target = dir.join(format!("{key}.jpg"));
         if fresh(&target, source) {
             return Ok(target);
@@ -193,7 +203,13 @@ impl PlaybackConverter {
             .map_err(|e| ApiError::internal(format!("cannot create {}: {e}", dir.display())))?;
         let partial = dir.join(format!("{key}.part.jpg"));
         let mut cmd = Command::from(rustnvr_core::child::command(&state.live_settings().ffmpeg));
-        cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-i"])
+        cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"]);
+        if at > 0 {
+            // Before `-i`: FFmpeg jumps to the keyframe before and decodes up
+            // to the exact second.
+            cmd.args(["-ss", &at.to_string()]);
+        }
+        cmd.arg("-i")
             .arg(source)
             .args([
                 "-frames:v",

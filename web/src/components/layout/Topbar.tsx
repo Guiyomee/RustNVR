@@ -9,6 +9,7 @@ import { useNow } from '../../hooks/useUi'
 import { useAuth } from '../../auth/AuthGate'
 import { Link, navigate } from '../../lib/router'
 import { Logo } from './Logo'
+import { WhatsNewButton } from '../whatsnew/WhatsNew'
 import { Button, IconButton } from '../ui/Button'
 import { Popover } from '../ui/Popover'
 import type { Tone } from '../ui/StatusIndicator'
@@ -233,6 +234,7 @@ export function Topbar() {
           />
         </dl>
         <div className="flex items-center gap-2">
+          <WhatsNewButton />
           <Notifications />
           <Profile />
         </div>

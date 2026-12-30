@@ -134,7 +134,8 @@ impl Linker {
                 }
             }
         }
-        if e.objects.is_empty() {
+        // A parked vehicle does not travel: like a motion without object.
+        if !e.objects.iter().any(|o| o.counts()) {
             self.remember_motion(e, settings, now_ms);
             return Vec::new();
         }
@@ -151,7 +152,12 @@ impl Linker {
         if !settings.involves(camera) {
             return Vec::new();
         }
-        let labels: Vec<String> = e.objects.iter().map(|o| o.label.clone()).collect();
+        let labels: Vec<String> = e
+            .objects
+            .iter()
+            .filter(|o| o.counts())
+            .map(|o| o.label.clone())
+            .collect();
         let step = JourneyStep {
             event: e.id,
             camera: e.camera.clone(),
@@ -405,8 +411,11 @@ mod tests {
                 zone: None,
                 plate: None,
                 plate_owner: None,
+                by_camera: false,
+                parked: false,
             }],
             journey: None,
+            description: None,
         }
     }
 
