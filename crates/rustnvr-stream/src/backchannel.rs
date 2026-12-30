@@ -62,6 +62,14 @@ pub enum BackchannelError {
     /// The camera takes sound in a form RustNVR does not send.
     #[error("the camera's backchannel takes {0}, not G.711 at 8 kHz")]
     Unsupported(String),
+    /// A Reolink camera refused a step of its own protocol.
+    #[error("{step} refused by the camera (Reolink {status})")]
+    Refused {
+        /// What was asked.
+        step: &'static str,
+        /// Status the camera answered.
+        status: u16,
+    },
     /// The camera's answer could not be understood.
     #[error("unexpected answer from the camera: {0}")]
     Protocol(&'static str),
@@ -74,6 +82,15 @@ pub struct Offer {
     pub law: Law,
     /// RTP payload type to send.
     pub payload_type: u8,
+}
+
+/// Host of the camera, to connect to.
+pub(crate) fn host(target: &RtspTarget) -> Result<String, BackchannelError> {
+    match target.url().host() {
+        Some(url::Host::Ipv6(a)) => Ok(a.to_string()),
+        Some(h) => Ok(h.to_string()),
+        None => Err(BackchannelError::Protocol("no host")),
+    }
 }
 
 /// What the SDP says about the backchannel. Holds URLs: never logged.
@@ -474,13 +491,8 @@ struct Conn {
 
 impl Conn {
     async fn connect(target: &RtspTarget, timeout: Duration) -> Result<Self, BackchannelError> {
-        let url = target.url();
-        let host = match url.host() {
-            Some(url::Host::Ipv6(a)) => a.to_string(),
-            Some(h) => h.to_string(),
-            None => return Err(BackchannelError::Protocol("no host")),
-        };
-        let port = url.port().unwrap_or(554);
+        let host = host(target)?;
+        let port = target.url().port().unwrap_or(554);
         let stream = tokio::time::timeout(timeout, TcpStream::connect((host.as_str(), port)))
             .await
             .map_err(|_| BackchannelError::Timeout("connection"))??;

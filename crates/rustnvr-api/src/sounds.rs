@@ -1,5 +1,5 @@
-//! Sounds played through a camera's loudspeaker (the backchannel of
-//! « Parler », [`rustnvr_stream::backchannel`]).
+//! Sounds played through a camera's loudspeaker (as « Parler »
+//! does, [`rustnvr_stream::loudspeaker`]).
 //!
 //! * A library of sounds, in `<config folder>/sounds`: each one a WAV file
 //!   already in the camera's form (8 kHz, mono, 16 bits), and `index.json`
@@ -8,7 +8,7 @@
 //!   silences at both ends cut and its level brought to the same peak.
 //! * Three sounds come with RustNVR (`builtin-chime`, `builtin-beep`,
 //!   `builtin-alarm`), made by the code: no file, nothing to remove.
-//! * `POST /cameras/{id}/sounds/{sound}/play` opens the backchannel and sends
+//! * `POST /cameras/{id}/sounds/{sound}/play` opens the loudspeaker and sends
 //!   the sound in real time; the same rights and the same « one at a time »
 //!   as talking. `POST /cameras/{id}/sounds/stop` stops it.
 
@@ -20,7 +20,8 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use rustnvr_stream::backchannel::{Backchannel, RATE};
+use rustnvr_stream::Loudspeaker;
+use rustnvr_stream::backchannel::RATE;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::f32::consts::TAU;
@@ -859,7 +860,7 @@ pub(crate) async fn send(
             "quelqu'un parle déjà par cette caméra",
         )
     })?;
-    let mut back = match Backchannel::open(&target, CAMERA_TIMEOUT).await {
+    let mut back = match Loudspeaker::open(&target, CAMERA_TIMEOUT).await {
         Ok(b) => b,
         Err(e) => {
             crate::talk::refused(state, camera, e.to_string());

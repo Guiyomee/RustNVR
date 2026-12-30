@@ -19,8 +19,10 @@ pub mod error;
 pub mod fanout;
 pub mod g711;
 pub mod live;
+pub mod loudspeaker;
 pub mod metrics;
 pub mod probe;
+mod reolink;
 pub mod session;
 pub mod supervisor;
 
@@ -32,6 +34,7 @@ pub use device::{
 pub use error::StreamError;
 pub use fanout::{FrameFanout, SubscriberStats};
 pub use live::LiveTap;
+pub use loudspeaker::Loudspeaker;
 pub use metrics::{StreamMetrics, StreamMetricsSnapshot};
 pub use probe::{ProbeReport, ProbedStream, probe};
 pub use session::{RtspSession, SessionOptions};

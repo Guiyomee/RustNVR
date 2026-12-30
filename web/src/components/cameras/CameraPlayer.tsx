@@ -7,6 +7,7 @@ import { formatTime } from '../../lib/format'
 import type { Camera } from '../../types/api'
 import type { LiveStream } from '../../api/endpoints'
 import { LivePlayer } from './LivePlayer'
+import { LiveTalkButton } from './LiveTalkButton'
 import { MaskOverlay } from './MaskOverlay'
 import { WebrtcPlayer } from './WebrtcPlayer'
 import { t } from '../../lib/i18n'
@@ -63,11 +64,12 @@ export const CameraPlayer = memo(function CameraPlayer({
       />
     )
     const masks = camera.privacy_masks ?? []
-    if (masks.length === 0) return player
     return (
       <div className="relative h-full w-full">
         {player}
-        <MaskOverlay masks={masks} width={camera.width} height={camera.height} />
+        {masks.length > 0 && <MaskOverlay masks={masks} width={camera.width} height={camera.height} />}
+        {/* One camera shown large: not a microphone on every tile. */}
+        {large && <LiveTalkButton key={camera.id} cameraId={camera.id} />}
       </div>
     )
   }

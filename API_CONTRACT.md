@@ -986,6 +986,14 @@ pour cela une connexion RTSP à lui, séparée de l'enregistrement (DESCRIBE,
 SETUP de cette piste en TCP, PLAY sur une seule connexion), et y envoie du
 G.711 (µ-law ou A-law, 8 kHz) en paquets RTP de 20 ms.
 
+Une caméra Reolink qui n'annonce pas cette piste mais a un haut-parleur
+(E1 Pro) est essayée ensuite avec le protocole de Reolink : port TCP 9000 de
+la caméra, mêmes identifiants que le flux RTSP, son en IMA ADPCM. `codec`
+vaut alors `ADPCM (Reolink)`. Une caméra qui répond `audioTalk` = 0 (RLC-410,
+qui n'a qu'un micro) n'a pas de haut-parleur : `available` est faux.
+Seulement pour le premier canal (pas derrière un enregistreur Reolink) ;
+jamais quand la caméra est injoignable ou refuse le mot de passe en RTSP.
+
 `GET /cameras/{id}/talk` :
 
 ```json
