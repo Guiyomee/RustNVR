@@ -921,7 +921,7 @@ export interface SpeechStatus {
 }
 
 export interface TalkState {
-  /** The camera announces a loudspeaker RustNVR can use (ONVIF backchannel, G.711). */
+  /** The camera announces a loudspeaker RustNVR can use (ONVIF backchannel, or the protocol of Reolink). */
   available: boolean
   /** What the camera takes (`G.711 µ-law`), when available. */
   codec: string | null
