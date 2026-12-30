@@ -5,6 +5,17 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## Non publiée
+
+### Nouveautés
+- **Direct WebRTC** : diffusion H.265 sans réencodage pour les récepteurs
+  compatibles, avec conversion H.264 pour les autres.
+
+### Corrections
+- **Direct** : les huit places par caméra sont partagées entre WebSocket
+  et WebRTC, avec ou sans conversion. À capacité atteinte, le lecteur
+  réessaie une fois le repli H.264 après 21 secondes.
+
 ## 2026.12.03 (2026-12-30)
 
 ### Nouveautés

@@ -190,6 +190,7 @@ pub struct ApiState {
     pub(crate) durations: Mutex<HashMap<PathBuf, (u64, u64)>>,
     pub(crate) shutdown: CancellationToken,
     live_settings: RwLock<LiveSettings>,
+    pub(crate) viewers: crate::live::ViewerLimits,
     pub(crate) transcoders: Arc<Transcoders>,
     /// H.264 copies of recordings for browsers without H.265.
     pub(crate) playback: crate::playback::PlaybackConverter,
@@ -301,6 +302,7 @@ impl ApiState {
             shutdown: CancellationToken::new(),
             power: tokio::sync::watch::Sender::new(None),
             live_settings: RwLock::new(live_settings),
+            viewers: Default::default(),
             transcoders: Arc::new(Transcoders::default()),
             playback: crate::playback::PlaybackConverter::default(),
             talk: Arc::default(),
