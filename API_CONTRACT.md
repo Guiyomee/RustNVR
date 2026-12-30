@@ -951,7 +951,7 @@ caméra) pour qu'un nouveau spectateur voie l'image immédiatement. Il ferme la
 connexion (code 1000, raison explicite) si le flux change (reconnexion de la
 caméra, nouveaux paramètres) ou si le client prend trop de retard ; le client
 se reconnecte. 404 si la caméra n'existe pas ou n'est pas connectée ; 503
-`unavailable` au-delà de 8 spectateurs par caméra (WebSocket et WebRTC, flux principal et secondaire, avec ou sans conversion, confondus). Aucun coût côté serveur
+`unavailable` au-delà de 8 spectateurs par caméra. Aucun coût côté serveur
 quand personne ne regarde.
 
 ### `POST /api/v1/cameras/{id}/live/webrtc` (WHEP, prototype)
@@ -974,11 +974,9 @@ avec la réponse SDP du serveur.
   alors renégocier. Les caméras H.264 restent en envoi direct ;
 - une ligne vidéo de port zéro reste recevable si son MID figure dans le
   groupe BUNDLE (`max-bundle`) ;
-- le plafond de 8 spectateurs est commun avec `/live` (503 au-delà).
-  En cas de saturation avec `transcode=h264`, le serveur indique
-  `Retry-After: 21`. Le lecteur web réessaie une seule fois à l’expiration
-  de ce délai, sans réservation de place. Sans piste vidéo compatible en
-  émission, la réponse est 400 ;
+- sans piste vidéo compatible en émission, la réponse est 400. La limite de
+  8 spectateurs s’applique au flux choisi (direct ou converti), avec une
+  réponse 503 si elle est atteinte ;
 - candidats ICE « host » uniquement (pas de STUN/TURN) : l'adresse locale par
   laquelle le serveur joint le client, une socket UDP à port éphémère par
   spectateur. Le navigateur doit pouvoir joindre le serveur en UDP (réseau

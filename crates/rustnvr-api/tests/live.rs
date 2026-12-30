@@ -349,49 +349,26 @@ async fn webrtc_h264_only_receiver_falls_back() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mixed_hevc_avc_and_websocket_viewers_share_camera_limit() {
-    if !ffmpeg_available() {
-        return;
-    }
+async fn webrtc_checks_the_selected_stream_limit() {
     let (server, feeder) = h265_source(LiveSettings::default()).await;
     let addr = server.local_addr();
     let url = format!("ws://{addr}/api/v1/cameras/cam/live");
     let mut viewers = Vec::new();
-    let hevc = AVC_OFFER.replace("SAVPF 102", "SAVPF 96 102")
-        + "a=rtpmap:96 H265/90000\r\na=fmtp:96 level-id=180;profile-id=1;tier-flag=0\r\n";
-    let direct = whep(addr, &hevc).await;
-    assert!(direct.contains("a=rtpmap:96 H265/90000"), "{direct}");
-    for _ in 0..6 {
-        viewers.push(tokio_tungstenite::connect_async(&url).await.unwrap().0);
+    for _ in 0..8 {
+        let mut ws = tokio_tungstenite::connect_async(&url).await.unwrap().0;
+        // Wait for subscription before opening the next viewer.
+        assert!(matches!(next(&mut ws).await, Message::Text(_)));
+        viewers.push(ws);
     }
-    let response = whep(addr, AVC_OFFER).await;
-    assert!(response.starts_with("HTTP/1.1 201"), "{response}");
-    let denied = whep(addr, &hevc).await;
-    assert!(
-        denied.starts_with("HTTP/1.1 503") && denied.contains("at most 8"),
-        "{denied}"
-    );
-    let response = whep(addr, AVC_OFFER).await;
-    assert!(
-        response.starts_with("HTTP/1.1 503") && response.contains("at most 8"),
-        "{response}"
-    );
-    let full = post_whep(addr, &hevc, "?transcode=h264").await;
-    assert!(full.starts_with("HTTP/1.1 503") && full.contains("retry-after: 21\r\n"));
-    drop(viewers.pop());
-    timeout(Duration::from_secs(3), async {
-        loop {
-            let response = post_whep(addr, &hevc, "?transcode=h264").await;
-            if response.starts_with("HTTP/1.1 201") {
-                assert!(response.contains("a=rtpmap:102 H264/90000"));
-                break;
-            }
-            assert!(response.contains("at most 8"), "{response}");
-            tokio::time::sleep(Duration::from_millis(30)).await;
-        }
-    })
-    .await
-    .unwrap();
+    let offer = AVC_OFFER.replace("SAVPF 102", "SAVPF 96 102")
+        + "a=rtpmap:96 H265/90000\r\na=fmtp:96 level-id=180;profile-id=1;tier-flag=0\r\n";
+    let full = whep(addr, &offer).await;
+    assert!(full.starts_with("HTTP/1.1 503") && full.contains("at most 8"));
+    assert!(!full.to_ascii_lowercase().contains("retry-after:"));
+    // The fallback uses a different tap, even when the direct stream is full.
+    let fallback = post_whep(addr, &offer, "?transcode=h264").await;
+    assert!(fallback.starts_with("HTTP/1.1 201"), "{fallback}");
+    assert!(fallback.contains("a=rtpmap:102 H264/90000"));
     drop(viewers);
     feeder.abort();
     server.shutdown().await;
@@ -421,7 +398,6 @@ async fn forced_avc_requires_sendable_video() {
             "{}",
             rejected.lines().next().unwrap()
         );
-        assert!(!rejected.contains("retry-after:"));
     }
     feeder.abort();
     server.shutdown().await;

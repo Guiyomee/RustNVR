@@ -30,38 +30,12 @@ use rustnvr_core::{VideoCodec, VideoFrame};
 use rustnvr_recorder::live_mux::{LiveMuxer, Push};
 use rustnvr_stream::LiveTap;
 use serde::Deserialize;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::Arc;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// Viewers per camera; each costs one copy of the stream on the network.
 pub(crate) const MAX_VIEWERS_PER_CAMERA: usize = 8;
-
-/// Reserve one slot per external viewer before starting any conversion.
-/// WebSocket and WHEP share the same camera budget, including both streams.
-#[derive(Default)]
-pub(crate) struct ViewerLimits {
-    cameras: Mutex<HashMap<String, Weak<Semaphore>>>,
-}
-
-impl ViewerLimits {
-    fn reserve(&self, id: &str) -> Result<OwnedSemaphorePermit, ApiError> {
-        let mut limits = self.cameras.lock().unwrap_or_else(|e| e.into_inner());
-        limits.retain(|_, s| s.strong_count() > 0);
-        let slots = limits.get(id).and_then(Weak::upgrade).unwrap_or_else(|| {
-            let slots = Arc::new(Semaphore::new(MAX_VIEWERS_PER_CAMERA));
-            limits.insert(id.to_owned(), Arc::downgrade(&slots));
-            slots
-        });
-        slots.try_acquire_owned().map_err(|_| {
-            ApiError::unavailable(format!(
-                "at most {MAX_VIEWERS_PER_CAMERA} live viewers per camera"
-            ))
-        })
-    }
-}
 
 #[derive(Deserialize)]
 pub(crate) struct LiveQuery {
@@ -89,7 +63,6 @@ pub(crate) async fn handler(
     };
     let source =
         source.ok_or_else(|| ApiError::not_found(format!("camera {id:?} is not streaming")))?;
-    let slot = state.viewers.reserve(&id)?;
     let (tap, failure) = match q.transcode.as_deref() {
         None => (source, None),
         Some("h264") => {
@@ -112,14 +85,18 @@ pub(crate) async fn handler(
             )));
         }
     };
+    if tap.viewers() >= MAX_VIEWERS_PER_CAMERA {
+        return Err(ApiError::unavailable(format!(
+            "at most {MAX_VIEWERS_PER_CAMERA} live viewers per camera"
+        )));
+    }
     // The converted stream keeps the sound (passed around FFmpeg); a camera
     // whose sound is not recorded is not heard live either.
     let audio = q.audio.as_deref() == Some("1") && camera.record_audio;
     let who = principal.map(|p| p.0);
-    Ok(ws.on_upgrade(move |socket| async move {
-        let _slot = slot;
+    Ok(ws.on_upgrade(move |socket| {
         let rights = RightsWatch::start(state.clone(), who, id.clone(), false);
-        client(state, tap, failure, socket, audio, id, rights).await
+        client(state, tap, failure, socket, audio, id, rights)
     }))
 }
 
@@ -292,15 +269,6 @@ pub(crate) async fn webrtc(
     let source =
         source.ok_or_else(|| ApiError::not_found(format!("camera {id:?} is not streaming")))?;
     let force_avc = q.transcode.as_deref() == Some("h264");
-    let slot = match state.viewers.reserve(&id) {
-        Ok(slot) => slot,
-        // The previous ICE attempt can occupy a slot for up to 20 seconds.
-        // Let the client retry without keeping a request or a ticket alive.
-        Err(error) if force_avc => {
-            return Ok(([(axum::http::header::RETRY_AFTER, "21")], error).into_response());
-        }
-        Err(error) => return Err(error),
-    };
     let params = source
         .latest_params()
         .ok_or_else(|| ApiError::unavailable("no recent picture from the camera"))?;
@@ -328,12 +296,14 @@ pub(crate) async fn webrtc(
             )
             .tap
     };
+    if tap.viewers() >= MAX_VIEWERS_PER_CAMERA {
+        return Err(ApiError::unavailable(format!(
+            "at most {MAX_VIEWERS_PER_CAMERA} live viewers per camera"
+        )));
+    }
     let session = state.shutdown.child_token();
     let (answer, run) = prepared.into_session(tap, session.clone());
-    tokio::spawn(async move {
-        let _slot = slot;
-        run.await;
-    });
+    tokio::spawn(run);
     // Ended within a few seconds when the account loses the camera; the
     // watch stops with the session (its token is cancelled when it ends).
     if let Some(who) = principal.map(|p| p.0) {

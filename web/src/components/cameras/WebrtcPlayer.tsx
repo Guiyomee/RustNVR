@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { API_BASE, UNAUTHORIZED_EVENT } from '../../api/client'
 import type { LiveStream } from '../../api/endpoints'
 import { playLive, useLiveSound } from '../../hooks/useLiveSound'
-import { watchHevc, postFallback } from './hevcFallback'
+import { watchHevc } from './hevcFallback'
 import { useCapability } from '../../data/DataContext'
 import { t } from '../../lib/i18n'
 import { useTalking } from '../../lib/talk'
@@ -78,14 +78,13 @@ function Session({ cameraId, stream, large, audio }: { cameraId: string; stream:
         if (stream) query.set('stream', stream)
         if (forceH264) query.set('transcode', 'h264')
         const q = query.size ? `?${query}` : ''
-        const post = () => fetch(`${API_BASE}/cameras/${encodeURIComponent(cameraId)}/live/webrtc${q}`, {
+        const res = await fetch(`${API_BASE}/cameras/${encodeURIComponent(cameraId)}/live/webrtc${q}`, {
           method: 'POST',
           signal: controller.signal,
           headers: { 'Content-Type': 'application/sdp' },
           body: pc.localDescription?.sdp ?? '',
           credentials: 'same-origin',
         })
-        const res = forceH264 ? await postFallback(post, controller.signal) : await post()
         const body = await res.text()
         if (res.status === 401) window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
         if (res.status !== 201) {

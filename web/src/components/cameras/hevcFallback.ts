@@ -43,18 +43,3 @@ export function watchHevc(pc: RTCPeerConnection, video: HTMLVideoElement, retry:
     pc.removeEventListener('connectionstatechange', onChange)
   }
 }
-
-// A failed HEVC handshake may still occupy the last viewer slot. Retry
-// only once, and only when the server explicitly asks us to wait.
-export async function postFallback(post: () => Promise<Response>, signal: AbortSignal) {
-  const response = await post()
-  const seconds = Number(response.headers.get('Retry-After'))
-  if (response.status !== 503 || !(seconds > 0 && seconds <= 30)) return response
-  signal.throwIfAborted()
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, seconds * 1000)
-    signal.addEventListener('abort', () => { clearTimeout(timer); resolve() }, { once: true })
-  })
-  signal.throwIfAborted()
-  return post()
-}

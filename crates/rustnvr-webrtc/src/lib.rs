@@ -254,8 +254,7 @@ impl Prepared {
     pub fn codec(&self) -> VideoCodec {
         self.video.codec()
     }
-    /// The caller owns the session lifetime. Dropping the future stops
-    /// the sender and its UDP readers before the viewer permit is reused.
+    /// Return the SDP answer and the task that sends the selected stream.
     pub fn into_session(
         self,
         source: LiveTap,
