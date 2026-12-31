@@ -5,6 +5,17 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## Non publiée
+
+### Corrections
+- **Une caméra qui n'annonce pas ses paramètres vidéo démarre du premier
+  coup** : au démarrage de RustNVR, une caméra dont le SDP ne donne pas les
+  paramètres (SPS, PPS) et dont la première image reçue n'était pas une
+  image clé était coupée (« video parameters unavailable after first
+  frame »), puis réessayée avec un délai croissant, jusqu'à tomber par
+  chance sur une image clé. RustNVR garde maintenant la connexion et attend
+  l'image clé suivante (60 s au plus). Le test de connexion attend aussi.
+
 ## 2026.12.03 (2026-12-30)
 
 ### Nouveautés

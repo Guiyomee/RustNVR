@@ -391,3 +391,76 @@ async fn retina_failures_end_the_session_only() {
         );
     }
 }
+
+/// A camera that does not announce its parameter sets, joined three frames
+/// after a key frame: the next one is at frame 10, then every 10 frames.
+fn joined_mid_stream(fixture: Fixture) -> MockServerConfig {
+    let mut cfg = MockServerConfig::new(fixture);
+    cfg.announce_parameters = false;
+    cfg.first_frame = 3;
+    cfg
+}
+
+#[tokio::test]
+async fn waits_for_the_key_frame_that_brings_the_parameters() {
+    for fixture in [Fixture::h264(), Fixture::h265()] {
+        let mut cfg = joined_mid_stream(fixture);
+        cfg.pcmu_audio = true;
+        let server = MockRtspServer::start(cfg).await.unwrap();
+        let opts = SessionOptions {
+            audio: true,
+            ..opts()
+        };
+        let mut s = RtspSession::connect(&target(&server), &opts, 1)
+            .await
+            .unwrap();
+        assert!(s.params().is_none(), "nothing announced");
+        for seq in 0..15 {
+            let f = timeout(Duration::from_secs(5), s.next_frame())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(f.seq, seq);
+            assert_eq!(f.is_key, seq % 10 == 0, "frame {seq}");
+            assert_eq!((f.params.width, f.params.height), (320, 240));
+        }
+        assert_eq!(ServerStats::get(&server.stats().plays), 1);
+    }
+}
+
+#[tokio::test]
+async fn gives_up_when_the_parameters_never_come() {
+    // Frames 3 to 9 only: no key frame, but video keeps arriving.
+    let mut fixture = Fixture::h264();
+    fixture.access_units.truncate(10);
+    fixture.access_units.drain(..3);
+    let mut cfg = joined_mid_stream(fixture);
+    cfg.first_frame = 0;
+    let server = MockRtspServer::start(cfg).await.unwrap();
+    let opts = SessionOptions {
+        params_timeout: Duration::from_millis(300),
+        ..opts()
+    };
+    let mut s = RtspSession::connect(&target(&server), &opts, 1)
+        .await
+        .unwrap();
+    let err = timeout(Duration::from_secs(5), s.next_frame())
+        .await
+        .unwrap()
+        .err()
+        .unwrap();
+    assert!(
+        matches!(err, rustnvr_stream::StreamError::MissingParameters(_)),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn probe_waits_for_the_parameters() {
+    let server = MockRtspServer::start(joined_mid_stream(Fixture::h264()))
+        .await
+        .unwrap();
+    let report = probe(&target(&server), &opts(), true).await.unwrap();
+    let video = report.video.unwrap();
+    assert_eq!((video.width, video.height), (320, 240));
+}

@@ -89,6 +89,11 @@ pub async fn probe(
     let Some(index) = selected.filter(|_| wait_for_key_frame) else {
         return Ok(report);
     };
+    // Same bound as below while the parameters are awaited.
+    let opts = &SessionOptions {
+        params_timeout: opts.params_timeout.min(opts.stall_timeout),
+        ..opts.clone()
+    };
     let mut playing = RtspSession::start(described, index, None, opts, 0).await?;
     let started = Instant::now();
     loop {

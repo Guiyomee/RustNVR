@@ -38,9 +38,10 @@ pub enum StreamError {
     /// The video stream's codec cannot be recorded.
     #[error("unsupported video codec in stream parameters")]
     UnsupportedCodec,
-    /// Parameters were still unknown after a frame was received.
-    #[error("video parameters unavailable after first frame")]
-    MissingParameters,
+    /// Video arrives, but the camera neither announced its parameters
+    /// (SPS, PPS…) nor sent a key frame carrying them in the time allowed.
+    #[error("video received, but no key frame with its parameters for {0:?}")]
+    MissingParameters(Duration),
     /// The MP4 sample entry could not be built from the parameters.
     #[error("cannot build MP4 sample entry: {0}")]
     SampleEntry(retina::Error),

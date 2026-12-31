@@ -27,6 +27,11 @@ pub struct SessionOptions {
     pub connect_timeout: Duration,
     /// Maximum time without a video frame once playing.
     pub stall_timeout: Duration,
+    /// Maximum time to wait for the video parameters (SPS, PPS…) while video
+    /// arrives, for a camera that only gives them with its key frames.
+    /// Longer than the usual interval between key frames: connecting again
+    /// would only join the stream at another random place.
+    pub params_timeout: Duration,
     /// `User-Agent` header.
     pub user_agent: String,
     /// Also receive the camera's audio stream: AAC as is, G.711 converted
@@ -55,6 +60,7 @@ impl Default for SessionOptions {
             transport: RtspTransport::Tcp,
             connect_timeout: Duration::from_secs(10),
             stall_timeout: Duration::from_secs(10),
+            params_timeout: Duration::from_secs(60),
             user_agent: concat!("RustNVR/", env!("CARGO_PKG_VERSION")).to_owned(),
             audio: false,
             audio_recheck: Duration::from_secs(60),
@@ -178,6 +184,9 @@ pub struct RtspSession {
     params: Option<Arc<VideoParams>>,
     stall_timeout: Duration,
     last_frame_at: Instant,
+    params_timeout: Duration,
+    /// First frame skipped because the video parameters were unknown.
+    waiting_params_since: Option<Instant>,
     /// Audio stream, when set up and its parameters are usable.
     audio_index: Option<usize>,
     audio_params: Option<Arc<AudioParams>>,
@@ -305,6 +314,8 @@ impl RtspSession {
             params: None,
             stall_timeout: opts.stall_timeout,
             last_frame_at: Instant::now(),
+            params_timeout: opts.params_timeout,
+            waiting_params_since: None,
             audio_index,
             audio_params: None,
             audio_input_rate: 0,
@@ -353,9 +364,9 @@ impl RtspSession {
                 }
             }
         }
-        // Parameters are often known from the SDP already; if not, they will
-        // be after the first frame.
-        s.params = s.current_params().ok();
+        // Parameters are often known from the SDP already; if not, they come
+        // with the first key frame.
+        s.params = s.current_params().ok().flatten();
         Ok(s)
     }
 
@@ -369,10 +380,11 @@ impl RtspSession {
         self.params.as_ref()
     }
 
-    fn current_params(&self) -> Result<Arc<VideoParams>, StreamError> {
+    /// Parameters Retina knows now: `None` until the camera gives them.
+    fn current_params(&self) -> Result<Option<Arc<VideoParams>>, StreamError> {
         let stream = &self.demuxed.streams()[self.stream_index];
         let Some(ParametersRef::Video(vp)) = stream.parameters() else {
-            return Err(StreamError::MissingParameters);
+            return Ok(None);
         };
         let codec = match vp.codec_params() {
             VideoParametersCodec::H264 { .. } => VideoCodec::H264,
@@ -388,14 +400,14 @@ impl RtspSession {
         }
         let sample_entry = entry.build().map_err(StreamError::SampleEntry)?;
         let (width, height) = vp.pixel_dimensions();
-        Ok(Arc::new(VideoParams {
+        Ok(Some(Arc::new(VideoParams {
             codec,
             rfc6381_codec: vp.rfc6381_codec().to_owned(),
             width,
             height,
             clock_rate: stream.clock_rate_hz(),
             sample_entry: Bytes::from(sample_entry),
-        }))
+        })))
     }
 
     /// Timestamp of an audio frame on the video timeline (in the camera's
@@ -425,6 +437,10 @@ impl RtspSession {
     ///
     /// Fails with [`StreamError::Stalled`] if no video frame arrives within
     /// the stall timeout, even if other packets (RTCP, audio) keep arriving.
+    ///
+    /// Frames received before the video parameters are known are skipped:
+    /// without them nothing can be decoded nor recorded. Fails with
+    /// [`StreamError::MissingParameters`] if that lasts too long.
     pub async fn next_frame(&mut self) -> Result<VideoFrame, StreamError> {
         loop {
             let deadline = self.last_frame_at + self.stall_timeout;
@@ -489,15 +505,26 @@ impl RtspSession {
                 Some(Ok(_)) => continue,
             };
             self.last_frame_at = Instant::now();
-            if frame.has_new_parameters() || self.params.is_none() {
-                let params = self.current_params()?;
-                if self.params.as_deref() != Some(&*params) {
-                    tracing::debug!(codec = %params.codec, width = params.width, height = params.height, "video parameters");
-                    self.params = Some(params);
-                }
+            if (frame.has_new_parameters() || self.params.is_none())
+                && let Some(params) = self.current_params()?
+                && self.params.as_deref() != Some(&*params)
+            {
+                tracing::debug!(codec = %params.codec, width = params.width, height = params.height, "video parameters");
+                self.params = Some(params);
             }
             let Some(params) = self.params.clone() else {
-                return Err(StreamError::MissingParameters);
+                // Joined between two key frames of a camera that does not
+                // announce its parameters: the next key frame brings them.
+                let since = *self.waiting_params_since.get_or_insert_with(|| {
+                    tracing::info!(
+                        "the camera has not given its video parameters yet: waiting for its next key frame"
+                    );
+                    Instant::now()
+                });
+                if since.elapsed() >= self.params_timeout {
+                    return Err(StreamError::MissingParameters(self.params_timeout));
+                }
+                continue;
             };
             if self.first_video.is_none() {
                 self.first_video = Some((frame.timestamp().elapsed(), Instant::now()));

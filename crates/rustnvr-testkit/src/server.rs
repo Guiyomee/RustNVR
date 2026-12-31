@@ -60,6 +60,12 @@ pub struct MockServerConfig {
     /// With `pcmu_audio`, leave the audio track out of the first this many
     /// connections (cameras that offer it only once awake).
     pub audio_after_connections: u64,
+    /// Announce the parameter sets (SPS, PPS…) in the SDP. Without them the
+    /// client only learns them from a key frame.
+    pub announce_parameters: bool,
+    /// Index in the fixture of the first frame of each connection: not a
+    /// key frame, it imitates a camera joined in the middle of its stream.
+    pub first_frame: usize,
 }
 
 impl MockServerConfig {
@@ -77,6 +83,8 @@ impl MockServerConfig {
             marker: true,
             pcmu_audio: false,
             audio_after_connections: 0,
+            announce_parameters: true,
+            first_frame: 0,
         }
     }
 }
@@ -326,7 +334,7 @@ impl<'a> Connection<'a> {
             audio_samples: 0,
             seq: 1000,
             timestamp: 0,
-            next_frame: 0,
+            next_frame: config.first_frame,
             sent: 0,
         }
     }
@@ -406,7 +414,8 @@ impl<'a> Connection<'a> {
         self.timestamp = self.timestamp.wrapping_add(fixture.ticks_per_frame());
         if let Some(channel) = self.audio_channel {
             // The sound of this frame's duration, in 20 ms packets.
-            let target = self.next_frame as u64 * 8_000 / u64::from(fixture.fps.max(1));
+            let target = (self.next_frame - self.config.first_frame) as u64 * 8_000
+                / u64::from(fixture.fps.max(1));
             while self.audio_samples + PCMU_PACKET as u64 <= target {
                 let payload: Vec<u8> = (0..PCMU_PACKET as u64)
                     .map(|i| mulaw(tone(self.audio_samples + i)))
@@ -525,7 +534,10 @@ impl<'a> Connection<'a> {
 
     fn sdp(&self) -> String {
         let f = &self.config.fixture;
+        let announced = self.config.announce_parameters;
         let (rtpmap, fmtp) = match f.codec {
+            Codec::H264 if !announced => ("H264/90000".to_owned(), "packetization-mode=1".into()),
+            Codec::H265 if !announced => ("H265/90000".to_owned(), "tx-mode=SRST".into()),
             Codec::H264 => (
                 "H264/90000".to_owned(),
                 format!(
