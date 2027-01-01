@@ -1276,10 +1276,14 @@ pub struct BackupJobActivity {
     pub name: String,
     /// A pass is running.
     pub running: bool,
-    /// Files waiting after the last full pass, and their size.
+    /// Files still to send (catch-up, finished segments waiting, those
+    /// left to the next full pass).
     pub pending_files: u64,
     /// Their size.
     pub pending_bytes: u64,
+    /// End of the oldest finished recording not sent yet (instant mode;
+    /// `None`: up to date).
+    pub videos_late_since_ms: Option<i64>,
     /// The file being sent.
     pub current: Option<BackupActivityCurrent>,
     /// Entries after `since`, oldest first.
@@ -1360,12 +1364,16 @@ pub struct BackupJobStatus {
     pub last_success_ms: Option<i64>,
     /// Why the last pass failed.
     pub last_error: Option<String>,
-    /// Files waiting to be sent.
+    /// Files still to send (catch-up, finished segments waiting, those
+    /// left to the next full pass).
     pub pending_files: u64,
     /// Their size.
     pub pending_bytes: u64,
-    /// Start of the oldest of them.
+    /// Start of the oldest recording the catch-up found missing.
     pub oldest_pending_ms: Option<i64>,
+    /// End of the oldest finished recording not sent yet (instant mode;
+    /// `None`: up to date).
+    pub videos_late_since_ms: Option<i64>,
     /// Files on the target.
     pub sent_files: u64,
     /// Their size (of the local files).

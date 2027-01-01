@@ -8,6 +8,7 @@ use super::paths::{
 use super::plan::{in_window, next_window_start, window_start};
 use super::rate::RateLimit;
 use super::send::{SendOutcome, Worker, send_file};
+use super::waiting::Waiting;
 use crate::activity::{Activity, EntryKind, Item};
 use crate::ledger::Ledger;
 use crate::sources::{CameraSource, Sources};
@@ -204,6 +205,7 @@ struct Live {
     ready: watch::Receiver<bool>,
     commands: mpsc::Sender<Command>,
     failures_in_row: u32,
+    waiting: Waiting,
 }
 
 impl Live {
@@ -226,6 +228,7 @@ impl Live {
             }
             if self.blocked.load(Ordering::Relaxed) {
                 self.missed.store(true, Ordering::Relaxed);
+                self.waiting.live_left();
                 continue;
             }
             let sent = tokio::select! {
@@ -234,6 +237,7 @@ impl Live {
             };
             match sent {
                 Ok(()) => {
+                    self.waiting.live_done();
                     self.failures_in_row = 0;
                     if segments.len() < SEGMENT_QUEUE / 2 {
                         self.overflow.store(false, Ordering::Relaxed);
@@ -244,6 +248,9 @@ impl Live {
                     let down = e.kind == TargetErrorKind::Unavailable
                         || self.failures_in_row >= MAX_FAILURES_IN_ROW;
                     tracing::warn!(job = %self.ship.spec.id, %camera, error = %e.message, "backup: segment not sent");
+                    // Sent again by the next full pass, soon.
+                    self.missed.store(true, Ordering::Relaxed);
+                    self.waiting.live_left();
                     if down {
                         // The pass of the retry takes this one and the next.
                         self.blocked.store(true, Ordering::Relaxed);
@@ -338,6 +345,7 @@ pub struct JobHandle {
     missed: Arc<AtomicBool>,
     /// The queue of the live sender overflowed (told once).
     overflow: Arc<AtomicBool>,
+    waiting: Waiting,
     /// The next full pass compares the ledger with the disk (deletions of
     /// the retention may have been missed).
     reconcile: Arc<AtomicBool>,
@@ -578,6 +586,7 @@ struct Job {
     /// The live sender stopped on a failure of the target; cleared by a
     /// successful pass.
     live_blocked: Arc<AtomicBool>,
+    waiting: Waiting,
 }
 
 impl JobHandle {
@@ -598,6 +607,7 @@ impl JobHandle {
         let (seg_tx, seg_rx) = mpsc::channel(SEGMENT_QUEUE);
         let (cmd_tx, cmd_rx) = mpsc::channel(COMMAND_QUEUE);
         let (status_tx, status_rx) = watch::channel(JobStatus::default());
+        let waiting = Waiting::new(status_tx.clone());
         let (ready_tx, ready_rx) = watch::channel(false);
         let missed = Arc::new(AtomicBool::new(false));
         let overflow = Arc::new(AtomicBool::new(false));
@@ -628,11 +638,13 @@ impl JobHandle {
             ready: ready_rx,
             commands: cmd_tx.clone(),
             failures_in_row: 0,
+            waiting: waiting.clone(),
         };
         let job = Job {
             ship,
             ready: ready_tx,
             live_blocked,
+            waiting: waiting.clone(),
             spec,
             target,
             ledger,
@@ -663,6 +675,7 @@ impl JobHandle {
             scheduled,
             missed,
             overflow,
+            waiting,
             reconcile,
             status: status_rx,
             follows,
@@ -673,16 +686,20 @@ impl JobHandle {
         })
     }
 
-    /// A segment of `camera` was finished at `path` (instant mode: sent
-    /// at once). `false`: not queued (scheduled mode, or the queue is
-    /// full: the next full pass takes it, and it is told once).
-    pub fn offer_segment(&self, camera: &str, path: PathBuf) -> bool {
+    /// A segment of `camera` of `bytes` was finished at `path` (instant
+    /// mode: sent at once). `false`: not queued (scheduled mode, or the
+    /// queue is full: the next full pass takes it, and it is told once).
+    pub fn offer_segment(&self, camera: &str, path: PathBuf, bytes: u64) -> bool {
         if self.scheduled {
             return false;
         }
+        // Counted before it is queued: the live sender may take it at once.
+        self.waiting.queued(bytes);
         let Err(e) = self.segments.try_send((camera.to_owned(), path)) else {
             return true;
         };
+        // Not queued after all: the newest entry goes to the next pass.
+        self.waiting.unqueued(bytes);
         self.missed.store(true, Ordering::Relaxed);
         if let mpsc::error::TrySendError::Full((camera, path)) = e
             && !self.overflow.swap(true, Ordering::Relaxed)
@@ -1845,6 +1862,8 @@ impl Job {
         for src in &sources {
             self.reconcile(&format!("videos/{}/", src.camera)).await?;
         }
+        // What was left to this pass is on the disk: listed below.
+        self.waiting.catchup_begin();
         let mut days: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
         for (i, src) in sources.iter().enumerate() {
             let dir = src.root.join(&src.camera);
@@ -1866,11 +1885,8 @@ impl Job {
                 }
             }
         }
-        self.update(|s| {
-            s.pending_files = files;
-            s.pending_bytes = bytes;
-            s.oldest_pending_ms = oldest;
-        });
+        self.waiting.catchup_found(files, bytes);
+        self.update(|s| s.oldest_pending_ms = oldest);
         for (day, cams) in days.iter().rev() {
             let mut todo: Vec<(usize, LocalSegment)> = Vec::new();
             for &i in cams {
@@ -1887,12 +1903,10 @@ impl Job {
                     return Ok(false);
                 }
                 self.send_segment(&sources[i], day, &seg).await?;
-                self.update(|s| {
-                    s.pending_files = s.pending_files.saturating_sub(1);
-                    s.pending_bytes = s.pending_bytes.saturating_sub(seg.bytes);
-                });
+                self.waiting.catchup_one(seg.bytes);
             }
         }
+        self.waiting.catchup_done();
         self.update(|s| s.oldest_pending_ms = None);
         Ok(true)
     }
@@ -2471,7 +2485,7 @@ mod tests {
         );
         passes(&h, 1).await;
         let seg = segment(&s.rec, "2026-12-31", "20261231T101500.000Z.mp4");
-        assert!(h.offer_segment("jardin", seg));
+        assert!(h.offer_segment("jardin", seg, 8));
         tokio::time::timeout(Duration::from_secs(5), async {
             while !remote(&s)
                 .await
@@ -2483,6 +2497,18 @@ mod tests {
         .await
         .expect("sent in time");
         assert!(s.dest.join("maison/rustnvr-backup.json").is_file());
+        // Sent: nothing waits, no delay.
+        let mut rx = h.status();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while {
+                let st = rx.borrow_and_update();
+                st.pending_files > 0 || st.videos_late_since_ms.is_some()
+            } {
+                rx.changed().await.expect("status");
+            }
+        })
+        .await
+        .expect("up to date");
     }
 
     #[tokio::test]
@@ -2796,7 +2822,7 @@ mod tests {
             job(BackupMode::Scheduled, VIDEOS, BackupRetention::Follow),
         );
         let seg = segment(&s.rec, "2026-12-31", "20261231T101500.000Z.mp4");
-        h.offer_segment("jardin", seg);
+        h.offer_segment("jardin", seg, 8);
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(remote(&s).await.is_empty());
         assert!(h.status().borrow().next_pass_ms.is_some());
@@ -3420,7 +3446,7 @@ mod tests {
         .await
         .expect("sending");
         let fresh = segment(&s.rec, "2026-12-31", "20261231T235900.000Z.mp4");
-        assert!(h.offer_segment("jardin", fresh));
+        assert!(h.offer_segment("jardin", fresh, 8));
         passes(&h, 1).await;
         let order: Vec<String> = s
             .target
@@ -3486,7 +3512,7 @@ mod tests {
         .await
         .expect("sending the pictures");
         let fresh = segment(&s.rec, "2026-12-31", "20261231T235900.000Z.mp4");
-        assert!(h.offer_segment("jardin", fresh));
+        assert!(h.offer_segment("jardin", fresh, 8));
         passes(&h, 1).await;
         let order = s.target.order.lock().expect("lock").clone();
         let at = order
@@ -3515,7 +3541,7 @@ mod tests {
             job(BackupMode::Instant, VIDEOS, BackupRetention::Follow),
         );
         // Offered while the catch-up of the first pass takes it too.
-        assert!(h.offer_segment("jardin", seg));
+        assert!(h.offer_segment("jardin", seg, 8));
         passes(&h, 1).await;
         tokio::time::sleep(Duration::from_millis(700)).await;
         assert_eq!(puts_of(&s, "20261231T101500.000Z.mp4").len(), 1);
@@ -3536,7 +3562,7 @@ mod tests {
         for n in 0..SEGMENT_QUEUE + 10 {
             let name = format!("20261231T10{:02}{:02}.000Z.mp4", n / 60, n % 60);
             let p = segment(&s.rec, "2026-12-31", &name);
-            if !h.offer_segment("jardin", p) {
+            if !h.offer_segment("jardin", p, 8) {
                 refused += 1;
             }
         }
@@ -3547,6 +3573,11 @@ mod tests {
             .filter(|e| e.kind == EntryKind::Failed)
             .collect();
         assert_eq!(told.len(), 1, "told once, not per segment: {entries:?}");
+        // Every one still to send is counted, queued or left to the pass.
+        let st = h.status().borrow().clone();
+        assert_eq!(st.pending_files, SEGMENT_QUEUE as u64 + 10, "{st:?}");
+        assert_eq!(st.pending_bytes, 8 * (SEGMENT_QUEUE as u64 + 10));
+        assert!(st.videos_late_since_ms.is_some());
         h.stop().await;
     }
 

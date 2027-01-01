@@ -3,6 +3,7 @@ import { describeError } from '../../api/client'
 import { getBackupActivity } from '../../api/endpoints'
 import { useLive } from '../../data/DataContext'
 import { emptyLog, feed, latest, merge, percent, query, type ActivityItem, type ActivityLog, type FeedLine } from '../../lib/activity'
+import { LATE_SHOWN_MS } from '../../lib/backup'
 import { formatBytes, formatDuration, formatTime } from '../../lib/format'
 import { t } from '../../lib/i18n'
 import { Link } from '../../lib/router'
@@ -107,6 +108,9 @@ function JobNow({ job, camera }: { job: BackupJobActivity; camera: (id: string |
         <p className="text-xs text-muted">{t('backupActivity.nothingNow')}</p>
       )}
       {job.pending_files > 0 && <p className="text-xs text-muted">{t('backupJobs.pending', { files: job.pending_files, size: formatBytes(job.pending_bytes) })}</p>}
+      {job.videos_late_since_ms != null && Date.now() - job.videos_late_since_ms >= LATE_SHOWN_MS && (
+        <p className="text-xs text-warn">{t('backupJobs.videosLate', { duration: formatDuration(Date.now() - job.videos_late_since_ms) })}</p>
+      )}
     </div>
   )
 }

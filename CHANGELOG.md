@@ -365,6 +365,21 @@ précautions) sont sur la page de chaque
   recopiée (merci à wangfu91).
 
 ### Corrections
+- **Sauvegarde en continu : les vidéos ne partaient plus** pendant qu'une
+  passe envoyait autre chose, par exemple les miniatures après un
+  rattrapage vers Google Drive. Les segments attendaient la fin de la
+  passe, et au-delà de 256 en attente ils n'étaient repris qu'à la passe
+  complète du lendemain, sans rien dire. Chaque sauvegarde en continu a
+  maintenant son envoi « direct » : un segment terminé part aussitôt, quoi
+  que fasse la passe (même débit maximal, jamais deux envois du même
+  fichier). Une file d'attente pleine est signalée dans Activité et rattrapée
+  une minute après la passe en cours.
+- **« En attente » dit la vérité** : le nombre compte aussi les vidéos qui
+  attendent d'être envoyées en continu, plus seulement le rattrapage d'une
+  passe complète. La carte de la sauvegarde montre le **retard des vidéos**
+  (« Vidéos à jour » ou « Vidéos en retard de 12 min ») ; au-delà de 30 min,
+  la sauvegarde passe en alerte (cloche, MQTT, webhooks) : la connexion ne
+  suit pas l'enregistrement, ou la destination ne répond pas.
 - **Caméra motorisée et véhicules garés** (signalé par gogui63) : une caméra
   qui tourne (suivi d'une cible, patrouille) puis revient à sa position
   habituelle oubliait la voiture garée et la recomptait comme un nouvel

@@ -2,8 +2,8 @@ import { AlertTriangle, CheckCircle2, CircleDashed, CirclePause, Loader2, MoreHo
 import { useState, type ReactNode } from 'react'
 import { describeError } from '../../api/client'
 import { confirmBackupDeletes, deleteBackupJob, runBackupJob, testBackupJob, verifyBackupJob } from '../../api/endpoints'
-import { jobState, type JobState } from '../../lib/backup'
-import { formatBytes, formatDateTime } from '../../lib/format'
+import { jobState, videoDelay, type JobState } from '../../lib/backup'
+import { formatBytes, formatDateTime, formatDuration } from '../../lib/format'
 import { t } from '../../lib/i18n'
 import type { BackupJobView, BackupsView } from '../../types/api'
 import { Button } from '../ui/Button'
@@ -53,6 +53,7 @@ export function JobCard({ job, now, onView, onEdit, onRestore }: { job: BackupJo
   // Progress of a pass: what is on the backup against what still waits.
   const total = s ? s.sent_bytes + s.pending_bytes : 0
   const progress = s?.running && total > 0 ? Math.round((s.sent_bytes / total) * 100) : null
+  const delay = videoDelay(job, now)
 
   return (
     <li className={`space-y-3 rounded-lg border bg-card p-4 ${job.alert ? 'border-err/50' : 'border-line'}`}>
@@ -72,6 +73,11 @@ export function JobCard({ job, now, onView, onEdit, onRestore }: { job: BackupJo
             {t('backupPage.last', { ago: agoText(s?.last_success_ms, now) })}
             {next && ` · ${t('backupJobs.next', { at: next })}`}
           </p>
+          {delay !== null && (
+            <p className={`text-xs ${delay > 0 ? 'text-warn' : 'text-muted'}`}>
+              {delay > 0 ? t('backupJobs.videosLate', { duration: formatDuration(delay) }) : t('backupJobs.videosUpToDate')}
+            </p>
+          )}
         </div>
       </div>
 
