@@ -120,12 +120,17 @@ $EXTRA"
         find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
         git -C "$ROOT" -c core.autocrlf=false archive "$FROM" | tar -x
         # GitHub's own files, kept here in packaging/github: its workflows,
-        # Dependabot, issue forms and its compose.yaml (published image).
+        # Dependabot, issue and pull request forms, its compose.yaml (published image) and the
+        # skill of the contributors (.claude itself is internal).
         mkdir .github
-        mv packaging/github/workflows packaging/github/dependabot.yml .github/
+        mv packaging/github/workflows packaging/github/dependabot.yml \
+            packaging/github/PULL_REQUEST_TEMPLATE.md .github/
         [ ! -d packaging/github/ISSUE_TEMPLATE ] || mv packaging/github/ISSUE_TEMPLATE .github/
         mv packaging/github/compose.yaml compose.yaml
+        mv packaging/github/skills .github/skills
         rm -rf packaging/github "${INTERNAL[@]}"
+        mkdir .claude
+        mv .github/skills .claude/skills
         git add -A
         # Scripts stay executable (a Windows clone may have lost the bit).
         git ls-files 'scripts/*.sh' 'scripts/*.py' 'packaging/*.sh' 'packaging/**/*.sh' \
@@ -243,7 +248,13 @@ run -e CARGO_BUILD_JOBS -v rnvr-cargo-registry:/usr/local/cargo/registry -v rnvr
     -v "$(host "$WORK/src"):/src" -v "$(host "$WORK/dist"):/out" rust:1-bookworm bash -c '
         set -euo pipefail
         apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake clang >/dev/null
-        cd /src && export CARGO_TARGET_DIR=/target
+        cd /src && export CARGO_TARGET_DIR=/target CARGO_INCREMENTAL=0
+        # The test programs of earlier builds pile up (130 GB in three days
+        # of December 2026, the disk of the PC full): started again beyond 40.
+        if [ "$(du -sm /target/debug 2>/dev/null | cut -f1)" -gt 40000 ] 2>/dev/null; then
+            echo "cache des tests trop gros : vidé"
+            rm -rf /target/debug
+        fi
         # Not in every rust image (1.100): three tries, a download can fail.
         for try in 1 2 3; do
             rustup component add clippy rustfmt >/dev/null 2>&1 && break

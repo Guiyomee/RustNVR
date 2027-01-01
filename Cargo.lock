@@ -3858,7 +3858,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-ai"
-version = "2027.1.1-rc.1"
+version = "2027.1.1-rc.2"
 dependencies = [
  "anthropic",
  "base64 0.23.1",
@@ -3884,7 +3884,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-api"
-version = "2027.1.1-rc.1"
+version = "2027.1.1-rc.2"
 dependencies = [
  "argon2",
  "axum",
@@ -3927,7 +3927,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-app"
-version = "2027.1.1-rc.1"
+version = "2027.1.1-rc.2"
 dependencies = [
  "anyhow",
  "argon2",
@@ -3935,12 +3935,14 @@ dependencies = [
  "bytes",
  "clap",
  "flate2",
+ "futures",
  "jiff",
  "reqwest",
  "ring",
  "rustls",
  "rustnvr-ai",
  "rustnvr-api",
+ "rustnvr-backup",
  "rustnvr-core",
  "rustnvr-discovery",
  "rustnvr-motion",
@@ -3963,8 +3965,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustnvr-backup"
+version = "2027.1.1-rc.2"
+dependencies = [
+ "argon2",
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "futures",
+ "jiff",
+ "object_store",
+ "reqwest",
+ "ring",
+ "rustix",
+ "rustnvr-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "zstd",
+]
+
+[[package]]
 name = "rustnvr-core"
-version = "2027.1.1-rc.1"
+version = "2027.1.1-rc.2"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -3980,7 +4007,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-discovery"
-version = "2027.1.1-rc.1"
+version = "2027.1.1-rc.2"
 dependencies = [
  "base64 0.23.1",
  "futures",
@@ -3998,7 +4025,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-motion"
-version = "2027.1.1-rc.1"
+version = "2027.1.1-rc.2"
 dependencies = [
  "bytes",
  "rustnvr-core",
@@ -4012,8 +4039,9 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-mqtt"
-version = "2027.1.1-rc.1"
+version = "2027.1.1-rc.2"
 dependencies = [
+ "jiff",
  "rumqttc",
  "rustls",
  "rustls-native-certs",
@@ -4026,7 +4054,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-recorder"
-version = "2027.1.1-rc.1"
+version = "2027.1.1-rc.2"
 dependencies = [
  "bytes",
  "jiff",
@@ -4039,7 +4067,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-remote"
-version = "2027.1.1-rc.1"
+version = "2027.1.1-rc.2"
 dependencies = [
  "object_store",
  "russh",
@@ -4053,7 +4081,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-restream"
-version = "2027.1.1-rc.1"
+version = "2027.1.1-rc.2"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -4070,7 +4098,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-storage"
-version = "2027.1.1-rc.1"
+version = "2027.1.1-rc.2"
 dependencies = [
  "rustnvr-core",
  "serde_json",
@@ -4083,7 +4111,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-stream"
-version = "2027.1.1-rc.1"
+version = "2027.1.1-rc.2"
 dependencies = [
  "aes",
  "base64 0.23.1",
@@ -4105,7 +4133,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-testkit"
-version = "2027.1.1-rc.1"
+version = "2027.1.1-rc.2"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -4116,14 +4144,14 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-tflite"
-version = "2027.1.1-rc.1"
+version = "2027.1.1-rc.2"
 dependencies = [
  "libloading",
 ]
 
 [[package]]
 name = "rustnvr-webrtc"
-version = "2027.1.1-rc.1"
+version = "2027.1.1-rc.2"
 dependencies = [
  "bytes",
  "rustnvr-core",
@@ -6367,6 +6395,34 @@ dependencies = [
  "crc32fast",
  "log",
  "simd-adler32",
+]
+
+[[package]]
+name = "zstd"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b04655dc7bf4abd8ebe23dac6bef20fceea52a29ad19e37a4101b3951d7e8b45"
+dependencies = [
+ "zstd-safe",
+]
+
+[[package]]
+name = "zstd-safe"
+version = "7.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df2575690b2a3eccad509fe7898cdde32a5afca06a06449ff4dcfb318c7b7281"
+dependencies = [
+ "zstd-sys",
+]
+
+[[package]]
+name = "zstd-sys"
+version = "2.2.1+zstd.1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2942abde77c8e89708627091e1001f664c8f50e4979ca99d0d30a4ee5f40127"
+dependencies = [
+ "cc",
+ "pkg-config",
 ]
 
 [[package]]

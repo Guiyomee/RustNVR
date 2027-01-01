@@ -672,7 +672,7 @@ impl DetectedObject {
 }
 
 /// A detection event, ongoing (`end_ms` is `None`) or finished.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DetectionEvent {
     /// Database identifier.
     pub id: i64,

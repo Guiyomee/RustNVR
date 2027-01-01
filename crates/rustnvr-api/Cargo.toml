@@ -10,6 +10,7 @@ publish.workspace = true
 axum = { version = "0.8.9", features = ["ws"] }
 argon2 = "0.6.0"
 sha2 = "0.11.1"
+futures.workspace = true
 getrandom = "0.4"
 # Two-step login: TOTP codes (HMAC-SHA1) and the QR code of the secret.
 hmac = "0.13"

@@ -9,8 +9,8 @@ import { Badge } from '../ui/Card'
 import { Modal } from '../ui/Modal'
 import type { CameraPreset } from './CameraForm'
 import { t } from '../../lib/i18n'
+import { INPUT } from '../ui/Field'
 
-const inputCls = 'h-9 w-full rounded-md border border-line bg-bg-2 px-3 text-sm outline-none focus:border-accent disabled:opacity-60'
 
 function streamLabel(s: FoundStream): string {
   const size = s.width && s.height ? ` · ${formatResolution(s.width, s.height)}` : ''
@@ -62,11 +62,11 @@ function DevicePanel({ device, onChoose }: { device: FoundDevice; onChoose: (p: 
       <div className="grid gap-2 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
         <label className="text-xs text-muted">
           {t('common.username')}
-          <input className={`${inputCls} mt-1`} value={username} autoComplete="off" onChange={(e) => setUsername(e.target.value)} />
+          <input className={`${INPUT} mt-1`} value={username} autoComplete="off" onChange={(e) => setUsername(e.target.value)} />
         </label>
         <label className="text-xs text-muted">
           {t('common.password')}
-          <input className={`${inputCls} mt-1`} type="password" value={password} autoComplete="new-password" onChange={(e) => setPassword(e.target.value)} />
+          <input className={`${INPUT} mt-1`} type="password" value={password} autoComplete="new-password" onChange={(e) => setPassword(e.target.value)} />
         </label>
         <Button icon={<Search className="size-4" />} disabledReason={busy ? t('discoveryDialog.lookingForTheStreamsUp') : null} onClick={() => void find()}>
           {busy ? t('discoveryDialog.looking') : t('discoveryDialog.findTheStreams')}
@@ -88,7 +88,7 @@ function DevicePanel({ device, onChoose }: { device: FoundDevice; onChoose: (p: 
             <>
               <label className="block text-xs text-muted">
                 {t('discoveryDialog.cameraName')}
-                <input className={`${inputCls} mt-1`} value={name} onChange={(e) => setName(e.target.value)} />
+                <input className={`${INPUT} mt-1`} value={name} onChange={(e) => setName(e.target.value)} />
               </label>
               <fieldset className="space-y-1">
                 <legend className="text-xs font-medium text-muted">{t('discoveryDialog.mainStreamRecorded')}</legend>
@@ -167,9 +167,9 @@ export function DiscoveryDialog({ open, onClose, onChoose }: { open: boolean; on
       <div className="space-y-4">
         <p className="text-sm text-muted">{t('discoveryDialog.rustNVRLooksForONVIFCameras')}</p>
         <div className="flex flex-wrap items-end gap-2">
-          <label className="min-w-56 flex-1 text-xs text-muted">
+          <label className="min-w-[min(14rem,100%)] flex-1 text-xs text-muted">
             {t('discoveryDialog.network')}
-            <input className={`${inputCls} mt-1`} value={network} placeholder={t('discoveryDialog.automaticRustNVRs24EG')} onChange={(e) => setNetwork(e.target.value)} />
+            <input className={`${INPUT} mt-1`} value={network} placeholder={t('discoveryDialog.automaticRustNVRs24EG')} onChange={(e) => setNetwork(e.target.value)} />
           </label>
           <Button variant="primary" icon={<Radar className="size-4" />} disabledReason={busy ? t('discoveryDialog.searching5S') : null} onClick={() => void run()}>
             {busy ? t('discoveryDialog.searching') : t('discoveryDialog.search')}

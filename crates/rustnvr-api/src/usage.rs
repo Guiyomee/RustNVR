@@ -39,6 +39,9 @@ pub(crate) struct Sample {
     /// Whole machine: processor (% of all cores), memory in use.
     pub host_cpu: Option<f64>,
     pub host_mem: Option<f64>,
+    /// Interface of the default route: received and sent, kbit/s.
+    pub net_rx: Option<f64>,
+    pub net_tx: Option<f64>,
     /// Bit rate received per camera, kbit/s.
     pub kbps: HashMap<CameraId, f64>,
 }
@@ -78,6 +81,8 @@ struct ScopeAcc {
     gpu: Acc,
     host_cpu: Acc,
     host_mem: Acc,
+    net_rx: Acc,
+    net_tx: Acc,
 }
 
 /// Measures the cameras' processes and threads, and adds samples up by
@@ -126,6 +131,12 @@ impl UsageSampler {
         }
         if let Some(v) = sample.host_mem {
             server.host_mem.push(v);
+        }
+        if let Some(v) = sample.net_rx {
+            server.net_rx.push(v);
+        }
+        if let Some(v) = sample.net_tx {
+            server.net_tx.push(v);
         }
         if !sample.kbps.is_empty() {
             server.kbps.push(sample.kbps.values().sum());
@@ -207,6 +218,8 @@ impl UsageSampler {
                 gpu: a.gpu.get(),
                 host_cpu: a.host_cpu.get(),
                 host_mem: a.host_mem.get(),
+                net_rx: a.net_rx.get(),
+                net_tx: a.net_tx.get(),
                 ai_count: 0,
                 ai_ms: 0.0,
             })
@@ -293,6 +306,11 @@ pub(crate) struct UsagePoint {
     host_cpu: Option<[f64; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     host_mem: Option<[f64; 2]>,
+    /// Interface of the default route: received, sent (kbit/s).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    net_rx: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    net_tx: Option<[f64; 2]>,
     /// Analyses of the object recognition, and their total time (ms).
     ai_count: u32,
     ai_ms: f64,
@@ -373,7 +391,7 @@ pub(crate) async fn usage(
 fn group(rows: Vec<UsageMinute>, step: i64) -> Vec<UsageSeries> {
     #[derive(Default)]
     struct Bucket {
-        sums: [(f64, f64, u32); 6],
+        sums: [(f64, f64, u32); 8],
         ai_count: u32,
         ai_ms: f64,
     }
@@ -385,7 +403,9 @@ fn group(rows: Vec<UsageMinute>, step: i64) -> Vec<UsageSeries> {
             .or_default()
             .entry(t)
             .or_default();
-        let measures = [r.cpu, r.mem, r.kbps, r.gpu, r.host_cpu, r.host_mem];
+        let measures = [
+            r.cpu, r.mem, r.kbps, r.gpu, r.host_cpu, r.host_mem, r.net_rx, r.net_tx,
+        ];
         for (slot, m) in b.sums.iter_mut().zip(measures) {
             if let Some(m) = m {
                 slot.0 += m.mean;
@@ -419,6 +439,8 @@ fn group(rows: Vec<UsageMinute>, step: i64) -> Vec<UsageSeries> {
                         gpu: v(3),
                         host_cpu: v(4),
                         host_mem: v(5),
+                        net_rx: v(6),
+                        net_tx: v(7),
                         ai_count: b.ai_count,
                         ai_ms: b.ai_ms,
                     }
@@ -442,6 +464,8 @@ mod tests {
         let sample = |cpu: f64, kbps: f64| Sample {
             service_cpu: Some(cpu),
             host_cpu: Some(cpu / 4.0),
+            net_rx: Some(kbps * 2.0),
+            net_tx: Some(kbps / 10.0),
             kbps: HashMap::from([(cam("usage-garage"), kbps)]),
             ..Sample::default()
         };
@@ -462,6 +486,20 @@ mod tests {
             Some(MeanPeak {
                 mean: 2000.0,
                 peak: 3000.0
+            })
+        );
+        assert_eq!(
+            server.net_rx,
+            Some(MeanPeak {
+                mean: 4000.0,
+                peak: 6000.0
+            })
+        );
+        assert_eq!(
+            server.net_tx,
+            Some(MeanPeak {
+                mean: 200.0,
+                peak: 300.0
             })
         );
         assert_eq!(server.mem, None);
@@ -493,6 +531,7 @@ mod tests {
             minute_ms,
             scope: scope.into(),
             cpu,
+            net_rx: cpu,
             ai_count: 1,
             ai_ms: 100.0,
             ..UsageMinute::default()
@@ -510,6 +549,8 @@ mod tests {
         assert_eq!(series[0].camera, None);
         assert_eq!(series[0].points.len(), 2);
         assert_eq!(series[0].points[0].cpu, Some([20.0, 50.0]));
+        assert_eq!(series[0].points[0].net_rx, Some([20.0, 50.0]));
+        assert_eq!(series[0].points[0].net_tx, None);
         assert_eq!(series[0].points[0].ai_count, 2);
         assert_eq!(series[1].camera.as_deref(), Some("garage"));
         assert_eq!(series[1].points[0].cpu, None);

@@ -99,7 +99,7 @@ FROM debian:trixie-slim
 # /data from the interface).
 ARG TARGETARCH
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg ca-certificates tzdata pci.ids mesa-va-drivers libusb-1.0-0 \
+    && apt-get install -y --no-install-recommends ffmpeg rclone ca-certificates tzdata pci.ids mesa-va-drivers libusb-1.0-0 \
     && if [ "$TARGETARCH" = amd64 ]; then \
          apt-get install -y --no-install-recommends intel-media-va-driver i965-va-driver ocl-icd-libopencl1; \
        fi \

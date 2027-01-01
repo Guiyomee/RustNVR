@@ -312,9 +312,147 @@ impl MemInfo {
     }
 }
 
+/// Interface of the default route in `/proc/net/route` (destination
+/// `00000000`): the one with the lowest metric when there are several.
+pub fn default_route_interface(route: &str) -> Option<String> {
+    route
+        .lines()
+        .skip(1)
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let (iface, dest, metric) = (f.first()?, f.get(1)?, f.get(6)?);
+            (*dest == "00000000").then(|| (metric.parse::<u64>().unwrap_or(u64::MAX), *iface))
+        })
+        .min_by_key(|(metric, _)| *metric)
+        .map(|(_, iface)| iface.to_owned())
+}
+
+/// Bytes received and sent by interface `name`, from `/proc/net/dev`.
+pub fn interface_bytes(dev: &str, name: &str) -> Option<(u64, u64)> {
+    dev.lines().skip(2).find_map(|l| {
+        let (iface, rest) = l.split_once(':')?;
+        if iface.trim() != name {
+            return None;
+        }
+        let f: Vec<&str> = rest.split_whitespace().collect();
+        Some((f.first()?.parse().ok()?, f.get(8)?.parse().ok()?))
+    })
+}
+
+/// Byte counters of the network interface of the default route.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetSample {
+    /// Interface name (`eth0`, `ens18`…).
+    pub interface: String,
+    /// Bytes received since the interface came up.
+    pub rx_bytes: u64,
+    /// Bytes sent since the interface came up.
+    pub tx_bytes: u64,
+    /// When they were read.
+    pub at: Instant,
+}
+
+impl NetSample {
+    /// Reads the counters; `None` without a default route (no network).
+    pub fn read() -> Option<Self> {
+        let route = std::fs::read_to_string("/proc/net/route").ok()?;
+        let interface = default_route_interface(&route)?;
+        let dev = std::fs::read_to_string("/proc/net/dev").ok()?;
+        let (rx_bytes, tx_bytes) = interface_bytes(&dev, &interface)?;
+        Some(Self {
+            interface,
+            rx_bytes,
+            tx_bytes,
+            at: Instant::now(),
+        })
+    }
+
+    /// Received and sent bit rates since `before`, kbit/s; `None` when the
+    /// interface changed or a counter went back (interface restarted).
+    pub fn kbps_since(&self, before: &NetSample) -> Option<(f64, f64)> {
+        if self.interface != before.interface {
+            return None;
+        }
+        let secs = self.at.checked_duration_since(before.at)?.as_secs_f64();
+        if secs <= 0.0 {
+            return None;
+        }
+        let rx = self.rx_bytes.checked_sub(before.rx_bytes)?;
+        let tx = self.tx_bytes.checked_sub(before.tx_bytes)?;
+        let kbps = |b: u64| b as f64 * 8.0 / secs / 1000.0;
+        Some((kbps(rx), kbps(tx)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ROUTE: &str = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n\
+        wlan0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n\
+        docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n\
+        eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n";
+
+    #[test]
+    fn default_route_picks_lowest_metric() {
+        assert_eq!(default_route_interface(ROUTE).as_deref(), Some("eth0"));
+    }
+
+    #[test]
+    fn no_default_route_gives_none() {
+        let only_local = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\n\
+            docker0\t000011AC\t00000000\t0001\t0\t0\t0\n";
+        assert_eq!(default_route_interface(only_local), None);
+        assert_eq!(default_route_interface(""), None);
+    }
+
+    #[test]
+    fn interface_bytes_reads_rx_and_tx() {
+        let dev = "Inter-|   Receive                                                |  Transmit\n \
+            face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n    \
+            lo: 5 1 0 0 0 0 0 0 5 1 0 0 0 0 0 0\n  \
+            eth0:1000 10 0 0 0 0 0 0 2000 20 0 0 0 0 0 0\n";
+        assert_eq!(interface_bytes(dev, "eth0"), Some((1000, 2000)));
+        assert_eq!(interface_bytes(dev, "wlan0"), None);
+    }
+
+    fn net(interface: &str, rx: u64, tx: u64, at: Instant) -> NetSample {
+        NetSample {
+            interface: interface.into(),
+            rx_bytes: rx,
+            tx_bytes: tx,
+            at,
+        }
+    }
+
+    #[test]
+    fn kbps_since_computes_both_ways() {
+        let t0 = Instant::now();
+        let t1 = t0 + std::time::Duration::from_secs(1);
+        let (rx, tx) = net("eth0", 125_000, 12_500, t1)
+            .kbps_since(&net("eth0", 0, 0, t0))
+            .expect("rates");
+        assert!((rx - 1000.0).abs() < 1e-9);
+        assert!((tx - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn kbps_since_skips_a_counter_going_back() {
+        let t0 = Instant::now();
+        let t1 = t0 + std::time::Duration::from_secs(2);
+        assert_eq!(
+            net("eth0", 10, 10, t1).kbps_since(&net("eth0", 50, 0, t0)),
+            None
+        );
+        assert_eq!(
+            net("eth1", 90, 90, t1).kbps_since(&net("eth0", 50, 0, t0)),
+            None
+        );
+        assert_eq!(
+            net("eth0", 90, 90, t0).kbps_since(&net("eth0", 50, 0, t0)),
+            None
+        );
+    }
 
     #[test]
     fn parses_cpu_line() {

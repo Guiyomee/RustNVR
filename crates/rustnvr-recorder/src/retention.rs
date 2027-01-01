@@ -48,6 +48,8 @@ pub struct RetentionReport {
     pub kept_bytes: u64,
     /// Files that could not be deleted.
     pub errors: Vec<String>,
+    /// The segments deleted (backups delete them too).
+    pub removed: Vec<PathBuf>,
 }
 
 /// Periods of recordings the user protected: never deleted, whatever the
@@ -160,6 +162,7 @@ pub fn free_space(root: &Path, bytes: u64, protected: &Protected) -> RetentionRe
             Ok(()) => {
                 report.deleted += 1;
                 report.freed_bytes += seg.bytes;
+                report.removed.push(seg.path.clone());
                 if let Some(dir) = seg.path.parent() {
                     touched_dirs.push(dir.to_owned());
                 }
@@ -229,6 +232,7 @@ fn enforce_dirs(
             Ok(()) => {
                 report.deleted += 1;
                 report.freed_bytes += seg.bytes;
+                report.removed.push(seg.path.clone());
                 total -= seg.bytes;
                 if let Some(dir) = seg.path.parent() {
                     touched_dirs.push(dir.to_owned());
@@ -249,6 +253,36 @@ fn enforce_dirs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_lists_removed_paths() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let r = dir.path();
+        let day = 86_400_000i64;
+        let now_ms = 40 * day;
+        let name = |ms: i64| {
+            let t = jiff::Timestamp::from_millisecond(ms).expect("ts");
+            t.strftime("%Y%m%dT%H%M%S.000Z.mp4").to_string()
+        };
+        let old = touch(r, "a", "d1", &name(now_ms - 10 * day), 10);
+        let kept_protected = touch(r, "a", "d1", &name(now_ms - 9 * day), 10);
+        let recent = touch(r, "a", "d2", &name(now_ms - day / 2), 10);
+        let policy = RetentionPolicy {
+            max_age: Some(Duration::from_secs(5 * 86_400)),
+            max_bytes: None,
+        };
+        let protected = Protected {
+            ranges: vec![("a".to_owned(), now_ms - 9 * day, now_ms - 9 * day + 1)],
+            segment_ms: 60_000,
+            everything: false,
+        };
+        let now = UNIX_EPOCH + Duration::from_millis(now_ms as u64);
+        let rep = enforce(r, &policy, now, &protected);
+        assert_eq!(rep.removed, vec![old.clone()]);
+        assert!(!old.exists() && kept_protected.exists() && recent.exists());
+        let freed = free_space(r, 1, &Protected::default());
+        assert_eq!(freed.removed, vec![kept_protected]);
+    }
 
     fn touch(root: &Path, cam: &str, day: &str, name: &str, len: usize) -> PathBuf {
         let dir = root.join(cam).join(day);

@@ -12,6 +12,7 @@ import { Topbar } from './Topbar'
 import { WhatsNewProvider } from '../whatsnew/WhatsNew'
 import { t } from '../../lib/i18n'
 import { UnsavedDialog } from '../ui/Unsaved'
+import { Toaster } from '../ui/Toaster'
 
 function DemoBanner() {
   return (
@@ -122,6 +123,20 @@ function UpdateBanner() {
   )
 }
 
+function BackupBanner() {
+  const problems = useLive((s) => s.system?.backup_problems)
+  if (!problems?.length) return null
+  return (
+    <div role="alert" className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 border-b border-err/40 bg-err/10 px-4 py-1.5 text-center text-xs text-err">
+      <ShieldAlert className="size-4 shrink-0" aria-hidden />
+      {t('appLayout.backupProblem')} {problems.map((p) => p.name).join(', ')}
+      <Link to="/backup" className="font-medium underline">
+        {t('appLayout.backupProblemLink')}
+      </Link>
+    </div>
+  )
+}
+
 /** What everyone must know, over every page (and on the desktop). */
 export function Banners() {
   const { mode } = useData()
@@ -130,6 +145,7 @@ export function Banners() {
   ) : (
     <>
       <RestartBanner />
+      <BackupBanner />
       <UpdateBanner />
       <PausedBanner />
       <NoAuthBanner />
@@ -151,6 +167,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
         <main className="mx-auto w-full max-w-[1920px] flex-1 p-4 pb-24 lg:p-6">{children}</main>
       </div>
       <MobileNav onMore={() => setMobileOpen(true)} />
+      <Toaster />
       <UnsavedDialog />
     </div>
   )

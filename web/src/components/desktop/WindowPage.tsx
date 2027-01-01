@@ -64,7 +64,7 @@ export function WindowPage({ children }: { children: ReactNode }) {
         muted.forEach((v) => (v.muted = true))
         timer = window.setTimeout(() => {
           // Something being typed is never lost: the page stays as it is.
-          if (isLive(windowOf(currentHref)) && !hasUnsaved() && !document.querySelector('dialog[open]')) setAsleep(true)
+          if (isLive(currentHref.split('?')[0] ?? '/') && !hasUnsaved() && !document.querySelector('dialog[open]')) setAsleep(true)
           else document.querySelectorAll('video').forEach((v) => v.pause())
         }, HIDDEN_AFTER_MS)
       }

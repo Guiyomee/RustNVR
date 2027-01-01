@@ -271,7 +271,7 @@ fn role_name(role: &str) -> &'static str {
 }
 
 /// Compares without short-circuiting on the first differing byte.
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -986,12 +986,26 @@ fn refused_to_tokens(path: &str) -> Option<&'static str> {
     };
     if path.starts_with("/api/v1/auth/") || path.starts_with("/api/v1/users") {
         Some("un jeton d'API ne peut pas gérer les comptes, les mots de passe ni les jetons")
-    } else if under("/api/v1/backup") {
+    } else if under("/api/v1/backup")
+        || under("/api/v1/backups")
+        || under("/api/v1/restore")
+        || under("/api/v1/vault")
+    {
+        // Backup jobs, restoring, receiving: where the recordings and the
+        // configuration go, and what replaces them. (The routes of the
+        // senders of backups never get here: their origin code is checked
+        // by the route, see `require_auth`.)
         Some(
             "un jeton d'API ne peut ni faire ni restaurer de sauvegarde : elle contient tous les mots de passe",
         )
     } else if path == "/api/v1/updates/install" {
         Some("un jeton d'API ne peut pas installer de version")
+    } else if path == "/api/v1/rclone/install" {
+        Some("un jeton d'API ne peut pas installer de programme")
+    } else if under("/api/v1/rclone") {
+        Some(
+            "un jeton d'API ne peut pas régler les services en ligne : ils reçoivent les sauvegardes",
+        )
     } else {
         None
     }
@@ -1212,8 +1226,10 @@ pub(crate) async fn require_auth(
         )
         .into_response();
     }
-    // The container health check, with or without accounts.
-    if path == HEALTH_PATH {
+    // The container health check, with or without accounts; and the routes
+    // of the senders of backups, which check the token of their origin
+    // themselves (it opens nothing else).
+    if path == HEALTH_PATH || crate::vault::sender_route(&path) {
         return next.run(req).await;
     }
     if path.starts_with("/api/") && foreign_host(&state, &req) {
@@ -2456,12 +2472,23 @@ mod tests {
             "/api/v1/backup/restore",
             "/api/v1/backup/auto/run",
             "/api/v1/updates/install",
+            "/api/v1/rclone/install",
+            "/api/v1/rclone/remotes/drive",
+            "/api/v1/backups",
+            "/api/v1/backups/jobs/nas/run",
+            "/api/v1/restore/open",
+            "/api/v1/vault/origins",
             "/api/v1/users/anne",
             "/api/v1/auth/tokens",
         ] {
             assert!(refused_to_tokens(path).is_some(), "{path}");
         }
-        for path in ["/api/v1/updates", "/api/v1/cameras", "/api/v1/mcp"] {
+        for path in [
+            "/api/v1/updates",
+            "/api/v1/cameras",
+            "/api/v1/mcp",
+            "/api/v1/backupsx",
+        ] {
             assert!(refused_to_tokens(path).is_none(), "{path}");
         }
         assert!(admin_only_read("/api/v1/ai"));

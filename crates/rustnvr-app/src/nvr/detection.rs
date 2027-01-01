@@ -2471,6 +2471,8 @@ impl NvrView for MqttBridge {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .is_empty(),
+                backup_problem: shared.backup_jobs.problem(),
+                last_backup_ms: shared.backup_jobs.last_success_ms(),
                 detection_paused: shared
                     .engine
                     .detection_paused
@@ -2668,6 +2670,19 @@ impl NvrView for MqttBridge {
             set_detection_paused(&shared, paused)
                 .await
                 .map_err(|e| e.to_string())
+        })
+    }
+
+    fn run_backups(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let shared = self.0.upgrade().ok_or("NVR arrêté")?;
+            match shared.backup_jobs.run_all() {
+                0 => Err("aucune sauvegarde activée".to_owned()),
+                n => {
+                    tracing::info!(jobs = n, "backups started from MQTT");
+                    Ok(())
+                }
+            }
         })
     }
 

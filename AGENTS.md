@@ -1,7 +1,9 @@
 # AGENTS.md
 
 Guidance for AI coding agents (and people) working on RustNVR. Read
-[CONTRIBUTING.md](CONTRIBUTING.md) too: how pull requests are handled.
+[CONTRIBUTING.md](CONTRIBUTING.md) too: how pull requests are handled. The
+method, from the idea to the pull request, is in
+.claude/skills/rustnvr-contribute/SKILL.md (in the GitHub repository).
 
 RustNVR is a low-CPU network video recorder in Rust. RTSP H.264/H.265 (+ AAC)
 streams are written to fragmented MP4 **without decoding or re-encoding** the

@@ -56,6 +56,18 @@ pub struct CapabilitiesDto {
     pub users: bool,
     /// Backup and restore of the configuration (`/backup`).
     pub backup: bool,
+    /// Backup jobs (`/backups`): recordings, pictures, database and
+    /// configuration copied to a folder or an S3 bucket.
+    pub backup_jobs: bool,
+    /// Restoring from a backup job or any backup (`/restore`): the
+    /// configuration, the database, recordings and pictures.
+    pub restore: bool,
+    /// rclone works on the server: backups to online services (Google
+    /// Drive, OneDrive…) configured from the interface (`/rclone`).
+    pub rclone: bool,
+    /// Backups of other RustNVR are received (`/vault`), and their videos
+    /// consulted as read-only cameras.
+    pub vault: bool,
     /// Pan, tilt, zoom and presets of motorised cameras (ONVIF PTZ,
     /// `/cameras/{id}/ptz`), for the cameras with `ptz: true`.
     pub ptz: bool,
@@ -134,12 +146,29 @@ pub struct SystemDto {
     pub restart_needed: bool,
     /// A configuration backup was restored: restart the server to use it.
     pub config_restored: bool,
+    /// Backup jobs in alert (Paramètres → Sauvegarde): name, why.
+    pub backup_problems: Vec<StorageProblemDto>,
     /// A newer version was published on the watched repository.
     pub update_available: Option<String>,
     /// Graphics cards of the machine (Linux), and whether RustNVR may use them.
     pub gpus: Vec<GpuDto>,
     /// H.264 conversions on the graphics card (`live.hwaccel`).
     pub hwaccel: HwAccelDto,
+    /// Traffic of the network interface of the default route; `None`
+    /// without one, or before the second sample.
+    pub network: Option<NetworkDto>,
+}
+
+/// Bit rates of the network interface of the default route (the whole
+/// machine, or the container under Docker), over the last 2 s.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct NetworkDto {
+    /// Interface name (`eth0`, `ens18`…).
+    pub interface: String,
+    /// Received, kbit/s.
+    pub rx_kbps: f64,
+    /// Sent, kbit/s.
+    pub tx_kbps: f64,
 }
 
 /// State of the H.264 conversions on the graphics card.
@@ -380,6 +409,9 @@ pub struct CameraDto {
     /// An ONVIF service is configured: the interface offers pan, tilt, zoom
     /// and presets (`GET /cameras/{id}/ptz` says whether the camera has them).
     pub ptz: bool,
+    /// A copy received from another RustNVR (name of its origin): read-only,
+    /// no live view, no detection, no recording here.
+    pub received_from: Option<String>,
 }
 
 /// Motion detection state of a camera.

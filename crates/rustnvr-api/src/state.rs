@@ -5,7 +5,7 @@ use crate::dto::{
     CameraDto, CameraEditDto, CameraStatus, MotionDto, RecorderStatsDto, StorageDto,
     StreamStatsDto, SystemDto,
 };
-use crate::sysinfo::{CpuTimes, GroupSample, MemInfo, ProcSample};
+use crate::sysinfo::{CpuTimes, GroupSample, MemInfo, NetSample, ProcSample};
 use crate::transcode::{LiveSettings, Transcoders};
 use rustnvr_core::config::{
     LOCAL_DESTINATION, RecordMode, RemoteConfig, RetentionConfig, RtspTransport,
@@ -63,6 +63,8 @@ pub struct CameraSource {
     pub recorders: Vec<Arc<RecorderMetrics>>,
     /// Destinations this camera records to (empty when recording is disabled).
     pub record_destinations: Vec<String>,
+    /// The origin this received camera is a copy of (`None`: a local camera).
+    pub received_from: Option<String>,
     /// Continuous or motion-triggered recording.
     pub record_mode: RecordMode,
     /// Per-camera retention.
@@ -107,6 +109,8 @@ pub struct DestinationInfo {
     pub require_mount: bool,
     /// Added from the interface (editable).
     pub managed: bool,
+    /// A backup received from another RustNVR (read-only consultation).
+    pub received: bool,
     /// Retention limits.
     pub retention: RetentionConfig,
     /// S3 or SFTP upload settings (the root is then the local outbox).
@@ -170,6 +174,8 @@ pub(crate) struct Live {
     pub rates: HashMap<CameraId, (f32, u32)>,
     /// Graphics cards, with how busy they were.
     pub gpus: Vec<crate::dto::GpuDto>,
+    /// Traffic of the interface of the default route.
+    pub network: Option<crate::dto::NetworkDto>,
 }
 
 /// State shared by all request handlers.
@@ -212,6 +218,8 @@ pub struct ApiState {
     timelapse_jobs: Mutex<HashMap<(String, String), crate::timelapse::Job>>,
     /// Whether FFmpeg could be started (snapshots and motion detection need it).
     pub(crate) ffmpeg_available: OnceLock<bool>,
+    /// Whether rclone works (found again once installed from the interface).
+    pub(crate) rclone_available: std::sync::atomic::AtomicBool,
     /// Object recognition provider, when one is configured.
     pub(crate) ai_provider: RwLock<Option<String>>,
     /// Last check for new versions.
@@ -252,6 +260,8 @@ pub struct ApiState {
     storage_problems: RwLock<Vec<(String, String)>>,
     /// A configuration backup was restored since startup.
     config_restored: std::sync::atomic::AtomicBool,
+    /// Backup jobs in alert: name, why.
+    backup_problems: RwLock<Vec<(String, String)>>,
     /// `storage.default_destination`.
     default_destination: RwLock<String>,
     /// H.264 conversions on the graphics card: state shown, card in use.
@@ -271,6 +281,8 @@ pub struct ApiState {
     mcp: RwLock<rustnvr_core::config::McpConfig>,
     /// Pictures being made for the MCP server (FFmpeg): a few at a time.
     pub(crate) mcp_pictures: tokio::sync::Semaphore,
+    /// The receiver of backups ([`ApiState::set_vault`]).
+    pub(crate) vault: crate::vault::SharedVault,
 }
 
 impl ApiState {
@@ -290,6 +302,7 @@ impl ApiState {
                 root: recordings_dir.clone(),
                 require_mount: false,
                 managed: false,
+                received: false,
                 retention: RetentionConfig::default(),
                 remote: None,
                 upload: None,
@@ -318,6 +331,7 @@ impl ApiState {
             journeys: RwLock::new(rustnvr_core::journey::JourneySettings::default()),
             timelapse_jobs: Mutex::new(HashMap::new()),
             ffmpeg_available: OnceLock::new(),
+            rclone_available: std::sync::atomic::AtomicBool::new(false),
             ai_provider: RwLock::new(None),
             updates: RwLock::new(crate::dto::UpdateStatus {
                 current: rustnvr_core::release_version().to_owned(),
@@ -340,6 +354,7 @@ impl ApiState {
             low_space: RwLock::new(Vec::new()),
             storage_problems: RwLock::new(Vec::new()),
             config_restored: std::sync::atomic::AtomicBool::new(false),
+            backup_problems: RwLock::new(Vec::new()),
             default_destination: RwLock::new(LOCAL_DESTINATION.to_owned()),
             hw: RwLock::new((crate::dto::HwAccelDto::default(), None)),
             hw_cards: Mutex::new(Vec::new()),
@@ -348,6 +363,7 @@ impl ApiState {
             detection_paused: std::sync::atomic::AtomicBool::new(false),
             mcp: RwLock::new(rustnvr_core::config::McpConfig::default()),
             mcp_pictures: tokio::sync::Semaphore::new(crate::mcp::MAX_PICTURES),
+            vault: crate::vault::SharedVault::default(),
         })
     }
 
@@ -661,6 +677,12 @@ impl ApiState {
         let _ = self.ffmpeg_available.set(available);
     }
 
+    /// Records whether rclone works (backups to online services).
+    pub fn set_rclone_available(&self, available: bool) {
+        self.rclone_available
+            .store(available, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Records the result of a check for new versions.
     pub fn set_update_status(&self, status: crate::dto::UpdateStatus) {
         *self.updates.write().unwrap_or_else(|e| e.into_inner()) = status;
@@ -747,6 +769,15 @@ impl ApiState {
         self.low_space_percent.load(Ordering::Relaxed)
     }
 
+    /// Records the backup jobs in alert: name, why (banner and
+    /// notifications of the interface).
+    pub fn set_backup_problems(&self, problems: Vec<(String, String)>) {
+        *self
+            .backup_problems
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = problems;
+    }
+
     /// Records that a configuration backup was restored: the server must be
     /// restarted to use it.
     pub fn set_config_restored(&self) {
@@ -765,6 +796,11 @@ impl ApiState {
     /// Records the destinations short of space (shown by `GET /system`).
     pub fn set_low_space(&self, names: Vec<String>) {
         *self.low_space.write().unwrap_or_else(|e| e.into_inner()) = names;
+    }
+
+    pub(crate) fn rclone_ok(&self) -> bool {
+        self.rclone_available
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub(crate) fn ffmpeg_ok(&self) -> bool {
@@ -805,6 +841,15 @@ impl ApiState {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// The storage destinations of this server: [`Self::destinations`]
+    /// without those of the backups received from other RustNVR (never in
+    /// the storage figures or settings).
+    pub fn local_destinations(&self) -> Vec<DestinationInfo> {
+        let mut all = self.destinations();
+        all.retain(|d| !d.received);
+        all
     }
 
     /// Records the destination used by default (`storage.default_destination`).
@@ -913,12 +958,23 @@ impl ApiState {
                 .collect(),
             restart_needed: self.exe.as_ref().is_some_and(ExeIdentity::replaced),
             config_restored: self.config_restored.load(Ordering::Relaxed),
+            backup_problems: self
+                .backup_problems
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .map(|(name, problem)| crate::dto::StorageProblemDto {
+                    name: name.clone(),
+                    problem: problem.clone(),
+                })
+                .collect(),
             update_available: {
                 let u = self.updates.read().unwrap_or_else(|e| e.into_inner());
                 u.latest.clone().filter(|_| u.available)
             },
             gpus: live.gpus.clone(),
             hwaccel: self.hwaccel_dto(),
+            network: live.network.clone(),
         }
     }
 
@@ -989,6 +1045,7 @@ impl ApiState {
             record_audio: c.record_audio,
             privacy_masks: c.privacy_masks.clone(),
             ptz: c.ptz,
+            received_from: c.received_from.clone(),
             audio: None,
             // Totals over all destinations.
             recorder: (!c.recorders.is_empty()).then(|| {
@@ -1105,6 +1162,7 @@ pub(crate) async fn run_sampler(state: Arc<ApiState>) {
     let mut proc = ProcSample::read();
     let mut group = GroupSample::read();
     let mut gpus = crate::gpu::GpuSampler::default();
+    let mut net = NetSample::read();
     let mut prev: HashMap<CameraId, (Instant, u64, u64)> = HashMap::new();
     let mut usage = crate::usage::UsageSampler::default();
     let mut purged: Option<Instant> = None;
@@ -1119,6 +1177,7 @@ pub(crate) async fn run_sampler(state: Arc<ApiState>) {
         let memory = MemInfo::read();
         let group_now = GroupSample::read();
         let gpus_now = gpus.sample();
+        let net_now = NetSample::read();
         // A card given to RustNVR after its start (or back after a failed
         // test): the conversions are tested on it, without a restart.
         if state.hw_retest_due(&usable_cards(&gpus_now)) {
@@ -1166,6 +1225,14 @@ pub(crate) async fn run_sampler(state: Arc<ApiState>) {
         live.memory = memory;
         live.rates = rates;
         live.gpus = gpus_now;
+        live.network = match (&net_now, &net) {
+            (Some(n), Some(p)) => n.kbps_since(p).map(|(rx, tx)| crate::dto::NetworkDto {
+                interface: n.interface.clone(),
+                rx_kbps: rx,
+                tx_kbps: tx,
+            }),
+            _ => None,
+        };
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
         let sample = crate::usage::Sample {
             // The time of a child is counted when it ends: a burst (the
@@ -1182,6 +1249,8 @@ pub(crate) async fn run_sampler(state: Arc<ApiState>) {
                 .map(f64::from),
             host_cpu: live.cpu_percent.map(f64::from),
             host_mem: live.memory.map(|m| m.used_bytes as f64),
+            net_rx: live.network.as_ref().map(|n| n.rx_kbps),
+            net_tx: live.network.as_ref().map(|n| n.tx_kbps),
             kbps: live
                 .rates
                 .iter()
@@ -1210,6 +1279,7 @@ pub(crate) async fn run_sampler(state: Arc<ApiState>) {
         cpu = cpu_now;
         proc = proc_now;
         group = group_now;
+        net = net_now;
     }
 }
 

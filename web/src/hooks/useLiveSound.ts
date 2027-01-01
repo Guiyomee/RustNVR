@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { useStoredFlag } from './useUi'
 
 /**
@@ -7,11 +7,19 @@ import { useStoredFlag } from './useUi'
  * only play a sound once the page was clicked or typed in: a page opened
  * from a link or reloaded starts muted, and the sound comes with the next
  * click. The sound button carries `data-live-sound` and calls `toggle`.
+ * With `forced`, the sound follows it instead (the control center's grid
+ * says which cameras are heard). With `start`, the sound starts so and
+ * the viewer's choice is not kept (the large view of the control center
+ * starts as its tile in the grid).
  */
-export function useLiveSound(videoRef: RefObject<HTMLVideoElement | null>, talking: boolean) {
-  const [soundOn, setSoundOn] = useStoredFlag('rustnvr.liveSound', true)
+export function useLiveSound(videoRef: RefObject<HTMLVideoElement | null>, talking: boolean, forced?: boolean, start?: boolean) {
+  const [storedOn, setStoredOn] = useStoredFlag('rustnvr.liveSound', true)
+  const [localOn, setLocalOn] = useState(start ?? true)
+  const own = useRef(start !== undefined).current
+  const soundOn = own ? localOn : storedOn
+  const setSoundOn = own ? setLocalOn : setStoredOn
   const [allowed, setAllowed] = useState(() => navigator.userActivation?.hasBeenActive ?? false)
-  const heard = soundOn && allowed
+  const heard = (forced ?? soundOn) && allowed
 
   useEffect(() => {
     if (allowed) return

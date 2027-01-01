@@ -29,12 +29,18 @@ Pull requests are welcome all the same:
 1. Say what you plan in an issue or on Discord first, for anything bigger
    than a small fix: someone may already be on it, and the design can be
    agreed before you spend time on it.
-2. Open the pull request against `main`. GitHub's checks (fmt, clippy,
-   tests, web build) must pass.
+2. Check the [releases](https://github.com/Guiyomee/RustNVR/releases): if the
+   newest one is a pre-release, a beta is being tested, so start from `beta`
+   and open the pull request against it; else use `main`. GitHub's checks (fmt, clippy, tests, web build) must pass.
 3. The maintainer reviews it, then brings it into the development repository
    **with your name as author** (or co-author when it had to be adapted).
    It appears here with the next release, and the pull request is merged or
    closed with a note saying so. You are credited in the changelog.
+
+The whole method, from the idea to the pull request, is in
+[.claude/skills/rustnvr-contribute/SKILL.md](.claude/skills/rustnvr-contribute/SKILL.md)
+([en français](.claude/skills/rustnvr-contribute/SKILL.fr.md)): a guide to read, and a skill that Claude Code loads by itself in a clone of
+this repository.
 
 By submitting a contribution, you agree that it is distributed under the
 [PolyForm Noncommercial License 1.0.0](LICENSE) and that the author may also

@@ -23,6 +23,13 @@ const MAX_QUEUE = 300
 /** Video received with nothing more to play for this long: the sound is missing. */
 const SILENT_TRACK_MS = 3_000
 
+/**
+ * What is heard of a live view that asked for sound: `heard`; `blocked`, the
+ * browser cut it until the next click; `none`, there is nothing to hear (no
+ * sound in this stream, or a sound this browser cannot play).
+ */
+export type LiveSoundState = 'heard' | 'blocked' | 'none'
+
 /** Streams this browser could not decode, converted to H.264 from then on. */
 const needsConversion = new Set<string>()
 
@@ -61,6 +68,9 @@ export function LivePlayer({
   canConvert,
   large = false,
   audio = false,
+  sound,
+  startSound,
+  onSound,
 }: {
   cameraId: string
   stream?: LiveStream
@@ -68,6 +78,12 @@ export function LivePlayer({
   large?: boolean
   /** Ask for the camera's sound, heard at once unless the viewer turned it off last time. */
   audio?: boolean
+  /** Sound chosen by the page (the grid of the control center): asked for and heard when true, no sound button of its own. */
+  sound?: boolean
+  /** Sound at the start, the viewer's choice not kept (the large view starts as its tile). */
+  startSound?: boolean
+  /** Told what is really heard while asking for sound (null otherwise, or not playing yet). Must be stable. */
+  onSound?: (state: LiveSoundState | null) => void
 }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const [status, setStatus] = useState<Status>({ kind: 'connecting' })
@@ -75,7 +91,12 @@ export function LivePlayer({
   // Talking through this camera: its sound is cut (else the voice comes back).
   const talking = useTalking(cameraId)
   // Heard at once unless turned off last time (kept in this browser).
-  const { heard, toggle, refused } = useLiveSound(videoRef, talking)
+  const { heard, toggle, refused } = useLiveSound(videoRef, talking, sound, startSound)
+  const playing = status.kind === 'playing'
+  useEffect(() => {
+    onSound?.(!audio || !playing ? null : !hasAudio ? 'none' : heard ? 'heard' : 'blocked')
+  }, [onSound, audio, playing, hasAudio, heard])
+  useEffect(() => () => onSound?.(null), [onSound])
 
   useEffect(() => {
     const video = videoRef.current
@@ -288,7 +309,7 @@ export function LivePlayer({
   return (
     <div className="relative h-full w-full bg-black">
       <video ref={videoRef} muted autoPlay playsInline className="h-full w-full object-contain" />
-      {status.kind === 'playing' && hasAudio && (
+      {status.kind === 'playing' && hasAudio && sound === undefined && (
         <button
           type="button"
           // The player often sits in a clickable tile (wall, overview): the
