@@ -15,6 +15,8 @@ export interface JobLike {
     last_error: string | null
     deletes_blocked: string | null
     verify_problem?: string | null
+    /** End of the oldest finished recording not sent yet (absent: older server). */
+    videos_late_since_ms?: number | null
   } | null
 }
 
@@ -34,6 +36,24 @@ export function jobState(job: JobLike): JobState {
   if (s?.running) return 'running'
   if (!s?.last_success_ms) return 'waiting'
   return 'ok'
+}
+
+/** Below this, a recording waiting is just being sent. */
+export const LATE_SHOWN_MS = 3 * 60_000
+
+/**
+ * How far behind the recordings are (instant mode): `null` when it does not
+ * apply (scheduled, no videos, job stopped), `0` when up to date, or how
+ * long the oldest finished recording not sent yet has waited (shown from
+ * {@link LATE_SHOWN_MS}).
+ */
+export function videoDelay(job: JobLike & { mode?: string }, now: number): number | null {
+  if (!job.enabled || !job.contents.videos || job.mode === 'scheduled' || !job.status) return null
+  const since = job.status.videos_late_since_ms
+  if (since === undefined) return null
+  if (since === null) return 0
+  const late = Math.max(0, now - since)
+  return late < LATE_SHOWN_MS ? 0 : late
 }
 
 /** State of all the jobs together, for the top of the page. */

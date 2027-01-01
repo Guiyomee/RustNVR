@@ -502,6 +502,8 @@
   "backupJobs.originRule": "Name: lowercase letters, digits, _ and - only",
   "backupJobs.passphraseHelp": "The same passphrase encrypts the configuration backups and protects the key of the backups. Without it or the recovery sheet, nothing can be restored.",
   "backupJobs.pending": "Waiting: {files} files, {size}",
+  "backupJobs.videosLate": "Recordings {duration} behind",
+  "backupJobs.videosUpToDate": "Recordings up to date",
   "backupJobs.prefix": "Folder in the bucket (optional)",
   "backupJobs.rate": "Rate: {rate}/s",
   "backupJobs.rcloneAbsent": "rclone is not installed on the server: online services are unavailable.",

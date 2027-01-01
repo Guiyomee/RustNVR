@@ -1698,7 +1698,8 @@ compressé.
     "has_secret": false, "target_label": "stockage « nas »", "offsite": false,
     "status": { "running": false, "passes": 12, "last_pass_ms": 1798712100250,
       "last_success_ms": 1798712100250, "last_error": null, "pending_files": 0,
-      "pending_bytes": 0, "oldest_pending_ms": null, "sent_files": 8211,
+      "pending_bytes": 0, "oldest_pending_ms": null,
+      "videos_late_since_ms": null, "sent_files": 8211,
       "sent_bytes": 412000000000, "rate_bps": 2400000, "free_bytes": 1200000000000,
       "deletes_blocked": null, "unbackable": [], "next_pass_ms": 1798712700250,
       "last_verify_ms": 1798600000000, "verify_problem": null },
@@ -1714,9 +1715,17 @@ compressé.
   facultatif. `compression` : `off`, `auto` (configuration et base),
   `strong` (tout). `cameras` : liste ou absent (toutes) ; `only_events` ;
   `max_kbps` ; `config_every_days` (absent : à chaque changement).
-  `status` : `null` pour une tâche désactivée. `alert` : pourquoi elle est
+  `status` : `null` pour une tâche désactivée. `pending_files` et
+  `pending_bytes` : ce qui reste à envoyer (ce que le rattrapage d'une passe
+  complète a trouvé manquant, les segments terminés en attente de l'envoi en
+  continu, ceux laissés à la prochaine passe complète) ; `oldest_pending_ms` :
+  début du plus ancien enregistrement trouvé par le rattrapage ;
+  `videos_late_since_ms` (mode `instant`) : fin du plus ancien enregistrement
+  terminé pas encore envoyé, `null` quand tout est envoyé (le retard de la
+  sauvegarde). `alert` : pourquoi elle est
   en alerte (aucune réussite depuis `alert_after_hours`, suppressions
-  bloquées, démarrage impossible, vérification ratée) ; aussi `GET /system` →
+  bloquées, démarrage impossible, vérification ratée, vidéos terminées qui
+  attendent depuis plus de 30 min) ; aussi `GET /system` →
   `backup_problems: [{ "name", "problem" }]` (bandeau et notifications de
   l'interface), MQTT `<p>/backup_problem` et `<p>/last_backup`, et un
   message aux webhooks abonnés à `backup`. `unbackable` : caméras qui n'enregistrent que vers une file
@@ -1726,6 +1735,7 @@ compressé.
 - `GET /backups/activity?since=<tâche:n,tâche:n>&rclone=<n>` : ce que
   font les tâches, gardé en mémoire (vidé au redémarrage). Par tâche
   (`jobs[]`) : `id`, `name`, `running`, `pending_files`, `pending_bytes`,
+  `videos_late_since_ms` (comme dans `GET /backups`),
   `current` (fichier en cours : `item`, `done_bytes`, `total_bytes`,
   `rate_bps` sur les 5 dernières secondes, `started_ms`) ou `null`,
   `entries` (après `since`, 200 au plus, plus ancienne d'abord : `seq`,

@@ -15,10 +15,15 @@ pub struct JobStatus {
     pub last_success_ms: Option<i64>,
     /// Why the last pass or send failed (French).
     pub last_error: Option<String>,
-    /// Files seen by the last full pass and not sent yet.
+    /// Files still to send: what the catch-up of a full pass found
+    /// missing, the finished segments waiting to be sent, and those left
+    /// to the next full pass (queue full, target unavailable).
     pub pending_files: u64,
     /// Their size.
     pub pending_bytes: u64,
+    /// Instant mode: end of the oldest finished recording not on the
+    /// target yet (`None`: up to date). The delay of the backup.
+    pub videos_late_since_ms: Option<i64>,
     /// Start of the oldest of them.
     pub oldest_pending_ms: Option<i64>,
     /// Files on the target, as the ledger knows them.

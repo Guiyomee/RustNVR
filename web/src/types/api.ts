@@ -1545,9 +1545,12 @@ export interface BackupJobStatus {
   last_pass_ms: number | null
   last_success_ms: number | null
   last_error: string | null
+  /** Still to send: the catch-up, the finished segments waiting, those left to the next full pass. */
   pending_files: number
   pending_bytes: number
   oldest_pending_ms: number | null
+  /** Instant mode: end of the oldest finished recording not sent yet (null: up to date). */
+  videos_late_since_ms?: number | null
   sent_files: number
   sent_bytes: number
   rate_bps: number
@@ -1586,6 +1589,8 @@ export interface BackupJobActivity {
   running: boolean
   pending_files: number
   pending_bytes: number
+  /** End of the oldest finished recording not sent yet (null: up to date). */
+  videos_late_since_ms?: number | null
   current: { item: ActivityItem; done_bytes: number; total_bytes: number; rate_bps: number; started_ms: number } | null
   entries: ActivityEntry[]
   last_seq: number
