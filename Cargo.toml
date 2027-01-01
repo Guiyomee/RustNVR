@@ -16,6 +16,7 @@ members = [
     "crates/rustnvr-discovery",
     "crates/rustnvr-restream",
     "crates/rustnvr-tflite",
+    "crates/rustnvr-backup",
 ]
 # A copy of retina with a patch, used through [patch.crates-io] below: not a
 # member (its code is not linted or formatted with RustNVR's).
@@ -45,6 +46,7 @@ rustnvr-ai = { path = "crates/rustnvr-ai" }
 rustnvr-discovery = { path = "crates/rustnvr-discovery" }
 rustnvr-restream = { path = "crates/rustnvr-restream" }
 rustnvr-tflite = { path = "crates/rustnvr-tflite" }
+rustnvr-backup = { path = "crates/rustnvr-backup" }
 
 anyhow = "1.0.105"
 base64 = "0.23"

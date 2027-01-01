@@ -440,6 +440,147 @@ pub trait NvrControl: Send + Sync {
     ) -> BoxFuture<'_, Result<AutoBackupView, ControlError>>;
     /// Makes an automatic backup now (with the stored settings, even off).
     fn run_auto_backup(&self) -> BoxFuture<'_, Result<AutoBackupRun, ControlError>>;
+    /// The backup jobs, their state and the 3-2-1 rule.
+    fn backups(&self) -> BoxFuture<'_, Result<BackupsView, ControlError>>;
+    /// Stores the name of the installation and the passphrase of the
+    /// backups (`None` or empty: kept).
+    fn set_backup_settings(
+        &self,
+        origin: String,
+        passphrase: Option<String>,
+    ) -> BoxFuture<'_, Result<BackupsView, ControlError>>;
+    /// Adds a backup job (`id` `None`) or replaces job `id`.
+    fn save_backup_job(
+        &self,
+        id: Option<String>,
+        job: rustnvr_core::config::BackupJob,
+    ) -> BoxFuture<'_, Result<BackupsView, ControlError>>;
+    /// Removes a backup job (what it sent stays where it is).
+    fn delete_backup_job(&self, id: String) -> BoxFuture<'_, Result<BackupsView, ControlError>>;
+    /// Starts a full pass of a backup job now.
+    fn run_backup_job(&self, id: String) -> BoxFuture<'_, Result<BackupsView, ControlError>>;
+    /// Lets a backup job make the deletions it blocked as too many.
+    fn confirm_backup_deletes(
+        &self,
+        id: String,
+    ) -> BoxFuture<'_, Result<BackupsView, ControlError>>;
+    /// Writes, lists and deletes a small file where a job writes; what the
+    /// target is.
+    fn test_backup_job(&self, id: String) -> BoxFuture<'_, Result<String, ControlError>>;
+    /// The recovery sheet, with the right passphrase.
+    fn backup_recovery(
+        &self,
+        passphrase: String,
+    ) -> BoxFuture<'_, Result<BackupRecovery, ControlError>>;
+    /// What the backup jobs and rclone are doing: entries after `since`
+    /// (per job) and lines of rclone after `rclone_since`.
+    fn backup_activity(
+        &self,
+        since: std::collections::HashMap<String, u64>,
+        rclone_since: u64,
+    ) -> BoxFuture<'_, Result<BackupActivityView, ControlError>>;
+    /// Reads a few files of a backup job back now.
+    fn verify_backup_job(&self, id: String) -> BoxFuture<'_, Result<BackupsView, ControlError>>;
+    /// Opens a backup (of a job, or described) for a restore: what it
+    /// holds. One at a time: opening another closes the previous one.
+    fn restore_open(
+        &self,
+        input: RestoreOpenInput,
+    ) -> BoxFuture<'_, Result<RestoreCatalog, ControlError>>;
+    /// What restoring configuration `path` of the open backup would do.
+    fn restore_config_inspect(
+        &self,
+        path: String,
+    ) -> BoxFuture<'_, Result<BackupPreview, ControlError>>;
+    /// Restores files `files` of configuration `path` of the open backup
+    /// (and its detection settings when `motion`); used from the next start.
+    fn restore_config_apply(
+        &self,
+        path: String,
+        files: Vec<String>,
+        motion: bool,
+    ) -> BoxFuture<'_, Result<BackupRestored, ControlError>>;
+    /// Starts restoring the database, recordings and pictures chosen.
+    fn restore_run(
+        &self,
+        input: RestoreRunInput,
+    ) -> BoxFuture<'_, Result<RestoreState, ControlError>>;
+    /// The open backup and the progress of its restore.
+    fn restore_state(&self) -> BoxFuture<'_, Result<RestoreState, ControlError>>;
+    /// Stops the restore running (what is written stays).
+    fn restore_cancel(&self) -> BoxFuture<'_, Result<RestoreState, ControlError>>;
+    /// Closes the open backup (its keys are forgotten).
+    fn restore_close(&self) -> BoxFuture<'_, Result<RestoreState, ControlError>>;
+    /// rclone: available or why not, the online services configured.
+    fn rclone(&self) -> BoxFuture<'_, Result<RcloneView, ControlError>>;
+    /// The types of services rclone knows.
+    fn rclone_providers(&self) -> BoxFuture<'_, Result<Vec<RcloneProvider>, ControlError>>;
+    /// Starts configuring service `name` of type `kind`: the first question.
+    fn rclone_create(
+        &self,
+        name: String,
+        kind: String,
+    ) -> BoxFuture<'_, Result<RcloneStep, ControlError>>;
+    /// Answers `result` to the question of `state` of service `name`;
+    /// `keep`: an empty `result` keeps the secret set already.
+    fn rclone_answer(
+        &self,
+        name: String,
+        state: String,
+        result: String,
+        keep: bool,
+    ) -> BoxFuture<'_, Result<RcloneStep, ControlError>>;
+    /// Removes service `name` (what it holds stays there).
+    fn rclone_delete(&self, name: String) -> BoxFuture<'_, Result<RcloneView, ControlError>>;
+    /// Starts the conversation again for service `name`, to modify it (its
+    /// current values proposed, secrets kept, its connection offered again).
+    fn rclone_edit(&self, name: String) -> BoxFuture<'_, Result<RcloneStep, ControlError>>;
+    /// Tries service `name`.
+    fn rclone_test(&self, name: String) -> BoxFuture<'_, Result<RcloneTest, ControlError>>;
+    /// Starts the OAuth authorization asked by service `name`: the address
+    /// of the provider.
+    fn rclone_authorize(
+        &self,
+        name: String,
+    ) -> BoxFuture<'_, Result<RcloneAuthorize, ControlError>>;
+    /// Ends it with the address the browser was sent back to, and answers
+    /// the question of `state` with the token.
+    fn rclone_authorize_finish(
+        &self,
+        name: String,
+        state: String,
+        address: String,
+    ) -> BoxFuture<'_, Result<RcloneStep, ControlError>>;
+    /// Stops the OAuth authorization of service `name`.
+    fn rclone_authorize_cancel(&self, name: String) -> BoxFuture<'_, Result<(), ControlError>>;
+    /// The receiver of backups: settings and origins.
+    fn vault(&self) -> BoxFuture<'_, Result<VaultView, ControlError>>;
+    /// Stores whether backups are received, and where.
+    fn set_vault(&self, input: VaultInput) -> BoxFuture<'_, Result<VaultView, ControlError>>;
+    /// Adds an origin (`id` `None`, taken from `input.id`) or changes origin
+    /// `id`; a new origin gets its pairing code, given here only.
+    fn save_vault_origin(
+        &self,
+        id: Option<String>,
+        input: VaultOriginInput,
+    ) -> BoxFuture<'_, Result<(VaultView, Option<VaultCode>), ControlError>>;
+    /// A new pairing code for origin `id` (the previous one stops working).
+    fn vault_origin_code(&self, id: String) -> BoxFuture<'_, Result<VaultCode, ControlError>>;
+    /// Removes origin `id`, and its files when `files`.
+    fn delete_vault_origin(
+        &self,
+        id: String,
+        files: bool,
+    ) -> BoxFuture<'_, Result<VaultView, ControlError>>;
+    /// A file `path` (as the sender names it) of `origin` was received and
+    /// written at `file`: indexed (segment), imported (events), cameras
+    /// refreshed (manifest). Never notified to anyone.
+    fn vault_received(
+        &self,
+        origin: String,
+        path: String,
+        file: std::path::PathBuf,
+    ) -> BoxFuture<'_, ()>;
     /// The presets of a motorised camera (ONVIF PTZ); fails when the camera
     /// has no ONVIF service configured or announces no PTZ.
     fn ptz_presets(&self, camera: String) -> BoxFuture<'_, Result<Vec<PtzPreset>, ControlError>>;
@@ -1077,6 +1218,558 @@ pub struct AutoBackupView {
     /// When the next one is due (milliseconds since the Unix epoch), while
     /// enabled.
     pub next_ms: Option<i64>,
+}
+
+/// A file of a backup, as the interface names it.
+#[derive(Clone, Debug, Serialize)]
+pub struct BackupActivityItem {
+    /// `video`, `image`, `events`, `database` or `config`.
+    pub what: String,
+    /// Camera identifier.
+    pub camera: Option<String>,
+    /// Local name.
+    pub name: String,
+}
+
+/// A line of the activity of a job.
+#[derive(Clone, Debug, Serialize)]
+pub struct BackupActivityEntry {
+    /// Increasing number in the job.
+    pub seq: u64,
+    /// When.
+    pub at_ms: i64,
+    /// `sent`, `failed`, `pass_start` or `pass_end`.
+    pub kind: String,
+    /// The file (`sent`, `failed`).
+    pub item: Option<BackupActivityItem>,
+    /// Bytes sent.
+    pub bytes: u64,
+    /// Duration.
+    pub ms: u64,
+    /// Mean speed (bytes per second).
+    pub rate_bps: u64,
+    /// Error (French).
+    pub message: Option<String>,
+}
+
+/// The file being sent.
+#[derive(Clone, Debug, Serialize)]
+pub struct BackupActivityCurrent {
+    /// The file.
+    pub item: BackupActivityItem,
+    /// Bytes handed to the target.
+    pub done_bytes: u64,
+    /// Size of the local file.
+    pub total_bytes: u64,
+    /// Speed over the last seconds (bytes per second).
+    pub rate_bps: u64,
+    /// When it started.
+    pub started_ms: i64,
+}
+
+/// The activity of one job.
+#[derive(Clone, Debug, Serialize)]
+pub struct BackupJobActivity {
+    /// Job identifier.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// A pass is running.
+    pub running: bool,
+    /// Files waiting after the last full pass, and their size.
+    pub pending_files: u64,
+    /// Their size.
+    pub pending_bytes: u64,
+    /// The file being sent.
+    pub current: Option<BackupActivityCurrent>,
+    /// Entries after `since`, oldest first.
+    pub entries: Vec<BackupActivityEntry>,
+    /// Number of the last entry (0: none).
+    pub last_seq: u64,
+}
+
+/// A line written by rclone.
+#[derive(Clone, Debug, Serialize)]
+pub struct RcloneLogLine {
+    /// Increasing number.
+    pub seq: u64,
+    /// When.
+    pub at_ms: i64,
+    /// `ERROR`, `NOTICE`, `INFO`…
+    pub level: String,
+    /// What rclone says.
+    pub text: String,
+}
+
+/// `GET /api/v1/backups/activity`.
+#[derive(Clone, Debug, Serialize)]
+pub struct BackupActivityView {
+    /// The jobs.
+    pub jobs: Vec<BackupJobActivity>,
+    /// Lines of rclone after `rclone_since`.
+    pub rclone: Vec<RcloneLogLine>,
+    /// Number of the last line of rclone (0: none).
+    pub rclone_last: u64,
+}
+
+/// The backup jobs (`GET /api/v1/backups`).
+#[derive(Clone, Debug, Serialize)]
+pub struct BackupsView {
+    /// Name of this installation on the targets.
+    pub origin: String,
+    /// A passphrase is stored (never shown).
+    pub has_passphrase: bool,
+    /// The master key exists.
+    pub has_key: bool,
+    /// The jobs.
+    pub jobs: Vec<BackupJobView>,
+    /// The 3-2-1 rule.
+    pub rule_321: Rule321,
+    /// Storage destinations a folder job may write to (not the outboxes).
+    pub destinations: Vec<String>,
+}
+
+/// A backup job as shown: its settings without the S3 secret, its state.
+#[derive(Clone, Debug, Serialize)]
+pub struct BackupJobView {
+    /// Settings (`target.secret_access_key` never given).
+    #[serde(flatten)]
+    pub job: rustnvr_core::config::BackupJob,
+    /// An S3 secret is stored.
+    pub has_secret: bool,
+    /// Where it writes, for people.
+    pub target_label: String,
+    /// The target is away from the server (provider).
+    pub offsite: bool,
+    /// State, while enabled.
+    pub status: Option<BackupJobStatus>,
+    /// Why it is in alert.
+    pub alert: Option<String>,
+}
+
+/// State of a running backup job.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct BackupJobStatus {
+    /// A pass is running.
+    pub running: bool,
+    /// Passes made since the start.
+    pub passes: u64,
+    /// End of the last pass (milliseconds since the Unix epoch).
+    pub last_pass_ms: Option<i64>,
+    /// End of the last successful pass.
+    pub last_success_ms: Option<i64>,
+    /// Why the last pass failed.
+    pub last_error: Option<String>,
+    /// Files waiting to be sent.
+    pub pending_files: u64,
+    /// Their size.
+    pub pending_bytes: u64,
+    /// Start of the oldest of them.
+    pub oldest_pending_ms: Option<i64>,
+    /// Files on the target.
+    pub sent_files: u64,
+    /// Their size (of the local files).
+    pub sent_bytes: u64,
+    /// Upload rate of the last pass (bytes per second).
+    pub rate_bps: u64,
+    /// Free space on the target, when known.
+    pub free_bytes: Option<u64>,
+    /// Deletions waiting for a confirmation (too many at once).
+    pub deletes_blocked: Option<String>,
+    /// Cameras that cannot be backed up (only an S3/SFTP outbox).
+    pub unbackable: Vec<String>,
+    /// When the next pass is due.
+    pub next_pass_ms: Option<i64>,
+    /// End of the last check that the backup reads back.
+    pub last_verify_ms: Option<i64>,
+    /// What that check found wrong.
+    pub verify_problem: Option<String>,
+}
+
+/// The 3-2-1 rule: 3 copies, on 2 kinds of media, 1 away.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Rule321 {
+    /// The recordings plus the enabled jobs saving them.
+    pub copies: u32,
+    /// Distinct media (the local disk, each share, each provider).
+    pub media: u32,
+    /// A copy is away from the server.
+    pub offsite: bool,
+    /// All three hold.
+    pub ok: bool,
+}
+
+/// What is needed to restore (`POST /api/v1/backups/recovery`).
+#[derive(Clone, Debug, Serialize)]
+pub struct BackupRecovery {
+    /// Name of the installation on the targets.
+    pub origin: String,
+    /// The master key, to write down.
+    pub recovery_code: String,
+    /// Where the backups are.
+    pub targets: Vec<String>,
+}
+
+/// What opens a backup to restore from it (`POST /api/v1/restore/open`):
+/// a job of this installation, or a target described with the passphrase
+/// or the recovery code. Never shown (secrets).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreOpenInput {
+    /// A backup job of this installation.
+    #[serde(default)]
+    pub job: Option<String>,
+    /// Or a target.
+    #[serde(default)]
+    pub target: Option<rustnvr_core::config::BackupTargetConfig>,
+    /// Name of the installation on the target (`None`: the only one).
+    #[serde(default)]
+    pub origin: Option<String>,
+    /// Its passphrase…
+    #[serde(default)]
+    pub passphrase: Option<String>,
+    /// … or its recovery code.
+    #[serde(default)]
+    pub recovery_code: Option<String>,
+}
+
+/// A configuration or a database copy of a backup.
+#[derive(Clone, Debug, Serialize)]
+pub struct RestoreFile {
+    /// Path on the target (what to give back to choose it).
+    pub path: String,
+    /// When it was made.
+    pub at_ms: Option<i64>,
+    /// Size on the target.
+    pub bytes: u64,
+}
+
+/// One day of recordings of a camera in a backup.
+#[derive(Clone, Debug, Serialize)]
+pub struct RestoreDay {
+    /// `YYYY-MM-DD` (UTC).
+    pub day: String,
+    /// Segments.
+    pub files: u64,
+    /// Their size on the target.
+    pub bytes: u64,
+}
+
+/// The recordings of a camera in a backup.
+#[derive(Clone, Debug, Serialize)]
+pub struct RestoreCamera {
+    /// Identifier in the backup.
+    pub id: String,
+    /// Name.
+    pub name: String,
+    /// The camera exists here.
+    pub here: bool,
+    /// Days, oldest first.
+    pub days: Vec<RestoreDay>,
+}
+
+/// Pictures of a backup.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct RestoreImages {
+    /// Event pictures.
+    pub thumbnails: u64,
+    /// Time-lapses.
+    pub timelapses: u64,
+}
+
+/// What an open backup holds.
+#[derive(Clone, Debug, Serialize)]
+pub struct RestoreCatalog {
+    /// Name of the installation on the target.
+    pub origin: String,
+    /// Version of RustNVR that made it.
+    pub rustnvr: Option<String>,
+    /// When it was first made.
+    pub created_ms: Option<i64>,
+    /// Configurations, newest first.
+    pub configs: Vec<RestoreFile>,
+    /// Database copies, newest first.
+    pub databases: Vec<RestoreFile>,
+    /// Cameras with recordings.
+    pub cameras: Vec<RestoreCamera>,
+    /// Pictures.
+    pub images: RestoreImages,
+    /// The passphrase is known (the configurations can be opened).
+    pub has_passphrase: bool,
+}
+
+/// Recordings of a camera to restore.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreVideos {
+    /// Camera in the backup.
+    pub camera: String,
+    /// Camera they are restored as (`None`: the same).
+    #[serde(default)]
+    pub to: Option<String>,
+    /// First day (`YYYY-MM-DD`).
+    pub from_day: String,
+    /// Last day (included).
+    pub to_day: String,
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+/// What to restore (`POST /api/v1/restore/run`).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreRunInput {
+    /// A database copy (its path), used from the next start.
+    #[serde(default)]
+    pub database: Option<String>,
+    /// Recordings.
+    #[serde(default)]
+    pub videos: Vec<RestoreVideos>,
+    /// Event pictures and time-lapses.
+    #[serde(default)]
+    pub images: bool,
+    /// The recordings restored are kept from the retention (a protected
+    /// period per camera).
+    #[serde(default = "default_true_bool")]
+    pub protect: bool,
+}
+
+/// Progress of a restore.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct RestoreProgress {
+    /// Still running.
+    pub running: bool,
+    /// Stopped by a person.
+    pub cancelled: bool,
+    /// Files done (written or already there).
+    pub files_done: u64,
+    /// Files to do.
+    pub files_total: u64,
+    /// Bytes read (as stored on the target).
+    pub bytes_done: u64,
+    /// Bytes to read.
+    pub bytes_total: u64,
+    /// Files already there, not written again.
+    pub skipped: u64,
+    /// File being restored.
+    pub current: Option<String>,
+    /// Files that failed (50 at most), with why.
+    pub errors: Vec<String>,
+    /// Errors beyond those listed.
+    pub more_errors: u64,
+    /// Start (milliseconds since the Unix epoch).
+    pub started_ms: i64,
+    /// End.
+    pub finished_ms: Option<i64>,
+    /// A database is ready, used from the next start.
+    pub database_ready: bool,
+}
+
+/// The open backup and its restore (`GET /api/v1/restore/status`).
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct RestoreState {
+    /// A backup is open.
+    pub open: bool,
+    /// Its installation.
+    pub origin: Option<String>,
+    /// The last restore of it.
+    pub progress: Option<RestoreProgress>,
+}
+
+/// rclone and its online services (`GET /api/v1/rclone`); never a secret.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct RcloneView {
+    /// rclone works on the server.
+    pub available: bool,
+    /// Why the services cannot be used now (rclone absent, stopped…).
+    pub problem: Option<String>,
+    /// The services configured.
+    pub remotes: Vec<RcloneRemote>,
+    /// Installing rclone from the interface (filled by the API).
+    pub install: RcloneInstall,
+}
+
+/// Installing rclone from the interface (`POST /api/v1/rclone/install`).
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct RcloneInstall {
+    /// rclone can be installed from here (an installation made by
+    /// `install.sh`; not Docker, whose image has it).
+    pub can_install: bool,
+    /// The last installation asked, if any.
+    pub state: Option<crate::dto::InstallState>,
+}
+
+/// An online service configured for rclone.
+#[derive(Clone, Debug, Serialize)]
+pub struct RcloneRemote {
+    /// Its name.
+    pub name: String,
+    /// Its type (`drive`, `onedrive`…).
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
+/// A type of service rclone knows.
+#[derive(Clone, Debug, Serialize)]
+pub struct RcloneProvider {
+    /// Its name (`drive`…).
+    pub name: String,
+    /// What it is (English, rclone's words).
+    pub description: String,
+}
+
+/// A possible answer to a question of rclone.
+#[derive(Clone, Debug, Serialize)]
+pub struct RcloneExample {
+    /// The value.
+    pub value: String,
+    /// What it means (English).
+    pub help: String,
+}
+
+/// A question of rclone's configuration conversation.
+#[derive(Clone, Debug, Serialize)]
+pub struct RcloneQuestion {
+    /// Name of the option (`host`, `client_id`…).
+    pub name: String,
+    /// Help (English, rclone's words; empty for `oauth`).
+    pub help: String,
+    /// `text`, `password`, `bool`, `choice` or `oauth` (an authorization in
+    /// the browser, `/rclone/remotes/{name}/authorize`).
+    pub kind: &'static str,
+    /// Value proposed (never a password).
+    pub default: String,
+    /// Possible answers.
+    pub examples: Vec<RcloneExample>,
+    /// An answer is needed.
+    pub required: bool,
+    /// Only the examples are accepted.
+    pub exclusive: bool,
+    /// An advanced option.
+    pub advanced: bool,
+    /// A secret is set already (a service modified): not shown, an empty
+    /// answer keeps it.
+    pub kept: bool,
+}
+
+/// Where a configuration conversation is.
+#[derive(Clone, Debug, Serialize)]
+pub struct RcloneStep {
+    /// To give back with the answer.
+    pub state: String,
+    /// The next question (`None`: see `done` and `error`).
+    pub question: Option<RcloneQuestion>,
+    /// Why the last answer was refused: the same question is asked again.
+    pub error: Option<String>,
+    /// The service is configured.
+    pub done: bool,
+}
+
+/// What `POST /rclone/remotes/{name}/test` found.
+#[derive(Clone, Debug, Serialize)]
+pub struct RcloneTest {
+    /// Type of the service.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Free space, when the service tells it.
+    pub free_bytes: Option<u64>,
+}
+
+/// An OAuth authorization started.
+#[derive(Clone, Debug, Serialize)]
+pub struct RcloneAuthorize {
+    /// Address of the provider, to open in a new tab.
+    pub url: String,
+}
+
+/// The receiver of backups (`GET /api/v1/vault`).
+#[derive(Clone, Debug, Serialize)]
+pub struct VaultView {
+    /// Receiving backups from other RustNVR.
+    pub enabled: bool,
+    /// Folder written to (absolute).
+    pub dir: String,
+    /// Default folder (`<data_dir>/received`).
+    pub default_dir: String,
+    /// The origins allowed to send.
+    pub origins: Vec<VaultOriginView>,
+}
+
+/// One origin of the receiver, as shown (never its code).
+#[derive(Clone, Debug, Serialize)]
+pub struct VaultOriginView {
+    /// Identifier (`[a-z0-9-]`).
+    pub id: String,
+    /// Name shown.
+    pub name: String,
+    /// Quota (GB).
+    pub quota_gb: Option<u64>,
+    /// Deletions of files younger than this many days are refused.
+    pub min_keep_days: Option<u32>,
+    /// Files older than this many days are deleted by the receiver.
+    pub max_keep_days: Option<u32>,
+    /// The videos are shown (read-only cameras).
+    pub show: bool,
+    /// Bytes received and kept.
+    pub bytes: u64,
+    /// Last file received (milliseconds since the Unix epoch).
+    pub last_received_ms: Option<i64>,
+    /// Cameras received (`<origin>__<camera>`).
+    pub cameras: Vec<String>,
+}
+
+/// `PUT /api/v1/vault` body.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VaultInput {
+    /// Receiving enabled.
+    pub enabled: bool,
+    /// Folder (absolute); absent or empty: the default one.
+    #[serde(default)]
+    pub dir: Option<String>,
+}
+
+/// `POST /api/v1/vault/origins` and `PUT …/{id}` body.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VaultOriginInput {
+    /// Identifier (creation only).
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Name shown.
+    pub name: String,
+    /// Quota (GB).
+    #[serde(default)]
+    pub quota_gb: Option<u64>,
+    /// Deletions of younger files refused (days).
+    #[serde(default)]
+    pub min_keep_days: Option<u32>,
+    /// Older files deleted by the receiver (days).
+    #[serde(default)]
+    pub max_keep_days: Option<u32>,
+    /// Show the videos.
+    #[serde(default)]
+    pub show: bool,
+}
+
+/// The pairing code of an origin, given once (`POST /vault/origins`,
+/// `POST /vault/origins/{id}/code`).
+#[derive(Clone, Serialize)]
+pub struct VaultCode {
+    /// Identifier of the origin.
+    pub origin: String,
+    /// The code (`rnvr1.<origin>.<secret>`): the token of the origin.
+    pub code: String,
+}
+
+impl std::fmt::Debug for VaultCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VaultCode")
+            .field("origin", &self.origin)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One automatic backup.

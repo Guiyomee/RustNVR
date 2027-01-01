@@ -41,13 +41,15 @@ function Preview({ camera, className = '' }: { camera: Camera; className?: strin
       <CameraPreview camera={camera} />
       {camera.status !== 'online' && (
         <span className="absolute inset-0 flex items-center justify-center bg-black/60 text-[11px] text-white/80">
-          {!camera.enabled || camera.status === 'disabled'
-            ? t('common.off')
-            : camera.status === 'paused'
-              ? t('common.paused')
-              : camera.status === 'connecting'
-                ? t('common.connecting')
-                : t('phoneCameras.offline')}
+          {camera.received_from
+            ? t('cameras.receivedFrom', { origin: camera.received_from })
+            : !camera.enabled || camera.status === 'disabled'
+              ? t('common.off')
+              : camera.status === 'paused'
+                ? t('common.paused')
+                : camera.status === 'connecting'
+                  ? t('common.connecting')
+                  : t('phoneCameras.offline')}
         </span>
       )}
     </Link>
@@ -247,6 +249,7 @@ function RecordAll({ cameras }: { cameras: Camera[] }) {
 }
 
 function Origin({ camera }: { camera: Camera }) {
+  if (camera.received_from) return <Badge tone="info">{t('cameras.receivedFrom', { origin: camera.received_from })}</Badge>
   return camera.managed ? <Badge tone="info">{t('cameras.interface')}</Badge> : <Badge>config.toml</Badge>
 }
 

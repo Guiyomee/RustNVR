@@ -122,6 +122,12 @@ async fn capabilities(State(state): State<Arc<ApiState>>) -> Json<CapabilitiesDt
         audit: state.database.get().is_some(),
         usage: state.database.get().is_some(),
         backup: state.control.get().is_some(),
+        backup_jobs: state.control.get().is_some() && state.database.get().is_some(),
+        restore: state.control.get().is_some(),
+        rclone: state.control.get().is_some()
+            && state.database.get().is_some()
+            && state.rclone_ok(),
+        vault: state.control.get().is_some() && state.database.get().is_some(),
         ptz: state.control.get().is_some(),
         talk: state.control.get().is_some(),
         usb_cameras: cfg!(target_os = "linux") && state.control.get().is_some(),
@@ -957,6 +963,72 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
             get(crate::backup::auto).put(crate::backup::set_auto),
         )
         .route("/backup/auto/run", post(crate::backup::run_auto))
+        .route("/backups", get(crate::backup::jobs))
+        .route("/backups/activity", get(crate::backup::activity))
+        .route(
+            "/backups/settings",
+            axum::routing::put(crate::backup::set_settings),
+        )
+        .route("/backups/jobs", post(crate::backup::create_job))
+        .route(
+            "/backups/jobs/{id}",
+            axum::routing::put(crate::backup::update_job).delete(crate::backup::delete_job),
+        )
+        .route("/backups/jobs/{id}/run", post(crate::backup::run_job))
+        .route(
+            "/backups/jobs/{id}/confirm-deletes",
+            post(crate::backup::confirm_deletes),
+        )
+        .route("/backups/jobs/{id}/test", post(crate::backup::test_job))
+        .route("/backups/recovery", post(crate::backup::recovery))
+        .route(
+            "/backups/jobs/{id}/verify",
+            post(crate::restore::verify_job),
+        )
+        .route("/restore/open", post(crate::restore::open))
+        .route(
+            "/restore/config/inspect",
+            post(crate::restore::config_inspect),
+        )
+        .route("/restore/config/apply", post(crate::restore::config_apply))
+        .route("/restore/run", post(crate::restore::run))
+        .route("/restore/status", get(crate::restore::status))
+        .route("/restore/cancel", post(crate::restore::cancel))
+        .route("/restore/close", post(crate::restore::close))
+        .route("/rclone", get(crate::rclone::view))
+        .route("/rclone/providers", get(crate::rclone::providers))
+        .route("/rclone/install", post(crate::rclone::install))
+        .route("/rclone/remotes", post(crate::rclone::create))
+        .route(
+            "/rclone/remotes/{name}",
+            axum::routing::delete(crate::rclone::delete),
+        )
+        .route("/rclone/remotes/{name}/answer", post(crate::rclone::answer))
+        .route("/rclone/remotes/{name}/test", post(crate::rclone::test))
+        .route("/rclone/remotes/{name}/edit", post(crate::rclone::edit))
+        .route(
+            "/rclone/remotes/{name}/authorize",
+            post(crate::rclone::authorize).delete(crate::rclone::authorize_cancel),
+        )
+        .route(
+            "/rclone/remotes/{name}/authorize/finish",
+            post(crate::rclone::authorize_finish),
+        )
+        .route("/vault", get(crate::vault::view).put(crate::vault::set))
+        .route("/vault/origins", post(crate::vault::create_origin))
+        .route(
+            "/vault/origins/{id}",
+            axum::routing::put(crate::vault::update_origin).delete(crate::vault::delete_origin),
+        )
+        .route("/vault/origins/{id}/code", post(crate::vault::origin_code))
+        .route("/vault/{origin}/list", get(crate::vault::list))
+        .route("/vault/{origin}/free", get(crate::vault::free))
+        .route(
+            "/vault/{origin}/file/{*path}",
+            get(crate::vault::get_file)
+                .put(crate::vault::put_file)
+                .delete(crate::vault::delete_file),
+        )
         .route(
             "/protected",
             get(crate::protect::list).post(crate::protect::protect),

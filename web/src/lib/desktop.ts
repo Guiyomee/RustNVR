@@ -49,14 +49,14 @@ export type ToWindow = { kind: 'go'; to: string } | { kind: 'shown'; shown: bool
  * The window a page belongs to: its path. Two addresses of one page
  * (`/playback?camera=…`) share a window; each camera has its own. Live and
  * Playback are the two tabs of the control center: one window. The old
- * addresses of the AI and storage pages (`/settings?section=ai`, saved
+ * addresses of the AI, backup and storage pages (`/settings?section=ai`, saved
  * desktops included) open their own windows.
  */
 export function windowOf(href: string): string {
   const [path = '/', search = ''] = href.split('?')
   const page = path.length > 1 ? path.replace(/\/+$/, '') : '/'
   const section = page === '/settings' ? new URLSearchParams(search).get('section') : null
-  if (section === 'ai' || section === 'storage') return `/${section}`
+  if (section === 'ai' || section === 'backup' || section === 'storage') return `/${section}`
   return page === '/playback' ? '/' : page
 }
 

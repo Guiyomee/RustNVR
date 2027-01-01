@@ -32,14 +32,62 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   `reset-password` (mot de passe perdu : nouveau mot de passe d'un compte,
   rendu administrateur, ses jetons d'API révoqués sauf avec
   `--keep-tokens`).
-- Sauvegarde et restauration de la configuration (Paramètres → Sauvegarde) :
+- Sauvegarde et restauration de la configuration (Sauvegarde → Restaurer →
+  « Fichier de configuration ») :
   un fichier chiffré par une phrase secrète (caméras et leurs mots de passe,
   stockage, MQTT, IA, webhooks, zones et lignes, mur, flèches des trajets),
   restauré avec un aperçu,
-  fichier par fichier. Sauvegarde automatique (chaque jour, semaine…) dans
-  le dossier `.rustnvr-backups` du NAS ou du disque local, les dernières
-  gardées ; jamais dans le point de montage d'un NAS absent (testé sur un
-  dossier temporaire, ⚠ pas encore sur le NAS).
+  fichier par fichier. L'ancienne sauvegarde automatique de la
+  configuration est devenue une tâche de sauvegarde comme les autres.
+- Sauvegardes des enregistrements, images, base et configuration (page
+  **Sauvegarde** du menu, et son icône en mode Bureau ; état global en
+  haut, une carte par tâche, onglet **Activité** façon Cloud Sync : fichier
+  en cours avec sa progression et son débit, derniers fichiers envoyés ou
+  en échec, messages de rclone ; les 3 dernières lignes aussi dans la
+  cloche des notifications ; assistant en cinq étapes Quoi → Où → Quand →
+  Conservation → Résumé) vers un disque, un partage ou un stockage
+  compatible S3 : instantanées ou programmées, chiffrées (clé de secours
+  imprimable), compressées au choix, qui suivent la rétention du serveur ou
+  gardent plus longtemps, avec garde-fous contre les suppressions massives,
+  règle 3-2-1 et alertes (bandeau et notifications de l'interface,
+  webhooks « Sauvegarde en alerte », Home Assistant : « Sauvegarde en
+  alerte », « Dernière sauvegarde », bouton « Sauvegarder maintenant »). Testé sur des
+  dossiers temporaires ; ⚠ S3 pas encore essayé contre un vrai prestataire.
+- Sauvegarde vers **un autre RustNVR** (une autre maison, un ami) : le
+  récepteur crée une origine (quota, garde minimale et maximale) et donne un
+  code une seule fois ; l'émetteur l'utilise comme destination « Un autre
+  RustNVR » (HTTPS, ou http vers le réseau local). Vidéos, images et
+  événements arrivent tels quels, configuration et base restent chiffrées.
+  Les caméras reçues se consultent en lecture seule (badge « copie de … »,
+  chronologie, lecture, export, événements), sans direct ni notification ni
+  MQTT. Testé avec deux serveurs dans le même essai ; ⚠ pas encore entre
+  deux machines.
+- **Restauration** depuis l'interface, sans SSH, y compris sur une
+  installation neuve (une fois l'administrateur créé) : « Restaurer » sur une
+  tâche, ou « Ouvrir une sauvegarde… » (destination, phrase secrète ou clé
+  de secours seule). On voit les versions de configuration et de base, les
+  caméras et leurs jours de vidéos, les images ; on restaure la
+  configuration (aperçu fichier par fichier), la base (au prochain
+  démarrage, l'ancienne gardée de côté, les comptes de la sauvegarde
+  remplacent les actuels), des vidéos par caméra et jours (vers une autre
+  caméra au besoin, protégées de la rétention par défaut) et les images, en
+  tâche de fond reprenable avec progression. **Vérification** régulière de
+  chaque tâche (chaque semaine par défaut, ou « Vérifier maintenant ») :
+  quelques fichiers relus et déchiffrés en entier, la dernière
+  configuration ouverte ; un échec met la tâche en alerte. Testé sur des
+  dossiers temporaires ; ⚠ pas encore depuis S3 ni un autre RustNVR réel.
+- Sauvegarde vers **un service en ligne par rclone** (Google Drive,
+  OneDrive, Dropbox, pCloud, WebDAV, SFTP… tous les services de rclone),
+  rclone étant installé sur le serveur (il l'est dans l'image Docker ;
+  absent d'une installation faite par `install.sh`, un bouton « Installer
+  rclone » le fait installer par le système, sans redémarrage) : les
+  services se configurent dans Sauvegarde → Destinations, par les questions de rclone lui-même présentées en
+  formulaire, **sans SSH**, connexion OAuth comprise (ouvrir la page du
+  service, accepter, coller l'adresse de la page d'arrivée). Toujours
+  chiffrée ; « Tester » montre l'espace libre. Testé avec un vrai rclone
+  1.60 sur des services `local`, `alias` et `sftp` (questions seulement) ;
+  OAuth testé avec un faux `rclone authorize` ; ⚠ pas encore avec un vrai
+  compte Google Drive.
 - Ajout, modification et suppression de caméras depuis l'interface Web, sans
   redémarrage, avec test de connexion et aperçu en direct. Elles sont stockées
   dans `cameras.ui.toml` (à côté de `config.toml`, lisible par son seul

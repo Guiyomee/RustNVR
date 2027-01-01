@@ -162,6 +162,9 @@ retenus vides).
 | `<p>/face/person/<id>/last` | JSON de la dernière reconnaissance de cette personne : `name`, `camera`, `event_id`, `score`, `at_ms` (attributs du capteur) | oui |
 | `<p>/face/unknown` | `ON` quand un visage **inconnu** est vu à la fin d'un événement (après la 2027.01.01 ; même `off_delay`) | oui |
 | `<p>/face/unknown/last` | JSON : `camera`, `event_id`, `score`, `at_ms` | oui |
+| `<p>/backup_problem` | `ON` / `OFF` (une sauvegarde en alerte : pas de réussite depuis trop longtemps, suppressions bloquées) ; entité « Sauvegarde en alerte » | oui |
+| `<p>/last_backup` | fin de la dernière sauvegarde réussie (UTC, ISO 8601) ; entité « Dernière sauvegarde » (horodatage) | oui |
+| `<p>/backup/run` | n'importe quoi (commande) : chaque sauvegarde activée fait un passage maintenant ; bouton « Sauvegarder maintenant » | — |
 
 Exemple de message `event` :
 

@@ -74,6 +74,7 @@ export function snapAt(x: number, y: number, area: Area): Snap | null {
 const SIZES: Record<string, [number, number]> = {
   '/': [1180, 760],
   '/ai': [1120, 740],
+  '/backup': [1000, 760],
   '/settings': [1120, 740],
   '/mur': [1040, 620],
   '/storage': [900, 640],

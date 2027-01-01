@@ -27,6 +27,7 @@ ROOT=/
 PORT=8080
 FROM_REQUEST=0
 RUN_REQUEST=""
+INSTALL_RCLONE=0
 
 usage() {
     sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
@@ -43,6 +44,8 @@ Options:
   --root DIR         install under DIR instead of / (tests; no account, no service)
   --from-request     install the version asked from the interface (run as root
                      by rustnvr-update.service; see below)
+  --install-rclone   install rclone, asked from the interface (run as root by
+                     rustnvr-rclone.service; see below)
 EOF
 }
 
@@ -61,6 +64,7 @@ while [ $# -gt 0 ]; do
         --root) ROOT=${2:?}; START=0; shift 2 ;;
         --from-request) FROM_REQUEST=1; shift ;;
         --run-request) RUN_REQUEST=${2:?}; shift 2 ;;
+        --install-rclone) INSTALL_RCLONE=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "option inconnue : $1 (--help)" ;;
     esac
@@ -130,6 +134,69 @@ if [ "$FROM_REQUEST" = 1 ]; then
     install -d -m 0755 "$STATE_DIR"
     install -m 0755 "$0" "$STATE_DIR/runner.sh"
     exec bash "$STATE_DIR/runner.sh" --run-request "$WANTED"
+fi
+# --- rclone asked from the interface ------------------------------------------
+# The backups to online services need rclone, which RustNVR cannot install
+# itself: it writes RCLONE_REQUEST (its content is not read) and
+# rustnvr-rclone.path starts this script as root with --install-rclone, which
+# installs the rclone package of the system and nothing else. The state and
+# the output go to STATE_DIR (rclone-status, rclone-log); RustNVR finds
+# rclone again by itself, without a restart.
+RCLONE_REQUEST=/var/lib/rustnvr/rclone-request
+if [ "$INSTALL_RCLONE" = 1 ]; then
+    [ -e "$RCLONE_REQUEST" ] || [ -L "$RCLONE_REQUEST" ] || exit 0
+    install -d -m 0755 "$STATE_DIR"
+    install -m 0640 /dev/null "$STATE_DIR/rclone-log"
+    getent group rustnvr >/dev/null && chgrp rustnvr "$STATE_DIR/rclone-log"
+    RCLONE_OUTCOME=failed
+    rclone_state() {
+        printf 'state=%s\nat=%s\n' "$1" "$(date +%s)" > "$STATE_DIR/rclone-status.new"
+        mv -f "$STATE_DIR/rclone-status.new" "$STATE_DIR/rclone-status"
+    }
+    # Written before the request goes: the interface always sees one of them.
+    rclone_state running
+    # Removed whatever it is: rustnvr-rclone.path would start this again
+    # and again.
+    rm -rf "$RCLONE_REQUEST"
+    # Stopped (TimeoutStartSec, a restart) or failed: never left `running`.
+    trap 'rclone_state "$RCLONE_OUTCOME"' EXIT
+    trap 'exit 1' TERM INT HUP
+    exec >>"$STATE_DIR/rclone-log" 2>&1
+    # Whether the rclone installed is 1.56 or later (RustNVR needs its
+    # configuration by steps); a version that cannot be read is accepted.
+    rclone_recent() {
+        local v
+        v=$(rclone version 2>/dev/null | head -n 1 | sed -n 's/^rclone v\([0-9]*\)\.\([0-9]*\).*/\1 \2/p') || true
+        [ -z "$v" ] && return 0
+        set -- $v
+        [ "$1" -gt 1 ] || { [ "$1" -eq 1 ] && [ "$2" -ge 56 ]; }
+    }
+    too_old() {
+        echo "rclone $(rclone version 2>/dev/null | head -n 1 | awk '{print $2}') est trop ancien pour RustNVR (1.56 au moins) : installez-le depuis https://rclone.org/install/, en root"
+        exit 1
+    }
+    if command -v rclone >/dev/null; then
+        echo "rclone est déjà installé : $(command -v rclone)"
+        rclone_recent || too_old
+        RCLONE_OUTCOME=done
+        exit 0
+    fi
+    if ! command -v apt-get >/dev/null; then
+        echo "apt-get absent : installez rclone vous-même (https://rclone.org/install/)"
+        exit 1
+    fi
+    echo "Installation du paquet rclone"
+    # The automatic updates of the system may hold the lock a while.
+    apt-get -o DPkg::Lock::Timeout=300 update -q || echo "apt-get update a échoué : on essaie quand même"
+    if DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q --no-install-recommends rclone \
+        && command -v rclone >/dev/null; then
+        rclone version 2>/dev/null | head -n 1 || true
+        rclone_recent || too_old
+        RCLONE_OUTCOME=done
+        exit 0
+    fi
+    echo "rclone n'a pas pu être installé (apt install rclone, en root, pour voir le détail)"
+    exit 1
 fi
 if [ -n "$RUN_REQUEST" ]; then
     VERSION=$RUN_REQUEST
@@ -363,8 +430,9 @@ mv -f "$UPDATE_CONF.new" "$UPDATE_CONF"
 rm -f "$OLD_UPDATE_CONF"
 install -d -m 0755 "$(dirname "$UNIT")"
 install -m 0644 "$SRC/rustnvr.service" "$UNIT"
-# Updates asked from the interface (archives from 2026.11.10 on carry them).
-for unit in rustnvr-update.path rustnvr-update.service; do
+# Updates asked from the interface (archives from 2026.11.10 on carry them),
+# rclone asked from the interface.
+for unit in rustnvr-update.path rustnvr-update.service rustnvr-rclone.path rustnvr-rclone.service; do
     [ -f "$SRC/$unit" ] && install -m 0644 "$SRC/$unit" "$(dirname "$UNIT")/$unit"
 done
 # A graphics card (H.264 conversions), a webcam (USB cameras) or a Google
@@ -480,9 +548,11 @@ LISTENING=unknown
 if [ "$START" = 1 ] && systemd_running; then
     systemctl daemon-reload
     systemctl enable --quiet rustnvr
-    if [ -f /etc/systemd/system/rustnvr-update.path ]; then
-        systemctl enable --quiet --now rustnvr-update.path
-    fi
+    for unit in rustnvr-update.path rustnvr-rclone.path; do
+        if [ -f "/etc/systemd/system/$unit" ]; then
+            systemctl enable --quiet --now "$unit"
+        fi
+    done
     systemctl restart rustnvr
     say "Service démarré (journaux : journalctl -u rustnvr -f)"
     if listening; then

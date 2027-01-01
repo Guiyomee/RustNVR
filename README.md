@@ -47,7 +47,7 @@ H.264 / H.265 recorded **without decoding or re-encoding**, Home Assistant over 
     </td>
     <td width="50%" valign="top">
       <h3>🖱️ Everything in the interface</h3>
-      Cameras (network discovery, connection test with a live preview), storage, detection, AI, MQTT, accounts, backup. No configuration file to edit day to day.
+      Cameras (network discovery, connection test with a live preview), storage, detection, AI, MQTT, accounts, backups (recordings, pictures and settings to a share, S3, another RustNVR or an online service through rclone — Google Drive, OneDrive… set up in the interface, sign-in included — encrypted, instant or scheduled; received backups watched read-only; restore of the settings, database, recordings and pictures from the interface, backups checked regularly). No configuration file to edit day to day.
     </td>
   </tr>
   <tr>

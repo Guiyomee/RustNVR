@@ -1,0 +1,15 @@
+# Installs rclone, asked from the RustNVR interface (see rustnvr-rclone.path).
+# rustnvr-update --install-rclone does not read the request: it installs the
+# rclone package of the system (apt-get) and nothing else; its state and log
+# go to /var/lib/rustnvr-update (rclone-status, rclone-log), which RustNVR can
+# read but not write. RustNVR then finds rclone without a restart.
+
+[Unit]
+Description=RustNVR: rclone asked from the interface
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/rustnvr-update --install-rclone
+TimeoutStartSec=15min

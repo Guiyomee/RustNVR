@@ -21,13 +21,14 @@ pub const KEY_ENV: &str = "RUSTNVR_SECRET_KEY";
 /// Environment variable naming a file that holds the key (a Docker secret).
 pub const KEY_FILE_ENV: &str = "RUSTNVR_SECRET_KEY_FILE";
 /// Names of the values encrypted, wherever they are in a file.
-pub const SECRET_KEYS: [&str; 6] = [
+pub const SECRET_KEYS: [&str; 7] = [
     "password",
     "secret_access_key",
     "private_key",
     "token",
     "passphrase",
     "api_key",
+    "master_key",
 ];
 /// Values encrypted only directly in the table (or the tables of the array)
 /// of that name: (table, key). The address of a webhook often is its secret

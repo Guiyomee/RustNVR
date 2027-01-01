@@ -1,4 +1,4 @@
-import { Activity, Film, HardDrive, Images, Info, LayoutGrid, MonitorPlay, ScanFace, Settings, Sparkles, FastForward, Video } from 'lucide-react'
+import { Activity, DatabaseBackup, Film, HardDrive, Images, Info, LayoutGrid, MonitorPlay, ScanFace, Settings, Sparkles, FastForward, Video } from 'lucide-react'
 import { t } from '../../lib/i18n'
 
 export const NAV_ITEMS = [
@@ -12,6 +12,7 @@ export const NAV_ITEMS = [
   { to: '/timelapses', label: t('nav.timeLapses'), icon: FastForward, group: 'watch' },
   // System: where it is kept and how the NVR runs.
   { to: '/storage', label: t('common.storage'), icon: HardDrive, group: 'system' },
+  { to: '/backup', label: t('settings.backup'), icon: DatabaseBackup, group: 'system' },
   { to: '/ai', label: t('nav.ai'), icon: Sparkles, group: 'system' },
   { to: '/visages', label: t('faces.title'), icon: ScanFace, group: 'system' },
   { to: '/settings', label: t('nav.settings'), icon: Settings, group: 'system' },
@@ -33,7 +34,7 @@ export function pageEntry(app: string) {
 }
 
 /** Pages of the administrators: a viewer cannot change anything there. */
-const ADMIN_PAGES: readonly string[] = ['/cameras', '/storage', '/ai', '/visages']
+const ADMIN_PAGES: readonly string[] = ['/cameras', '/storage', '/backup', '/ai', '/visages']
 
 /** True for a page a viewer account has no use of (the detail of a camera stays). */
 export function adminPage(path: string): boolean {

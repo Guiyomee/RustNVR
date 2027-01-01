@@ -343,7 +343,17 @@ export function CameraDetailPage({ id }: { id: string }) {
                 </div>
               )}
               <div ref={liveRef} className="card aspect-video overflow-hidden">
-                <CameraPlayer camera={camera} active large stream={camera.has_sub_stream ? liveStream : undefined} lowLatency={webrtc && transport === 'webrtc'} />
+                {camera.received_from ? (
+                  // A copy received from another RustNVR: recordings only.
+                  <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted">
+                    <p>{t('cameras.receivedNoLive', { origin: camera.received_from })}</p>
+                    <Link to={`/playback?camera=${encodeURIComponent(camera.id)}`} className="text-accent hover:underline">
+                      {t('cameras.receivedPlayback')}
+                    </Link>
+                  </div>
+                ) : (
+                  <CameraPlayer camera={camera} active large stream={camera.has_sub_stream ? liveStream : undefined} lowLatency={webrtc && transport === 'webrtc'} />
+                )}
               </div>
             </div>
             <div className="space-y-4">

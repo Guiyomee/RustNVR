@@ -77,6 +77,14 @@ export function createLiveSource(): DataSource {
                 if (!now.has(name)) store.notify('info', t('liveSource.storageBackName', { name }))
               }
               if (low && low !== before) store.notify('warning', t('liveSource.lowDiskSpaceLow', { low }))
+              const wasBackup = problems(previous?.backup_problems)
+              const nowBackup = problems(msg.system.backup_problems)
+              for (const [name, problem] of nowBackup) {
+                if (wasBackup.get(name) !== problem) store.notify('error', t('liveSource.backupAlertNameProblem', { name, problem }))
+              }
+              for (const name of wasBackup.keys()) {
+                if (!nowBackup.has(name)) store.notify('info', t('liveSource.backupBackName', { name }))
+              }
               break
             }
             case 'camera':

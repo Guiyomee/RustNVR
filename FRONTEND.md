@@ -69,8 +69,9 @@ src/
     timeline/           Timeline (réutilisable), TimelineCard, useTimelineData, periods
     playback/           RecordingPlayer (HLS : hls.js chargé à la demande, HLS natif, ou fichier par fichier)
     storage/            StorageCard (occupation de chaque point de stockage) ; la page Stockage réunit état, points et rétention, seuil d'alerte, historique (`/settings?section=storage` y mène)
-    settings/           SettingsSection, StorageSettings (points de stockage, rétention ; affiché par la page Stockage), MqttSettings
-  pages/                Control (centre de contrôle), Cameras, CameraDetail, Events, Images, Timelapses, Playback, Wall, Ai, Storage, Settings, About
+    backup/             page Sauvegarde : BackupStatus (état global, règle 3-2-1 en une ligne, « Nouvelle sauvegarde »), JobCard (une carte par tâche), PassphraseForm (nom de l'installation, phrase secrète), words.ts (phrases « Vidéos, images et configuration → … ») ; logique pure dans lib/backup.ts (testée par tests/backup.test.ts)
+    settings/           SettingsSection, StorageSettings (points de stockage, rétention ; affiché par la page Stockage), MqttSettings, BackupSettings (`ConfigFile` : fichier de configuration téléchargé / analysé / restauré ; `ConfigPreview`) + BackupJobEditor (assistant en 5 étapes Quoi → Où → Quand → Conservation → Résumé, `TargetFields` et `Choice`) + RecoverySheet (feuille de secours imprimée dans une fenêtre à part) + RestorePanel (« Restaurer » sur une tâche ou « Ouvrir une sauvegarde… » : configuration via `ConfigPreview` de BackupSettings, base, vidéos par caméra et jours, images, progression ; champs de destination `TargetFields` partagés avec l'éditeur) + RcloneServices (« Services en ligne (rclone) » : liste, test, ajout par les questions génériques de rclone, OAuth en deux étapes ; destination « Service en ligne (rclone) » dans `TargetFields`) + VaultSettings (« Recevoir des sauvegardes » : origines, code montré une seule fois)
+  pages/                Control (centre de contrôle), Cameras, CameraDetail, Events, Images, Timelapses, Playback, Wall, Ai, Backup, Storage, Settings, About
 ```
 
 Règles :
@@ -199,6 +200,13 @@ sans pause entre fichiers. **Le H.265 dépend du navigateur et du matériel** :
 quand le navigateur ne le décode pas (`decodesHevc()`), le lecteur passe aux
 copies H.264 faites par le serveur (`?transcode=h264`, fichier par fichier).
 
+**Caméras reçues** d'un autre RustNVR (`camera.received_from`) : badge
+`t('cameras.receivedFrom', { origin })` dans la liste des caméras, pas de
+direct (la page de la caméra renvoie à ses enregistrements), absentes de
+l'accueil et du mur (elles ne sont pas `enabled`) et des caméras qu'une
+tâche de sauvegarde peut copier ; chronologie, lecture, export et
+événements comme les autres.
+
 ## Mur d'écrans
 
 `WallPage` (`/mur`, hors de la mise en page : ni menu ni bandeau ; plus dans
@@ -258,6 +266,23 @@ gardés dans `localStorage` (`useStoredValue`, clés `rustnvr.events.*`) ; une
 caméra disparue revient à « Toutes », et sans IA seuls les types sans IA
 restent cochés.
 
+La page Sauvegarde (`/backup`, menu « Sauvegarde », administrateurs, hors
+des Paramètres après la 2027.01.01 ; `/settings?section=backup` y mène
+encore, et `windowOf` ouvre ces anciennes adresses dans la fenêtre de la
+page en mode Bureau) montre en haut l'état global (`globalState` : tout va
+bien / N en alerte / en cours / toutes arrêtées, dernière réussite, règle
+3-2-1) et le bouton « Nouvelle sauvegarde » ; sans phrase secrète, la
+première étape la demande. Onglets (`?tab=`) : Tâches (une `JobCard` par
+tâche : pastille d'état `jobState`, dernière / prochaine, phrase de contenu
+→ destination, erreur en clair, « Plus » pour les chiffres, Vérifier,
+Tester, Supprimer), Restaurer (`RestorePanel` d'une tâche ou « Ouvrir une
+sauvegarde… », puis « Fichier de configuration »), Destinations (lien vers
+Stockage, `RcloneServices`), Recevoir (`VaultSettings`), Secours (phrase
+secrète, feuille de secours). L'assistant remplace les onglets pendant la
+création ou la modification ; une tâche enregistrée peut sauter à n'importe
+quelle étape. Aucune route nouvelle : tout passe par `/backups`, `/backup`,
+`/restore`, `/rclone` et `/vault`.
+
 ## Conventions des pages
 
 Mêmes briques sur chaque page, pour un aspect de produit fini :
@@ -283,7 +308,8 @@ Mêmes briques sur chaque page, pour un aspect de produit fini :
   une action remplit la liste) ; `ErrorState` toujours avec `onRetry`
   (`reloadPage` pour l'état temps réel du serveur).
 - **Confirmations** : `ConfirmDialog` (`danger` pour une suppression), jamais
-  `window.confirm` pour une action simple.
+  `window.confirm` pour une action simple (il en reste pour les questions en
+  deux temps de « Recevoir » et de la restauration de la base).
 - **Retours** : `source.store.notify(level, message)` ; `Toaster` (dans
   `AppLayout` et le bureau, pas dans les fenêtres, qui envoient leurs
   messages au bureau) affiche les nouveaux 5 s, trois au plus, dans un coin ;

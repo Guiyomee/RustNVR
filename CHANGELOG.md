@@ -119,6 +119,68 @@ précautions) sont sur la page de chaque
   Statistiques → « Réseau (carte) » : reçu et envoyé (moyenne et pic par
   minute, gardés 7 jours), chaque sens masquable ; le débit actuel est aussi
   dans Paramètres → Système. `GET /api/v1/system` donne `network`.
+- **Sauvegardes** (nouvelle page « Sauvegarde », administrateurs), façon
+  « Hyper Backup » : des tâches qui copient les enregistrements, les images
+  (vignettes, time-lapses), la base (événements, comptes, réglages) et la
+  configuration (personnes enregistrées comprises) vers un disque ou un
+  partage, un prestataire compatible S3 (Backblaze, Wasabi, OVH, Scaleway,
+  Google Cloud Storage, MinIO…), un autre RustNVR ou un service en ligne par
+  rclone. Au fil de l'eau (chaque enregistrement dès qu'il est terminé) ou à
+  heures fixes, avec un débit maximal. Chiffrées avant l'envoi
+  (ChaCha20-Poly1305, une clé par installation protégée par la phrase
+  secrète et par une clé de secours imprimable), compressées au choix
+  (zstd ; la vidéo n'est jamais réencodée). Elles suivent la rétention du
+  serveur, ou gardent N jours, ou tout. Un disque mort ou non monté ne vide
+  jamais une sauvegarde, trop de suppressions d'un coup attendent une
+  confirmation, et un fichier qui ne passe pas est sauté sans arrêter la
+  passe. Page : l'état d'un coup d'œil (tout va bien, en cours, en alerte,
+  dernière réussite, règle 3-2-1), une carte par tâche (état, dernière et
+  prochaine, progression, erreur en clair, Sauvegarder maintenant,
+  Restaurer, Modifier, Vérifier, Tester, Supprimer), un assistant en cinq
+  étapes (Quoi, Où, Quand, Conservation, Résumé), et les onglets Activité,
+  Restaurer, Destinations, Recevoir et Secours. La sauvegarde automatique de
+  la configuration devient une tâche comme les autres ; le fichier de
+  configuration à télécharger reste dans Restaurer.
+- **Suivi des sauvegardes en cours** (onglet Activité) : pour chaque tâche,
+  le fichier en cours d'envoi (caméra, nom, type), sa progression et son
+  débit sur les dernières secondes, puis le journal des fichiers envoyés
+  (taille, débit, durée) ou en échec (raison), des débuts et fins de passe,
+  et des messages de rclone (nouvelles tentatives, limites du service,
+  statistiques). Gardé en mémoire (200 lignes par tâche), lu seulement
+  quand l'onglet est ouvert. La cloche a une rubrique « Sauvegarde » (le
+  fichier en cours et les 3 dernières lignes).
+- **Alertes de sauvegarde** : une tâche qui ne démarre pas, n'a pas réussi
+  depuis N heures (24 par défaut), attend une confirmation de suppressions
+  ou dont la vérification trouve un fichier abîmé passe en alerte : bandeau
+  sur toutes les pages, notification (et retour à la normale), nouveau type
+  d'appel « Sauvegarde en alerte » des webhooks (Discord, ntfy, Telegram,
+  JSON), et dans Home Assistant « Sauvegarde en alerte », « Dernière
+  sauvegarde » et le bouton « Sauvegarder maintenant ».
+- **Restauration depuis l'interface**, sans SSH, même sur une installation
+  neuve une fois l'administrateur créé : depuis une tâche ou « Ouvrir une
+  sauvegarde… » (phrase secrète ou clé de secours seule). Une version de la
+  configuration (aperçu fichier par fichier), une copie de la base (prise
+  au prochain démarrage, l'ancienne gardée à côté), des vidéos par caméra
+  et par jours (vers une autre caméra au besoin, protégées de la rétention)
+  et les images ; tâche de fond annulable. **Vérification** chaque semaine
+  (réglable) et à la demande : quelques fichiers relus et déchiffrés en
+  entier, et la dernière configuration ouverte.
+- **Sauvegarde vers un autre RustNVR** (une autre maison, un ami) : le
+  récepteur crée des origines (quota, garde minimale et maximale) et donne
+  un code, affiché une seule fois, qui n'ouvre que son origine. Les
+  enregistrements, images et événements arrivent tels quels, configuration
+  et base restent chiffrées. Les caméras reçues se consultent (badge
+  « copie de … », chronologie, lecture, export, événements), sans direct,
+  sans MQTT ni notification.
+- **Services en ligne par rclone** (Google Drive, OneDrive, Dropbox, pCloud,
+  WebDAV, SFTP…), configurés dans l'interface : les questions de rclone une
+  à une, la connexion OAuth sans navigateur sur le serveur (coller
+  l'adresse de la page qui ne s'affiche pas, ou un jeton de `rclone
+  authorize`), tester, modifier (secrets jamais affichés, gardés s'ils sont
+  laissés vides) et supprimer. rclone est facultatif (1.56 au moins) : il
+  est ajouté à l'image Docker, et une installation par `install.sh` propose
+  « Installer rclone » (unité `rustnvr-rclone.path`, qui installe le paquet
+  du système), sans redémarrer RustNVR.
 
 ### Améliorations
 - **CPU de la barre du haut** en pourcentage du processeur entier (100 % =
@@ -133,8 +195,8 @@ précautions) sont sur la page de chaque
   direct de la caméra ; une tuile de l'accueil a un bouton « Lecture » qui
   ouvre cette page (merci à cmathias27).
 - **Menu en deux groupes** : « Surveillance » (Centre de contrôle, Caméras,
-  Événements, Images, Vidéos, Time-lapses) puis « Système » (Stockage, IA,
-  Visages, Paramètres, À propos), dans le même ordre dans la barre latérale,
+  Événements, Images, Vidéos, Time-lapses) puis « Système » (Stockage, Sauvegarde,
+  IA, Visages, Paramètres, À propos), dans le même ordre dans la barre latérale,
   le menu « Plus » du téléphone, le menu Applications et les icônes du mode
   Bureau. La page ouverte est marquée par une barre en plus de la couleur.
 - **Même en-tête sur chaque page** : l'icône de la page, son titre, une
@@ -168,6 +230,12 @@ précautions) sont sur la page de chaque
   déjà enregistré reste juste.
 
 ### Sécurité et maintenance
+- Sauvegardes : un jeton d'API ne peut ni régler, ni lancer, ni restaurer
+  une sauvegarde, ni régler la réception ou les services en ligne. Modifier
+  une tâche sans redonner sa clé S3 ou le code de l'autre RustNVR ne garde
+  le secret que si la destination ne change pas ; la destination « un autre
+  RustNVR » ne suit pas les redirections. Le code d'une origine est
+  comparé en temps constant et n'ouvre que son dossier.
 - **Changer un mot de passe révoque aussi les jetons d'API du compte**
   (signalé par cddu33) : jusqu'ici, seules ses sessions étaient fermées ; un
   jeton créé avant continuait de donner accès au compte, sans que rien ne le

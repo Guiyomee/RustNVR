@@ -88,7 +88,9 @@ dernière utilisation est notée (à la minute près). Un jeton en lecture seule
 ne modifie rien (403, comme un lecteur), même pour un administrateur. Aucun
 jeton n'accède à `/auth/…` ni à `/users…` (403) : il ne gère ni comptes, ni
 mots de passe, ni double authentification, ni jetons. Aucun jeton n'accède non
-plus à `/backup…` ni à `POST /updates/install` (403). Un nouveau mot de passe
+plus à `/backup…`, `/backups…`, `/restore…`, `/rclone…` ni `/vault…` (sauf
+les routes de l'émetteur d'une sauvegarde, protégées par le code de leur
+origine), ni à `POST /updates/install` (403). Un nouveau mot de passe
 (`PUT /auth/password`, ou `password` dans `PUT /users/{nom}`) révoque tous les
 jetons du compte, et d'aucun autre, sauf avec `"revoke_tokens": false`
 (absent : `true`) ; sans nouveau mot de passe, `revoke_tokens` est sans effet.
@@ -251,7 +253,7 @@ Ce que le serveur sait réellement faire. L'interface s'en sert pour afficher
 { "api_version": 1, "live_video": true, "live_transcode": true, "live_webrtc": true, "snapshots": true, "events": true,
   "motion_detection": true, "camera_management": true, "camera_probe": true,
   "recordings": true, "export": true, "protect": true, "bookmarks": true, "journeys": true, "retention": true, "settings_write": true,
-  "mqtt": true, "ai": false, "users": true, "audit": true, "usage": true, "backup": true, "ptz": true,
+  "mqtt": true, "ai": false, "users": true, "audit": true, "usage": true, "backup": true, "backup_jobs": true, "restore": true, "rclone": true, "vault": true, "ptz": true,
   "talk": true, "usb_cameras": true, "restream_port": 8554, "restream_local_only": false, "mcp": false, "mcp_available": true }
 ```
 
@@ -292,7 +294,7 @@ détection de mouvement est possible (base de données et FFmpeg).
   "service_memory_limit_bytes": null, "service_scope": "container",
   "cameras_total": 4, "cameras_enabled": 3, "cameras_online": 2, "low_space": [],
   "storage_problems": [{ "name": "NAS", "problem": "/nas est sur le disque système : le partage réseau n'est pas monté" }],
-  "restart_needed": false,
+  "restart_needed": false, "config_restored": false, "backup_problems": [],
   "gpus": [{ "id": "card0", "name": "Intel Alder Lake-N [UHD Graphics]", "vendor": "intel",
              "driver": "i915", "device": "/dev/dri/renderD128", "status": "usable",
              "busy_percent": 12.5 }],
@@ -448,6 +450,14 @@ celui de la configuration pour les caméras qui n'y sont pas.
 `ptz` : un service ONVIF est réglé pour la caméra (`onvif` dans la
 configuration) ; l'interface propose alors le pilotage PTZ. Que la caméra
 soit vraiment motorisée ne se sait qu'en l'interrogeant (`GET …/ptz`).
+
+`received_from` : nom de l'origine pour une caméra reçue d'un autre RustNVR
+(voir `/vault`), absent ou `null` sinon. Identifiant `<origine>__<caméra>`,
+`enabled: false`, aucun flux, ni détection, ni enregistrement ici, `edit`
+`null` ; seulement chronologie, lecture, export, miniatures et événements.
+Jamais dans MQTT / Home Assistant ; ses événements ne déclenchent aucune
+notification (webhooks, MQTT, WebSocket). Les droits par caméra des comptes
+s'appliquent.
 
 ### `GET /api/v1/camera-order` · `PUT /api/v1/camera-order`
 
@@ -1516,7 +1526,7 @@ un secret enregistré ne part jamais vers une autre adresse.
   détections sont appelées (`motion`, `objects`, `end`, `crossing`), même
   forme que le `schedule` d'une caméra (voir `/cameras/{id}/motion`). Un
   événement suit la plage de son heure de début (envoyé en entier ou pas du
-  tout) ; `storage`, `camera` et `recording` passent toujours.
+  tout) ; `storage`, `backup`, `camera` et `recording` passent toujours.
 - `cameras` vide : toutes ; `objects` vide : tous les événements. Avec des
   objets, les appels `motion` sont sautés, `objects` / `end` n'ont lieu que
   si l'un de ces objets a été reconnu, et `crossing` seulement pour un passage
@@ -1529,6 +1539,11 @@ un secret enregistré ne part jamais vers une autre adresse.
   "problem", "at_ms" }, "rustnvr" }`. Discord : « Personne · Portail ·
   Jardin » (ou « Passage · … ») avec le sens et le compte du jour ;
   « Stockage dégradé · NAS » avec la raison, puis « Stockage rétabli · NAS ».
+  D'une sauvegarde (`backup`, voir `/backups`) : `{ "type": "backup",
+  "backup": { "job", "name", "ok", "problem", "at_ms" }, "rustnvr" }` ;
+  Discord : « Sauvegarde en alerte · NAS » avec la raison, puis
+  « Sauvegarde rétablie · NAS » (variables des messages : `{sauvegarde}`,
+  `{etat}`, `{erreur}`, `{heure}`, `{date}`).
   D'une caméra : `{ "type": "camera", "camera", "camera_name",
   "camera_state": { "online", "at_ms", "offline_ms", "error" }, "rustnvr" }`
   (`offline_ms` : durée sans image ; `error` : dernière erreur de connexion,
@@ -1641,6 +1656,367 @@ sauvegarde plus ancienne s'ouvre toujours (sans ces deux réglages).
   "journeys": 4, "restart_needed": true }`. Pris en compte au **redémarrage** de RustNVR ;
   d'ici là `GET /system` renvoie `config_restored: true` (bandeau de
   l'interface). Un fichier absent de la sauvegarde n'est jamais supprimé.
+
+### `/api/v1/backups` : sauvegardes
+
+Tâches de sauvegarde (administrateurs ; `capabilities.backup_jobs`, faux
+sans base de données) : enregistrements, images, base et configuration
+copiés vers un dossier d'une destination de stockage (`<racine>/.rustnvr-backups/<origine>/`)
+ou un seau compatible S3 (`<préfixe>/<origine>/`). Réglages dans
+`backups.ui.toml` à côté du fichier de configuration (0600, scellé par la
+clé du programme quand elle existe ; contient la phrase secrète, la clé
+maîtresse et les clés S3 ; compris dans la sauvegarde de configuration).
+Quand il n'existe pas et que la sauvegarde automatique (`backup.ui.toml`)
+est activée, elle est reprise par la tâche `config-auto` (`legacy: true` :
+mêmes dossier et noms `rustnvr-config-AAAAMMJJ-HHMMSS.rnvrbak`), et
+`/backup/auto` n'en fait plus.
+
+Disposition sur la destination : `rustnvr-backup.json` (manifeste : format,
+origine, version, clé maîtresse enveloppée par la phrase, clés précédentes,
+et `passphrase` : la phrase chiffrée par la clé
+maîtresse, pour que la clé de secours seule ouvre aussi les
+configurations),
+`config/rustnvr-config-<horodatage>.rnvrbak`,
+`db/rustnvr-db-<horodatage>.sqlite[.zst][.rnvr]`,
+`videos/<caméra>/<jour>/<segment>.mp4[.zst][.rnvr]`,
+`images/<thumbnails|timelapses-<destination>>/<chemin>[.zst][.rnvr]`.
+`.rnvr` : chiffré (ChaCha20-Poly1305 par morceaux de 64 Kio) ; `.zst` :
+compressé.
+
+- `GET /backups` :
+
+```json
+{ "origin": "maison", "has_passphrase": true, "has_key": true,
+  "destinations": ["local", "nas"],
+  "rule_321": { "copies": 3, "media": 3, "offsite": true, "ok": true },
+  "jobs": [{ "id": "nas", "name": "NAS du salon", "enabled": true,
+    "target": { "type": "folder", "destination": "nas" },
+    "contents": { "config": true, "database": true, "videos": true, "images": true },
+    "only_events": false, "mode": "instant", "retention": { "kind": "follow" },
+    "compression": "auto", "encrypt": true, "keep_configs": 30, "keep_databases": 14,
+    "database_every_hours": 24, "alert_after_hours": 24, "verify_every_days": 7,
+    "has_secret": false, "target_label": "stockage « nas »", "offsite": false,
+    "status": { "running": false, "passes": 12, "last_pass_ms": 1798712100250,
+      "last_success_ms": 1798712100250, "last_error": null, "pending_files": 0,
+      "pending_bytes": 0, "oldest_pending_ms": null, "sent_files": 8211,
+      "sent_bytes": 412000000000, "rate_bps": 2400000, "free_bytes": 1200000000000,
+      "deletes_blocked": null, "unbackable": [], "next_pass_ms": 1798712700250,
+      "last_verify_ms": 1798600000000, "verify_problem": null },
+    "alert": null }] }
+```
+
+  `target` S3 : `{ "type": "s3", "endpoint", "region", "bucket", "prefix",
+  "access_key_id" }`, jamais la clé secrète (`has_secret`). `mode`
+  `scheduled` : `schedule: { "days": [1..7] (1 = lundi), "start_hour",
+  "end_hour" }` (heure locale ; fin avant le début : passe minuit).
+  `retention` : `follow` (ce que la rétention du serveur supprime est
+  supprimé), `{ "kind": "days", "days": N }` ou `forever` ; `max_size_gb`
+  facultatif. `compression` : `off`, `auto` (configuration et base),
+  `strong` (tout). `cameras` : liste ou absent (toutes) ; `only_events` ;
+  `max_kbps` ; `config_every_days` (absent : à chaque changement).
+  `status` : `null` pour une tâche désactivée. `alert` : pourquoi elle est
+  en alerte (aucune réussite depuis `alert_after_hours`, suppressions
+  bloquées, démarrage impossible, vérification ratée) ; aussi `GET /system` →
+  `backup_problems: [{ "name", "problem" }]` (bandeau et notifications de
+  l'interface), MQTT `<p>/backup_problem` et `<p>/last_backup`, et un
+  message aux webhooks abonnés à `backup`. `unbackable` : caméras qui n'enregistrent que vers une file
+  d'envoi S3/SFTP. `rule_321` : `copies` = 1 + tâches activées avec les
+  vidéos ; `media` = supports distincts (disque des enregistrements, chaque
+  partage, chaque prestataire) ; `offsite` : une tâche S3.
+- `GET /backups/activity?since=<tâche:n,tâche:n>&rclone=<n>` : ce que
+  font les tâches, gardé en mémoire (vidé au redémarrage). Par tâche
+  (`jobs[]`) : `id`, `name`, `running`, `pending_files`, `pending_bytes`,
+  `current` (fichier en cours : `item`, `done_bytes`, `total_bytes`,
+  `rate_bps` sur les 5 dernières secondes, `started_ms`) ou `null`,
+  `entries` (après `since`, 200 au plus, plus ancienne d'abord : `seq`,
+  `at_ms`, `kind` = `sent`, `failed`, `pass_start` ou `pass_end`, `item`
+  `{ what, camera, name }` avec `what` = `video`, `image`, `events`,
+  `database` ou `config`, `bytes`, `ms`, `rate_bps`, `message`) et
+  `last_seq`. `rclone` : lignes écrites par rclone après `rclone`
+  (`seq`, `at_ms`, `level`, `text` ; une ligne qui pourrait contenir un
+  secret est masquée), `rclone_last`. Un `since` plus grand que `last_seq`
+  (RustNVR redémarré) rend tout. Administrateurs.
+- `PUT /backups/settings` `{ "origin", "passphrase"? }` : `origin` en
+  `[a-z0-9_-]` ; `passphrase` (8 caractères au moins) absente ou vide :
+  gardée. La clé maîtresse est créée avec la première phrase ; la changer
+  réenveloppe la clé dans le manifeste de chaque destination (rien n'est
+  rechiffré). → `BackupsView`.
+- `POST /backups/jobs` (nouvelle tâche, `id` en `[a-z0-9_-]`, unique) ·
+  `PUT /backups/jobs/{id}` (clé S3 ou code d'un autre RustNVR absent :
+  gardé si la destination ne change pas — même endpoint, région, seau et
+  clé d'accès, ou même adresse —, sinon 400 pour qu'il soit redonné) ·
+  `DELETE /backups/jobs/{id}` (rien n'est effacé sur la destination) →
+  `BackupsView`.
+  400 avec la liste des problèmes (phrase manquante, stockage inconnu ou
+  file d'envoi, S3 non chiffré ou incomplet, bornes…).
+- `POST /backups/jobs/{id}/run` : passage complet maintenant (même hors de
+  la plage). `POST /backups/jobs/{id}/confirm-deletes` : fait au prochain
+  passage les suppressions bloquées (plus d'un dixième d'une caméra, et
+  plus que ce qui lui a été envoyé en 7 jours). 404 pour une tâche
+  désactivée ou inconnue.
+- `POST /backups/jobs/{id}/test` : écrit, liste et supprime
+  `<origine>/.rustnvr-probe` → `{ "ok": true, "target": "S3 b/nvr (s3.example.net)" }`,
+  400 avec la raison.
+- `POST /backups/jobs/{id}/verify` : vérification maintenant → `BackupsView`
+  (404 : tâche désactivée ou inconnue). Elle est aussi faite après un
+  passage réussi tous les `verify_every_days` jours (1 à 30, 7 par défaut) :
+  jusqu'à 5 fichiers envoyés, tirés au hasard, sont relus et décodés en
+  entier (le chiffrement prouve qu'ils sont intacts ; une vidéo commence par
+  `ftyp` et a la taille de son fichier local), et la dernière configuration
+  est ouverte avec la phrase. Résultat : `status.last_verify_ms` et
+  `status.verify_problem` (gardés au redémarrage) ; un problème met la tâche
+  en alerte (webhook `backup`, notification, Home Assistant). Destination
+  injoignable : pas de résultat, nouvel essai au passage suivant.
+- `POST /backups/recovery` `{ "passphrase" }` → `{ "origin",
+  "recovery_code": "ABCD-EFGH-…" (14 groupes : la clé maîtresse et une
+  somme de contrôle, base32), "targets": ["…"] }` ; 400 si la phrase est
+  fausse.
+
+Garde-fous : une suppression « suivre le serveur » n'est faite que pour un
+segment effacé par la rétention ou la réserve d'espace (jamais sur la seule
+absence d'un fichier), et jamais quand le stockage de la caméra est
+inaccessible ou vide. Un partage non monté n'est jamais remplacé par le
+disque local.
+
+Destination `rustnvr` (un autre RustNVR, récepteur) : `target: { "type":
+"rustnvr", "url": "https://hôte:port", "token": "rnvr1.<origine>.<secret>" }`
+(`url` en `https://`, ou `http://` vers une adresse privée : 10/8,
+172.16/12, 192.168/16, 100.64/10, 127/8, ::1, fc00::/7, `localhost`) ;
+`token` (le code de l'origine donné par le récepteur) n'est jamais rendu
+(`has_secret`), absent ou vide : gardé ; `encrypt` toujours vrai,
+`offsite` vrai. Vers un récepteur, vidéos, images et événements partent
+tels quels (le récepteur doit les lire, HTTPS les protège en route) ; la
+configuration et la base restent chiffrées par la clé maîtresse. Le chemin
+envoyé est relatif à l'origine de l'installation (`videos/…`, `config/…`).
+Pour toutes les destinations, le manifeste gagne `cameras: [{ "id", "name"
+}]` et, avec les vidéos, `events/<caméra>/<AAAA-MM-JJ>.jsonl[.zst][.rnvr]`
+(un `DetectionEvent` JSON par ligne : aujourd'hui et hier à chaque
+passage, les jours plus anciens au passage complet s'ils manquent).
+
+Destination `rclone` (un service en ligne configuré plus bas, `/rclone`) :
+`target: { "type": "rclone", "remote": "gdrive", "path": "RustNVR/maison" }`
+(`remote` : `[A-Za-z0-9_-]`, 40 au plus, sans `:` ; `path` : vide pour la
+racine, sinon relatif, sans `..` ni `:`) ; `encrypt` toujours vrai ;
+`offsite` vrai (le moteur compte un service rclone de type `local` ou
+`alias` comme sur place). `target_label` : `service en ligne « gdrive »,
+dossier « RustNVR/maison »`. Un service absent ou rclone arrêté : la tâche
+est en erreur avec la raison.
+
+### `/api/v1/rclone` : services en ligne (rclone)
+
+Administrateurs seulement ; `capabilities.rclone` vrai quand `rclone
+version` marche (programme `RUSTNVR_RCLONE` ou `rclone` du `PATH`) et que
+RustNVR a un fichier de configuration. Absent au démarrage, rclone est
+cherché à nouveau à chaque `GET /rclone` : installé depuis l'interface ou à
+la main, il sert sans redémarrer (et `capabilities.rclone` passe à vrai). RustNVR lance un seul
+`rclone rcd` à la première utilisation (`127.0.0.1`, port libre,
+utilisateur et mot de passe aléatoires passés par l'environnement, `nice`
+10), avec `RCLONE_CONFIG=<dossier de config.toml>/rclone.ui.conf` (0600,
+compris dans les sauvegardes de la configuration) ; relancé s'il meurt (au
+plus une fois par minute), arrêté avec RustNVR ; sa sortie n'est jamais
+recopiée dans le journal. **Aucun secret** d'un service n'est renvoyé.
+
+- `GET /rclone` → `{ "available": true, "problem": null, "remotes": [{
+  "name": "gdrive", "type": "drive" }], "install": { "can_install": false,
+  "state": null } }` (`available` faux et `problem` : rclone absent ;
+  `problem` seul : rclone ne démarre pas). `install.can_install` : rclone
+  peut être installé d'ici (installation faite par `install.sh`, unité
+  `rustnvr-rclone.path` présente ; jamais sous Docker, dont l'image a
+  rclone) ; `install.state` : la dernière installation demandée, même forme
+  que `install_state` de `GET /updates` (`requested`, `running`, `done`,
+  `failed` avec la fin de la sortie dans `message` ; `version` toujours
+  nul). `DELETE /rclone/remotes/{nom}` renvoie la même vue.
+- `POST /rclone/install` → 202 et la vue : RustNVR, sans droits root, écrit
+  seulement `/var/lib/rustnvr/rclone-request` (contenu ignoré) ;
+  `rustnvr-rclone.path` lance alors, en root, `rustnvr-update
+  --install-rclone`, qui installe le paquet `rclone` du système (`apt-get`)
+  et rien d'autre ; état et sortie dans `/var/lib/rustnvr-update`
+  (`rclone-status`, `rclone-log`), que RustNVR lit sans pouvoir l'écrire.
+  400 hors `install.sh` (ou unité non activée), 409 si rclone marche déjà
+  ou si une installation est en cours. Une demande que root n'a pas prise
+  en 2 min, ou une installation encore `running` après 15 min, est
+  renvoyée `failed` (message en clair) et peut être redemandée. rclone plus
+  ancien que 1.56 (Debian 11, Ubuntu 22.04) : refusé par la détection et
+  par le script (`failed`, lien vers https://rclone.org/install/). Refusé
+  aux jetons d'API.
+- `GET /rclone/providers` → `[{ "name": "drive", "description": "Google
+  Drive" }, …]` (tous les types que connaît rclone, triés).
+- `POST /rclone/remotes` `{ "name", "type" }` → `RcloneStep` : la première
+  question (400 : nom refusé ou déjà pris, type inconnu). La conversation
+  est celle de rclone (`config/create` puis `config/update` avec
+  `nonInteractive`, `all`, `continue`), donc la même pour tous les services.
+- `POST /rclone/remotes/{nom}/edit` → `RcloneStep` : modifier un service
+  existant. Même conversation que la création (`config/update` de rclone,
+  toutes les questions), les valeurs actuelles proposées en `default` ; à
+  la fin, pour un service OAuth, `config_refresh_token` (oui : nouvelle
+  connexion). Un secret déjà renseigné (mot de passe, nom contenant
+  `secret`, `token`, `pass`, `key` ou `credentials`) n'est jamais renvoyé :
+  `kept` vrai, `default` vide, et une réponse vide le garde tel quel.
+  Annuler ne supprime pas le service ; les réponses déjà données restent.
+- `POST /rclone/remotes/{nom}/answer` `{ "state", "result", "keep"? }` →
+  `RcloneStep`. Une réponse à une question `password` est masquée par rclone
+  (`core/obscure`) avant d'être écrite. `keep` (faux par défaut) : un
+  `result` vide sur une question `kept` garde le secret actuel ; si RustNVR
+  ne le connaît plus (redémarré, autre page passée à la suite), la réponse
+  est refusée (400) plutôt que d'effacer le secret.
+- `RcloneStep` : `{ "state": "…", "question": RcloneQuestion | null,
+  "error": null | "…", "done": false }`. `done` vrai : le service est
+  configuré. `error` sans `question` : la réponse est refusée, la même
+  question est reposée (avec le `state` renvoyé). `RcloneQuestion` : `{
+  "name", "help" (anglais), "kind": "text" | "password" | "bool" | "choice" |
+  "oauth", "default" (jamais un mot de passe), "examples": [{ "value",
+  "help" }], "required", "exclusive", "advanced" }`. La question
+  `config_is_local` de rclone n'est jamais posée (RustNVR répond « non » :
+  pas de navigateur sur le serveur).
+- **OAuth** (`kind: "oauth"`, Google Drive, OneDrive, Dropbox…) : `POST
+  /rclone/remotes/{nom}/authorize` → `{ "url": "https://accounts.google.com/…" }`.
+  RustNVR lance `rclone authorize <type> [<options>] --auth-no-open-browser`
+  (la commande que rclone indique), demande lui-même l'adresse locale
+  qu'il affiche et rend l'adresse du fournisseur, à ouvrir dans un nouvel
+  onglet. Après l'accord, le navigateur arrive sur
+  `http://127.0.0.1:53682/?state=…&code=…`, qui ne s'affiche pas : `POST
+  /rclone/remotes/{nom}/authorize/finish` `{ "state", "address": "<adresse
+  collée>" }` la rejoue sur le serveur (même `state` vérifié ; seuls le
+  chemin et les paramètres de l'adresse collée sont repris), puis donne le
+  jeton à rclone → `RcloneStep`. 400 : adresse d'une autre autorisation,
+  accès refusé, code expiré (l'autorisation reste en attente tant que
+  `rclone authorize` tourne). Une seule autorisation à la fois, arrêtée
+  après 10 min ; `DELETE /rclone/remotes/{nom}/authorize` → 204
+  l'abandonne. Repli : répondre à la question avec le jeton obtenu par
+  `rclone authorize "<type>"` sur un autre ordinateur (`/answer`).
+- `POST /rclone/remotes/{nom}/test` → `{ "type": "drive", "free_bytes":
+  15000000000 | null }` (`operations/about`, sinon liste de la racine) ;
+  404 : service absent.
+- `DELETE /rclone/remotes/{nom}` → `GET /rclone` ; 409 si une tâche de
+  sauvegarde l'utilise. Ce que le service contient y reste.
+
+### `/api/v1/restore` : restauration
+
+Administrateurs seulement (`capabilities.restore`). Une sauvegarde ouverte
+à la fois, en mémoire, oubliée après 1 h sans usage (ou `close`) ; marche
+sur une installation neuve dès que l'administrateur existe.
+
+- `POST /restore/open` `{ "job": "nas" }` (tâche de cette installation : sa
+  clé et sa phrase) ou `{ "target": <comme une tâche>, "origin"?,
+  "passphrase"? | "recovery_code"? }` (`origin` absent : la seule
+  installation sur la destination ; destination `rustnvr` : celle du code).
+  Une seule liste de la destination, gardée pour la suite :
+
+```json
+{ "origin": "maison", "rustnvr": "2027.01.01", "created_ms": 1798000000000,
+  "configs": [{ "path": "maison/config/rustnvr-config-20261231-101500.rnvrbak",
+    "at_ms": 1798712100000, "bytes": 5120 }],
+  "databases": [{ "path": "maison/db/rustnvr-db-20261231-101500.sqlite.zst.rnvr",
+    "at_ms": 1798712100000, "bytes": 1200000 }],
+  "cameras": [{ "id": "jardin", "name": "Jardin", "here": true,
+    "days": [{ "day": "2026-12-31", "files": 96, "bytes": 2100000000 }] }],
+  "images": { "thumbnails": 1200, "timelapses": 3 }, "has_passphrase": true }
+```
+
+  Configurations et bases du plus récent au plus ancien (aussi les
+  `rustnvr-config-*.rnvrbak` de l'ancienne sauvegarde automatique, à la
+  racine). Les fichiers chiffrés sont essayés avec la clé maîtresse puis
+  les clés précédentes du manifeste. 400 : phrase ou clé de secours fausse,
+  rien trouvé, destination injoignable (120 s au plus), restauration en
+  cours.
+- `POST /restore/config/inspect` `{ "path" }` → `BackupPreview` (comme
+  `/backup/inspect`) ; `POST /restore/config/apply` `{ "path", "files",
+  "motion" }` → `BackupRestored` (pris en compte au redémarrage, bandeau
+  `config_restored`). 400 sans phrase connue.
+- `POST /restore/run` `{ "database": "<path>" | null, "videos": [{ "camera",
+  "to"?, "from_day": "2026-12-01", "to_day": "2026-12-31" }], "images":
+  false, "protect": true }` → 202 `RestoreState`. Une tâche de fond, basse
+  priorité : chaque fichier est décodé dans `.part`, écrit sur le disque
+  puis renommé ; un fichier déjà présent est sauté (reprise possible) ;
+  l'erreur d'un fichier n'arrête pas les autres. Vidéos : dans la
+  destination d'enregistrement de la caméra `to` (sinon le disque local),
+  puis l'index est réconcilié ; `protect` : une période protégée par caméra
+  (note « Restaurée le … »), du premier segment à la fin de `to_day`.
+  Images : miniatures dans `<data_dir>/thumbnails/`, time-lapses dans le
+  dossier de leur destination (sinon le disque local). Base : écrite dans
+  `<data_dir>/rustnvr.db.restore` après contrôle (en-tête SQLite,
+  `PRAGMA integrity_check` sur une copie) ; au démarrage suivant elle
+  remplace `rustnvr.db` (l'ancienne gardée en
+  `rustnvr.db.before-restore-<horodatage>`, avec ses `-wal`/`-shm`), puis
+  les sessions et l'état des tâches de sauvegarde sont vidés (le premier
+  passage complet relit la destination) et les périodes protégées par les
+  restaurations sont refaites. Les comptes de la sauvegarde remplacent les
+  comptes actuels. Bandeau de redémarrage (`config_restored`).
+- `GET /restore/status` · `POST /restore/cancel` · `POST /restore/close` →
+  `{ "open": true, "origin": "maison", "progress": { "running", "cancelled",
+  "files_done", "files_total", "bytes_done", "bytes_total", "skipped",
+  "current", "errors": ["videos/…: raison"] (50 au plus), "more_errors",
+  "started_ms", "finished_ms", "database_ready" } | null }`.
+
+### `/api/v1/vault` : recevoir les sauvegardes d'autres RustNVR
+
+`capabilities.vault` (faux sans base de données). Réglages dans
+`vault.ui.toml` à côté du fichier de configuration (0600, scellé ; compris
+dans la sauvegarde de configuration). Fichiers sous
+`<dossier>/<origine>/…` (dossier par défaut `<data_dir>/received`) : ce
+que l'émetteur envoie, sauf les vidéos, rangées sous
+`videos/<origine>__<caméra>/<jour>/<fichier>`.
+
+Routes de l'émetteur, **hors de l'authentification habituelle**, contrôlées
+par `Authorization: Bearer <code>` (SHA-256 du code comparé en temps
+constant ; le code n'ouvre que son origine, jamais le reste de l'API) ;
+401 pour un mauvais code ou une origine inconnue, 404 si la réception est
+désactivée. Chemins relatifs sans `.`, `..`, `\`, ni `.part`.
+
+- `GET /vault/{origine}/list?prefix=` → `[{ "path", "bytes" }]` (chemins de
+  l'émetteur) ; un préfixe dont une partie est vide, `.` ou `..` donne
+  `[]` : la liste ne sort jamais du dossier de l'origine.
+- `PUT /vault/{origine}/file/{*chemin}` → 201 ; écrit en `.part` au fil de
+  l'eau (jamais gardé en mémoire), synchronisé puis renommé (un envoi
+  interrompu ne laisse qu'un `.part`, effacé après une heure) ; 2 Gio au
+  plus par fichier (413) ; 507 si le quota de l'origine serait dépassé ;
+  409 quand il remplacerait un fichier déjà reçu que sa suppression
+  garderait encore (`min_keep_days`, même règle que `DELETE`), sauf le
+  manifeste `rustnvr-backup.json` et `events/…` que l'émetteur réécrit.
+  Pour l'émetteur, 409 veut dire « déjà là » : le fichier compte comme
+  envoyé.
+- `GET /vault/{origine}/file/{*chemin}` → le fichier ; 404 s'il manque.
+- `DELETE /vault/{origine}/file/{*chemin}` → 204 ; 202 quand le fichier a
+  moins de `min_keep_days` (date dans le nom d'un segment, sinon date du
+  fichier) : gardé et noté dans `<dossier>/<origine>/.deleted.jsonl`, puis
+  supprimé par la tâche horaire une fois assez vieux. La même tâche
+  supprime ce qui dépasse `max_keep_days`, quoi que dise l'émetteur.
+- `GET /vault/{origine}/free` → `{ "free_bytes" }` (reste du quota, borné par
+  le disque ; `null` si inconnu).
+
+Administration (administrateurs, authentification habituelle) :
+
+- `GET /vault` → `{ "enabled", "dir", "default_dir", "origins": [{ "id",
+  "name", "quota_gb", "min_keep_days", "max_keep_days", "show", "bytes",
+  "last_received_ms", "cameras": ["maison__jardin"] }] }` (jamais le code).
+- `PUT /vault` `{ "enabled", "dir"? }` (`dir` absolu, absent ou vide : par
+  défaut) → la vue ; 400 si le dossier est, contient ou se trouve dans un
+  dossier d'enregistrement de ce serveur (hors dossier caché comme
+  `.rustnvr`, liens résolus).
+- `POST /vault/origins` `{ "id", "name", "quota_gb"?, "min_keep_days"?,
+  "max_keep_days"?, "show" }` → la vue avec `"origin"` et `"code":
+  "rnvr1.<origine>.<32 octets base64url>"`, **donné cette seule fois**
+  (`Cache-Control: no-store`). `id` : `[a-z0-9-]` (pas de `_`), pas
+  `origins`, unique ; 400 s'il est l'identifiant d'une caméra de ce serveur
+  ou si une caméra de ce serveur commence par `<id>__`. Une caméra reçue
+  qui prendrait l'identifiant d'une caméra locale est ignorée.
+- `PUT /vault/origins/{id}` (mêmes champs, `id` ignoré) → la vue.
+- `POST /vault/origins/{id}/code` → `{ "origin", "code" }` : un nouveau
+  code, l'ancien ne fonctionne plus.
+- `DELETE /vault/origins/{id}?files=true|false` → la vue ; avec
+  `files=true`, ses fichiers et ses événements reçus sont supprimés (400 si
+  le dossier de réception touche un dossier d'enregistrement : rien n'est
+  supprimé).
+
+Consultation (`show`) : chaque origine montrée devient une destination
+cachée `vault-<origine>` (jamais dans `/storage`, ni les réglages de
+stockage, ni la rétention de l'enregistreur ; indexée à chaque segment reçu
+et à la réconciliation) et ses caméras des caméras reçues
+(`received_from`, voir `/cameras`). À chaque `events/…jsonl` reçu, les
+événements de ce jour de la caméra reçue sont remplacés en base (vignette :
+le fichier reçu `images/thumbnails/<caméra>/<id>.jpg`, jamais effacé avec
+l'événement), sans rien publier. Une suppression manuelle d'un
+enregistrement reçu (`DELETE /recordings/vault-…`) répond 404.
 
 ### `GET /api/v1/backup/auto` · `PUT /api/v1/backup/auto` · `POST /api/v1/backup/auto/run`
 

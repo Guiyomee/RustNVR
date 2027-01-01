@@ -16,7 +16,7 @@ const TAB = 'inline-flex h-8 items-center gap-1.5 rounded px-3 text-[13px] font-
  */
 export function ControlTabs({ current, camera, actions }: { current: 'live' | 'playback'; camera?: string | null; actions?: ReactNode }) {
   const playback = camera ? `/playback?camera=${encodeURIComponent(camera)}` : '/playback'
-  const liveCamera = useLive((s) => (camera ? s.cameras.some((c) => c.id === camera && c.enabled) : false))
+  const liveCamera = useLive((s) => (camera ? s.cameras.some((c) => c.id === camera && c.enabled && !c.received_from) : false))
   const live = camera && liveCamera ? `/?camera=${encodeURIComponent(camera)}` : '/'
   const tab = (to: string, key: 'live' | 'playback', icon: ReactNode, label: string) => (
     <Link to={to} aria-current={current === key ? 'page' : undefined} className={`${TAB} ${current === key ? 'bg-card text-fg shadow-sm' : 'text-muted hover:text-fg'}`}>

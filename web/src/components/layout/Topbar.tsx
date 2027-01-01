@@ -1,4 +1,5 @@
 import { Bell, CircleUser, ShieldAlert } from 'lucide-react'
+import { BackupLatest } from '../backup/ActivityPanel'
 import { busiestGpu, computeGpus, gpuStatusLabel } from '../../lib/gpu'
 import type { ReactNode } from 'react'
 import { useData, useLive } from '../../data/DataContext'
@@ -38,7 +39,9 @@ export const PILL_DOT: Record<Tone, string> = { ok: 'bg-ok', warn: 'bg-warn', er
 
 
 export function Notifications() {
-  const { source } = useData()
+  const { source, capabilities, mode } = useData()
+  const { user } = useAuth()
+  const backups = Boolean(capabilities?.backup_jobs) && mode !== 'demo' && user?.role === 'admin'
   const notifications = useLive((s) => s.notifications)
   const unread = useLive((s) => s.unread)
   return (
@@ -84,6 +87,7 @@ export function Notifications() {
           </ul>
         )}
       </div>
+      {backups && <BackupLatest />}
     </Popover>
   )
 }

@@ -197,7 +197,7 @@ async fn client(state: Arc<ApiState>, mut socket: WebSocket, mut who: Option<Pri
                 }
                 // The state of the destinations comes with `system`; the presence counts with `GET /crossings`.
                 // Face recognition reaches integrations through MQTT and webhooks; the event's `person` reaches the UI with the event itself.
-                Ok(NvrEvent::Snapshot { .. } | NvrEvent::ObjectSnapshot { .. } | NvrEvent::StorageState { .. } | NvrEvent::Presence { .. } | NvrEvent::EventClip { .. } | NvrEvent::Timelapse(_) | NvrEvent::Described { .. } | NvrEvent::Face { .. } | NvrEvent::FacesChanged) => true,
+                Ok(NvrEvent::Snapshot { .. } | NvrEvent::ObjectSnapshot { .. } | NvrEvent::StorageState { .. } | NvrEvent::Presence { .. } | NvrEvent::EventClip { .. } | NvrEvent::Timelapse(_) | NvrEvent::Described { .. } | NvrEvent::Face { .. } | NvrEvent::FacesChanged | NvrEvent::SegmentsDeleted { .. } | NvrEvent::BackupState { .. }) => true,
                 // Missed events: resend the full state.
                 Err(RecvError::Lagged(_)) => send_snapshot(&state, &mut socket, who.as_ref()).await,
                 Err(RecvError::Closed) => return,

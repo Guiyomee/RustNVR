@@ -32,8 +32,10 @@ pub mod power;
 mod preview;
 mod protect;
 mod ptz;
+mod rclone;
 mod recordings;
 mod replay;
+mod restore;
 mod routes;
 mod self_update;
 mod sounds;
@@ -47,25 +49,36 @@ pub mod tls;
 pub mod totp;
 pub mod transcode;
 mod usage;
+mod vault;
 pub mod whats_new;
 mod ws;
 
 pub use backup::MAX_BACKUP_BYTES;
 pub use control::{
     AiModelView, AiProbeInput, AiProbeResult, AiTestObject, AiTestResult, AiView, AutoBackupFile,
-    AutoBackupInput, AutoBackupRun, AutoBackupView, BackupCamera, BackupFile, BackupPreview,
-    BackupRestored, CameraInput, CaptureDay, CapturePicture, CaptureSelection, CapturesSelected,
-    ControlError, CoralView, DestinationInput, EnrollRequest, Enrolled, FaceGroup, FaceRemoval,
-    FaceScanRequest, FaceScanResult, IntelChipView, MqttInput, MqttView, NvidiaCardView,
-    NvrControl, Person, PersonFace, RenamePerson, ReplayPicture, ReplayResult, RestreamInput,
-    RestreamView, ScannedFace, SettingsInput, SettingsView, SpeechStatus, StreamInput,
-    VisionModelsInput, VisionModelsView, WebhookTestResult,
+    AutoBackupInput, AutoBackupRun, AutoBackupView, BackupActivityCurrent, BackupActivityEntry,
+    BackupActivityItem, BackupActivityView, BackupCamera, BackupFile, BackupJobActivity,
+    BackupJobStatus, BackupJobView, BackupPreview, BackupRecovery, BackupRestored, BackupsView,
+    CameraInput, CaptureDay, CapturePicture, CaptureSelection, CapturesSelected, ControlError,
+    CoralView, DestinationInput, EnrollRequest, Enrolled, FaceGroup, FaceRemoval, FaceScanRequest,
+    FaceScanResult, IntelChipView, MqttInput, MqttView, NvidiaCardView, NvrControl, Person,
+    PersonFace, RcloneAuthorize, RcloneExample, RcloneLogLine, RcloneProvider, RcloneQuestion,
+    RcloneRemote, RcloneStep, RcloneTest, RcloneView, RenamePerson, ReplayPicture, ReplayResult,
+    RestoreCamera, RestoreCatalog, RestoreDay, RestoreFile, RestoreImages, RestoreOpenInput,
+    RestoreProgress, RestoreRunInput, RestoreState, RestoreVideos, RestreamInput, RestreamView,
+    Rule321, ScannedFace, SettingsInput, SettingsView, SpeechStatus, StreamInput, VaultCode,
+    VaultInput, VaultOriginInput, VaultOriginView, VaultView, VisionModelsInput, VisionModelsView,
+    WebhookTestResult,
 };
 pub use event_clips::EVENT_CLIPS_DIR;
 pub use routes::router;
 pub use sounds::SoundInfo;
 pub use state::{ApiState, CameraEditInfo, CameraSource, DestinationInfo, StreamSource};
 pub use transcode::LiveSettings;
+pub use vault::{
+    ReceiverOrigin, TOMBSTONES, Tombstone, VaultReceiver, file_time_ms, new_code,
+    received_camera_id,
+};
 
 use std::net::SocketAddr;
 use std::path::PathBuf;

@@ -47,7 +47,7 @@ H.264 / H.265 enregistrés **sans décodage ni réencodage**, Home Assistant par
     </td>
     <td width="50%" valign="top">
       <h3>🖱️ Tout dans l'interface</h3>
-      Caméras (recherche sur le réseau, test de connexion avec aperçu en direct), stockage, détection, IA, MQTT, comptes, sauvegarde. Aucun fichier de configuration à modifier au quotidien.
+      Caméras (recherche sur le réseau, test de connexion avec aperçu en direct), stockage, détection, IA, MQTT, comptes, sauvegardes (enregistrements, images et réglages vers un partage, S3, un autre RustNVR ou un service en ligne par rclone — Google Drive, OneDrive… configuré dans l'interface, connexion comprise — chiffrées, instantanées ou programmées ; sauvegardes reçues consultables en lecture seule ; restauration de la configuration, de la base, des vidéos et des images depuis l'interface, sauvegardes vérifiées régulièrement). Aucun fichier de configuration à modifier au quotidien.
     </td>
   </tr>
   <tr>

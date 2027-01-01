@@ -1206,6 +1206,668 @@ impl AutoBackupConfig {
     }
 }
 
+/// Name of the file, next to the configuration file, holding the backup
+/// jobs set in the web interface (Paramètres → Sauvegarde), the passphrase
+/// and the master key of the backups. Owner only.
+pub const MANAGED_BACKUP_JOBS_FILE: &str = "backups.ui.toml";
+/// Name of the file, next to the configuration file, holding the settings of
+/// the receiver of backups (Réception des sauvegardes): whether it is
+/// enabled, its folder and its origins. Owner only.
+pub const MANAGED_VAULT_FILE: &str = "vault.ui.toml";
+/// Name of the file, next to the configuration file, holding the online
+/// services configured for rclone in the web interface (`RCLONE_CONFIG` of
+/// the `rclone rcd` RustNVR runs). rclone's own format, owner only.
+pub const MANAGED_RCLONE_FILE: &str = "rclone.ui.conf";
+/// Longest name of an rclone service.
+pub const RCLONE_REMOTE_MAX: usize = 40;
+
+/// A name of an rclone service RustNVR accepts: letters, digits, `_`, `-`.
+pub fn valid_rclone_remote(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= RCLONE_REMOTE_MAX
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// A folder in an rclone service: empty (its root) or relative, plain,
+/// `/`-separated.
+pub fn valid_rclone_path(path: &str) -> bool {
+    path.is_empty()
+        || !(path.contains('\\')
+            || path.contains('\0')
+            || path.contains(':')
+            || path
+                .split('/')
+                .any(|part| part.is_empty() || part == "." || part == ".."))
+}
+
+/// Longest name of a backup job.
+pub const BACKUP_JOB_NAME_MAX: usize = 60;
+/// Longest identifier of an origin (`[a-z0-9-]`, no `_`).
+pub const ORIGIN_ID_MAX: usize = 60;
+/// Longest name of an origin, shown in the interface.
+pub const ORIGIN_NAME_MAX: usize = 60;
+/// Largest quota of an origin, in gigabytes.
+pub const ORIGIN_QUOTA_MAX: u64 = 1_000_000;
+/// Longest origin retention in days.
+pub const ORIGIN_KEEP_MAX: u32 = 3650;
+/// Whether `id` may name an origin of the receiver: `[a-z0-9-]` (no `_`:
+/// `<origin>__<camera>` names a received camera), starting with a letter or
+/// a digit, and not `origins` (a route of the receiver).
+pub fn valid_origin_id(id: &str) -> bool {
+    id.len() <= ORIGIN_ID_MAX
+        && id
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && id != "origins"
+}
+
+/// The backup jobs and what they share.
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupJobsConfig {
+    /// Name of this installation in the destinations (`[a-z0-9_-]`): several
+    /// RustNVR may share a bucket.
+    #[serde(default = "default_backup_origin")]
+    pub origin: String,
+    /// Random identifier of this installation, written in the manifest of
+    /// each destination: two RustNVR never write under the same origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation: Option<String>,
+    /// Passphrase wrapping the master key and sealing the configuration
+    /// backups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passphrase: Option<String>,
+    /// The master key (base64), kept so that backups run unattended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_key: Option<String>,
+    /// The jobs.
+    #[serde(default)]
+    pub jobs: Vec<BackupJob>,
+}
+
+impl Default for BackupJobsConfig {
+    fn default() -> Self {
+        Self {
+            origin: default_backup_origin(),
+            installation: None,
+            passphrase: None,
+            master_key: None,
+            jobs: Vec::new(),
+        }
+    }
+}
+
+/// The settings of the receiver of backups: whether it is enabled, its
+/// folder and its origins.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct VaultConfig {
+    /// Receiving backups from other RustNVR.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Where received files are written (default `<data_dir>/received`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+    /// The origins allowed to send, each with its quota and retention.
+    #[serde(default)]
+    pub origins: Vec<VaultOrigin>,
+}
+
+/// One origin allowed to send backups to this receiver.
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct VaultOrigin {
+    /// Identifier (`[a-z0-9-]`, no `_`): used in the paths of the received
+    /// files and in its pairing code.
+    pub id: String,
+    /// Name shown in the interface.
+    pub name: String,
+    /// The secret once given to the sender (`rnvr1.<id>.<base64url 32 o>`);
+    /// only its SHA-256 is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_hash: Option<String>,
+    /// Quota in gigabytes; `None`: no quota beyond the disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_gb: Option<u64>,
+    /// The receiver refuses deletions of files younger than this many days.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_keep_days: Option<u32>,
+    /// Files older than this many days are deleted by the receiver itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_keep_days: Option<u32>,
+    /// The received videos are shown in consultation (read-only cameras).
+    #[serde(default)]
+    pub show: bool,
+}
+
+impl VaultConfig {
+    /// What is wrong with these settings (French, for the interface).
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for o in &self.origins {
+            let what = format!("origine « {} »", o.name);
+            if !valid_origin_id(o.id.as_str()) {
+                out.push(format!(
+                    "{what} : identifiant en lettres minuscules, chiffres et - seulement"
+                ));
+            }
+            if !seen.insert(o.id.as_str()) {
+                out.push(format!("{what} : identifiant « {} » en double", o.id));
+            }
+            let name = o.name.trim().chars().count();
+            if name == 0 || name > ORIGIN_NAME_MAX {
+                out.push(format!("{what} : nom de 1 à {ORIGIN_NAME_MAX} caractères"));
+            }
+            if let Some(gb) = o.quota_gb
+                && !(1..=ORIGIN_QUOTA_MAX).contains(&gb)
+            {
+                out.push(format!("{what} : quota de 1 à {ORIGIN_QUOTA_MAX} Go"));
+            }
+            for (days, label) in [
+                (o.min_keep_days, "garde minimale"),
+                (o.max_keep_days, "garde maximale"),
+            ] {
+                if let Some(d) = days
+                    && !(1..=ORIGIN_KEEP_MAX).contains(&d)
+                {
+                    out.push(format!("{what} : {label} de 1 à {ORIGIN_KEEP_MAX} jours"));
+                }
+            }
+            if let (Some(min), Some(max)) = (o.min_keep_days, o.max_keep_days)
+                && min > max
+            {
+                out.push(format!(
+                    "{what} : la garde minimale dépasse la garde maximale"
+                ));
+            }
+        }
+        out
+    }
+}
+
+/// Whether `ip` is a private address: RFC 1918, 127/8, 100.64/10, ::1,
+/// fc00::/7.
+pub fn private_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            v4.is_loopback()
+                || a == 10
+                || (a == 172 && (16..=31).contains(&b))
+                || (a == 192 && b == 168)
+                || (a == 100 && (64..=127).contains(&b))
+        }
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || v6.to_ipv4_mapped().is_some_and(|v4| private_ip(v4.into()))
+        }
+    }
+}
+
+/// The origin named by a pairing code `rnvr1.<origin>.<secret>`.
+pub fn rustnvr_code_origin(code: &str) -> Option<&str> {
+    let rest = code.trim().strip_prefix("rnvr1.")?;
+    let (origin, secret) = rest.split_once('.')?;
+    (valid_origin_id(origin) && secret.len() >= 40).then_some(origin)
+}
+
+/// Why `url` cannot be the address of a receiving RustNVR (French), or
+/// `None`: `https://`, or `http://` to a private address (an IP literal or
+/// `localhost`), without user, password, query or fragment.
+pub fn rustnvr_url_problem(url: &str) -> Option<String> {
+    let Ok(u) = url::Url::parse(url.trim()) else {
+        return Some("adresse illisible (https://nom-ou-ip:port)".to_owned());
+    };
+    if !u.username().is_empty()
+        || u.password().is_some()
+        || u.query().is_some()
+        || u.fragment().is_some()
+    {
+        return Some("adresse sans identifiant, mot de passe ni paramètres".to_owned());
+    }
+    let private = match u.host() {
+        Some(url::Host::Ipv4(ip)) => private_ip(ip.into()),
+        Some(url::Host::Ipv6(ip)) => private_ip(ip.into()),
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        None => return Some("adresse sans nom de machine".to_owned()),
+    };
+    match u.scheme() {
+        "https" => None,
+        "http" if private => None,
+        "http" => Some(
+            "http:// seulement vers une adresse privée (réseau local) : utilisez https://"
+                .to_owned(),
+        ),
+        _ => Some("l'adresse commence par https://".to_owned()),
+    }
+}
+
+/// The host name made an identifier (`rustnvr` without one).
+pub fn default_backup_origin() -> String {
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    let mut id: String = host
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .take(40)
+        .collect();
+    id = id.trim_matches('-').to_owned();
+    if crate::camera::CameraId::new(id.as_str()).is_err() {
+        id = "rustnvr".to_owned();
+    }
+    id
+}
+
+/// One backup job: what, where, when, for how long.
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupJob {
+    /// Identifier (`[a-z0-9_-]`).
+    pub id: String,
+    /// Name shown.
+    pub name: String,
+    /// Running.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Where it writes.
+    pub target: BackupTargetConfig,
+    /// What it saves.
+    pub contents: BackupContents,
+    /// Cameras whose recordings are saved; `None`: all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cameras: Option<Vec<String>>,
+    /// Only the segments overlapping an event.
+    #[serde(default)]
+    pub only_events: bool,
+    /// As soon as files are written, or in a time window.
+    pub mode: BackupMode,
+    /// The window of [`BackupMode::Scheduled`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<BackupSchedule>,
+    /// How long the backup keeps what the server deleted.
+    pub retention: BackupRetention,
+    /// Largest size of the backup (GB = 10^9 bytes), the oldest recordings
+    /// deleted beyond.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_size_gb: Option<u32>,
+    /// Compression before sending.
+    #[serde(default)]
+    pub compression: Compression,
+    /// Encrypted before sending (always for S3).
+    #[serde(default = "default_true")]
+    pub encrypt: bool,
+    /// Highest upload rate (kilobytes per second).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_kbps: Option<u32>,
+    /// Configuration backups kept.
+    #[serde(default = "default_keep_configs")]
+    pub keep_configs: u32,
+    /// `None`: a configuration backup at each change; `Some(n)`: at most
+    /// one every `n` days, even without change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_every_days: Option<u32>,
+    /// Database copies kept.
+    #[serde(default = "default_keep_databases")]
+    pub keep_databases: u32,
+    /// A database copy every this many hours.
+    #[serde(default = "default_database_every_hours")]
+    pub database_every_hours: u32,
+    /// Alert after this many hours without a successful pass.
+    #[serde(default = "default_alert_after_hours")]
+    pub alert_after_hours: u32,
+    /// A few files read back and decoded every this many days.
+    #[serde(default = "default_verify_every_days")]
+    pub verify_every_days: u32,
+    /// Taken over from the automatic backup of the configuration
+    /// (`backup.ui.toml`): writes in `.rustnvr-backups` under the old names.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy: bool,
+}
+
+fn default_keep_configs() -> u32 {
+    30
+}
+
+fn default_keep_databases() -> u32 {
+    14
+}
+
+fn default_database_every_hours() -> u32 {
+    24
+}
+
+fn default_alert_after_hours() -> u32 {
+    24
+}
+
+fn default_verify_every_days() -> u32 {
+    7
+}
+
+/// Where a backup job writes.
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum BackupTargetConfig {
+    /// A storage destination (`local` or a mounted share).
+    Folder {
+        /// Its identifier.
+        destination: String,
+    },
+    /// An S3-compatible bucket.
+    S3(BackupS3),
+    /// Another RustNVR, by HTTPS, with an origin token.
+    Rustnvr {
+        /// Address of the receiver (`https://…`).
+        url: String,
+        /// Pairing token of an origin, sealed in the file.
+        #[serde(
+            default,
+            serialize_with = "expose_secret",
+            skip_serializing_if = "Option::is_none"
+        )]
+        token: Option<Secret>,
+    },
+    /// An online service configured for rclone (Google Drive, OneDrive…).
+    Rclone {
+        /// Name of the service in `rclone.ui.conf` (without `:`).
+        remote: String,
+        /// Folder in it (empty: its root).
+        #[serde(default)]
+        path: String,
+    },
+}
+
+/// An S3-compatible bucket of a backup job.
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupS3 {
+    /// Endpoint of an S3-compatible service; absent for Amazon S3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// Region.
+    #[serde(default = "default_s3_region")]
+    pub region: String,
+    /// Bucket.
+    pub bucket: String,
+    /// Key prefix.
+    #[serde(default)]
+    pub prefix: String,
+    /// Access key identifier.
+    pub access_key_id: String,
+    /// Secret access key (sealed in the file with the program key).
+    #[serde(
+        default,
+        serialize_with = "expose_secret",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub secret_access_key: Option<Secret>,
+}
+
+/// Writes a secret into a file of the interface (owner only, sealed when a
+/// program key is set); nowhere else.
+fn expose_secret<S: serde::Serializer>(secret: &Option<Secret>, s: S) -> Result<S::Ok, S::Error> {
+    match secret {
+        Some(v) => s.serialize_str(v.expose()),
+        None => s.serialize_none(),
+    }
+}
+
+/// What a backup job saves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupContents {
+    /// The configuration (encrypted with the passphrase).
+    #[serde(default)]
+    pub config: bool,
+    /// A copy of the database (events, accounts, settings).
+    #[serde(default)]
+    pub database: bool,
+    /// The recordings.
+    #[serde(default)]
+    pub videos: bool,
+    /// Event thumbnails and time-lapses.
+    #[serde(default)]
+    pub images: bool,
+}
+
+impl BackupContents {
+    /// Whether nothing is chosen.
+    pub fn is_empty(&self) -> bool {
+        !(self.config || self.database || self.videos || self.images)
+    }
+}
+
+/// When a backup job sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BackupMode {
+    /// Each file as soon as it is finished.
+    Instant,
+    /// In a time window.
+    Scheduled,
+}
+
+/// Days and hours a scheduled job runs (local time).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupSchedule {
+    /// Days, 1 = Monday … 7 = Sunday.
+    pub days: Vec<u8>,
+    /// From this hour (0 to 23)…
+    pub start_hour: u8,
+    /// … to this one; not after `start_hour`: across midnight.
+    pub end_hour: u8,
+}
+
+/// How long a backup keeps what the server deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum BackupRetention {
+    /// Deletes what the retention of the server deletes.
+    Follow,
+    /// Keeps this many days, whatever the server keeps.
+    Days {
+        /// Days.
+        days: u32,
+    },
+    /// Never deletes (except beyond `max_size_gb`).
+    Forever,
+}
+
+/// Compression before sending.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Compression {
+    /// None.
+    Off,
+    /// What compresses: configuration and database (not video nor JPEG,
+    /// already compressed).
+    #[default]
+    Auto,
+    /// Everything, video included (a few percent for more CPU).
+    Strong,
+}
+
+impl BackupJobsConfig {
+    /// What is wrong with these settings (French, for the interface);
+    /// `min_passphrase`: shortest passphrase accepted.
+    pub fn problems(&self, min_passphrase: usize) -> Vec<String> {
+        let mut out = Vec::new();
+        if crate::camera::CameraId::new(self.origin.as_str()).is_err() {
+            out.push(
+                "nom de l'installation : lettres minuscules, chiffres, _ et - seulement".to_owned(),
+            );
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut needs_passphrase = false;
+        for j in &self.jobs {
+            let what = format!("sauvegarde « {} »", j.name);
+            if crate::camera::CameraId::new(j.id.as_str()).is_err() {
+                out.push(format!(
+                    "{what} : identifiant en lettres minuscules, chiffres, _ et -"
+                ));
+            }
+            if !seen.insert(j.id.as_str()) {
+                out.push(format!("{what} : identifiant « {} » en double", j.id));
+            }
+            let name = j.name.trim().chars().count();
+            if name == 0 || name > BACKUP_JOB_NAME_MAX {
+                out.push(format!(
+                    "{what} : nom de 1 à {BACKUP_JOB_NAME_MAX} caractères"
+                ));
+            }
+            if j.contents.is_empty() {
+                out.push(format!("{what} : choisissez ce qu'elle sauvegarde"));
+            }
+            match (&j.mode, &j.schedule) {
+                (BackupMode::Scheduled, None) => {
+                    out.push(format!("{what} : choisissez les jours et les heures"));
+                }
+                (BackupMode::Scheduled, Some(s)) => {
+                    if s.days.is_empty() || s.days.iter().any(|d| !(1..=7).contains(d)) {
+                        out.push(format!(
+                            "{what} : jours de 1 (lundi) à 7 (dimanche), un au moins"
+                        ));
+                    }
+                    if s.start_hour > 23 || s.end_hour > 23 {
+                        out.push(format!("{what} : heures de 0 à 23"));
+                    }
+                }
+                (BackupMode::Instant, _) => {}
+            }
+            let mut range = |v: u32, lo: u32, hi: u32, label: &str| {
+                if !(lo..=hi).contains(&v) {
+                    out.push(format!("{what} : {label} de {lo} à {hi}"));
+                }
+            };
+            range(j.keep_configs, 1, 365, "configurations gardées");
+            range(j.keep_databases, 1, 365, "copies de la base gardées");
+            range(
+                j.database_every_hours,
+                1,
+                168,
+                "copie de la base toutes les (heures)",
+            );
+            range(j.alert_after_hours, 1, 720, "alerte après (heures)");
+            range(j.verify_every_days, 1, 30, "vérification tous les (jours)");
+            if let Some(d) = j.config_every_days {
+                range(d, 1, 30, "configuration tous les (jours)");
+            }
+            if let BackupRetention::Days { days } = j.retention {
+                range(days, 1, 3650, "durée de conservation (jours)");
+            }
+            if let Some(gb) = j.max_size_gb {
+                range(gb, 1, 1_000_000, "taille maximale (Go)");
+            }
+            if let Some(k) = j.max_kbps {
+                range(k, 1, 10_000_000, "débit maximal (Ko/s)");
+            }
+            match &j.target {
+                BackupTargetConfig::Folder { destination } => {
+                    if destination.trim().is_empty() {
+                        out.push(format!("{what} : choisissez le stockage où écrire"));
+                    }
+                }
+                BackupTargetConfig::S3(s3) => {
+                    if !j.encrypt {
+                        out.push(format!(
+                            "{what} : une sauvegarde chez un prestataire est toujours chiffrée"
+                        ));
+                    }
+                    if s3.bucket.trim().is_empty() {
+                        out.push(format!("{what} : nom du seau (bucket) obligatoire"));
+                    }
+                    if s3.access_key_id.trim().is_empty() {
+                        out.push(format!(
+                            "{what} : identifiant de la clé d'accès obligatoire"
+                        ));
+                    }
+                    if s3
+                        .secret_access_key
+                        .as_ref()
+                        .is_none_or(|k| k.expose().is_empty())
+                    {
+                        out.push(format!("{what} : clé secrète obligatoire"));
+                    }
+                    if s3
+                        .endpoint
+                        .as_deref()
+                        .is_some_and(|e| !(e.starts_with("https://") || e.starts_with("http://")))
+                    {
+                        out.push(format!(
+                            "{what} : l'adresse du service commence par https://"
+                        ));
+                    }
+                }
+                BackupTargetConfig::Rustnvr { url, token } => {
+                    if !j.encrypt {
+                        out.push(format!(
+                            "{what} : vers un autre RustNVR, la configuration et la base sont toujours chiffrées"
+                        ));
+                    }
+                    if let Some(p) = rustnvr_url_problem(url) {
+                        out.push(format!("{what} : {p}"));
+                    }
+                    if token.as_ref().is_none_or(|t| t.expose().trim().is_empty()) {
+                        out.push(format!("{what} : code de l'origine obligatoire"));
+                    } else if token
+                        .as_ref()
+                        .is_some_and(|t| rustnvr_code_origin(t.expose()).is_none())
+                    {
+                        out.push(format!("{what} : code de l'origine mal recopié (rnvr1.…)"));
+                    }
+                }
+                BackupTargetConfig::Rclone { remote, path } => {
+                    if !j.encrypt {
+                        out.push(format!(
+                            "{what} : une sauvegarde vers un service en ligne est toujours chiffrée"
+                        ));
+                    }
+                    if !valid_rclone_remote(remote) {
+                        out.push(format!(
+                            "{what} : choisissez le service en ligne (lettres, chiffres, _ et -)"
+                        ));
+                    }
+                    if !valid_rclone_path(path) {
+                        out.push(format!(
+                            "{what} : dossier du service refusé (relatif, sans « .. » ni « : »)"
+                        ));
+                    }
+                }
+            }
+            if j.enabled && (j.encrypt || j.contents.config) {
+                needs_passphrase = true;
+            }
+        }
+        if needs_passphrase
+            && self
+                .passphrase
+                .as_deref()
+                .is_none_or(|p| p.chars().count() < min_passphrase)
+        {
+            out.push(format!(
+                "phrase secrète : {min_passphrase} caractères au moins"
+            ));
+        }
+        out
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ManagedUpdatesFile {
@@ -1242,6 +1904,10 @@ pub enum WebhookEvent {
     /// A recording destination became unusable (share not mounted, not
     /// writable…) or usable again. Not limited by cameras nor objects.
     Storage,
+    /// A backup job went into alert (no successful backup for too long,
+    /// deletions blocked, cannot start) or back to normal. Not limited by
+    /// cameras nor objects.
+    Backup,
     /// A camera has sent no picture for a minute (offline), or is back
     /// after that. Limited by cameras, not by objects.
     Camera,
@@ -3393,6 +4059,200 @@ mod tests {
 
     fn no_env(_: &str) -> Option<String> {
         None
+    }
+
+    const ONE_JOB: &str = r#"
+        origin = "maison"
+        passphrase = "phrase-de-test"
+
+        [[jobs]]
+        id = "nas"
+        name = "NAS du salon"
+        enabled = true
+        target = { type = "folder", destination = "nas" }
+        contents = { config = true, database = true, videos = true, images = false }
+        mode = "instant"
+        retention = { kind = "follow" }
+    "#;
+
+    fn jobs(text: &str) -> BackupJobsConfig {
+        toml::from_str(text).expect("parse")
+    }
+
+    #[test]
+    fn backup_jobs_parse_with_defaults() {
+        let c = jobs(ONE_JOB);
+        let j = &c.jobs[0];
+        assert!(j.encrypt);
+        assert_eq!(j.keep_configs, 30);
+        assert_eq!(j.keep_databases, 14);
+        assert_eq!(j.database_every_hours, 24);
+        assert_eq!(j.alert_after_hours, 24);
+        assert_eq!(j.compression, Compression::Auto);
+        assert_eq!(j.config_every_days, None);
+        assert!(!j.legacy && !j.only_events);
+        assert_eq!(c.problems(8), Vec::<String>::new());
+        // Written back the same.
+        let again: BackupJobsConfig =
+            toml::from_str(&toml::to_string(&c).expect("ser")).expect("parse");
+        assert_eq!(again, c);
+    }
+
+    #[test]
+    fn backup_jobs_problems() {
+        let ok = jobs(ONE_JOB);
+        let bad = |f: &dyn Fn(&mut BackupJobsConfig)| {
+            let mut c = ok.clone();
+            f(&mut c);
+            assert!(!c.problems(8).is_empty(), "{c:?}");
+        };
+        bad(&|c| c.origin = "Maison!".to_owned());
+        bad(&|c| c.jobs[0].id = "NAS".to_owned());
+        bad(&|c| c.jobs.push(c.jobs[0].clone()));
+        bad(&|c| c.jobs[0].name = String::new());
+        bad(&|c| c.jobs[0].name = "x".repeat(61));
+        bad(&|c| c.jobs[0].mode = BackupMode::Scheduled);
+        bad(&|c| {
+            c.jobs[0].mode = BackupMode::Scheduled;
+            c.jobs[0].schedule = Some(BackupSchedule {
+                days: vec![],
+                start_hour: 1,
+                end_hour: 6,
+            });
+        });
+        bad(&|c| {
+            c.jobs[0].mode = BackupMode::Scheduled;
+            c.jobs[0].schedule = Some(BackupSchedule {
+                days: vec![8],
+                start_hour: 1,
+                end_hour: 6,
+            });
+        });
+        bad(&|c| {
+            c.jobs[0].mode = BackupMode::Scheduled;
+            c.jobs[0].schedule = Some(BackupSchedule {
+                days: vec![1],
+                start_hour: 24,
+                end_hour: 6,
+            });
+        });
+        bad(&|c| c.jobs[0].keep_configs = 0);
+        bad(&|c| c.jobs[0].keep_databases = 366);
+        bad(&|c| c.jobs[0].database_every_hours = 169);
+        bad(&|c| c.jobs[0].alert_after_hours = 0);
+        bad(&|c| c.jobs[0].config_every_days = Some(31));
+        bad(&|c| c.jobs[0].retention = BackupRetention::Days { days: 0 });
+        bad(&|c| c.jobs[0].contents = BackupContents::default());
+        bad(&|c| {
+            c.jobs[0].target = BackupTargetConfig::Folder {
+                destination: String::new(),
+            }
+        });
+        bad(&|c| c.passphrase = Some("court".to_owned()));
+        bad(&|c| c.passphrase = None);
+        let s3 = BackupS3 {
+            endpoint: Some("https://s3.example.net".to_owned()),
+            region: "eu-west-3".to_owned(),
+            bucket: "cameras".to_owned(),
+            prefix: String::new(),
+            access_key_id: "AKIDTEST".to_owned(),
+            secret_access_key: Some(Secret::new("SECRET-DE-TEST")),
+        };
+        bad(&|c| {
+            c.jobs[0].target = BackupTargetConfig::S3(s3.clone());
+            c.jobs[0].encrypt = false;
+        });
+        bad(&|c| {
+            c.jobs[0].target = BackupTargetConfig::S3(BackupS3 {
+                bucket: String::new(),
+                ..s3.clone()
+            })
+        });
+        bad(&|c| {
+            c.jobs[0].target = BackupTargetConfig::S3(BackupS3 {
+                secret_access_key: None,
+                ..s3.clone()
+            })
+        });
+        bad(&|c| {
+            c.jobs[0].target = BackupTargetConfig::S3(BackupS3 {
+                endpoint: Some("ftp://x".to_owned()),
+                ..s3.clone()
+            })
+        });
+        let mut good = ok.clone();
+        good.jobs[0].target = BackupTargetConfig::S3(s3.clone());
+        assert_eq!(good.problems(8), Vec::<String>::new());
+        let drive = BackupTargetConfig::Rclone {
+            remote: "drive".to_owned(),
+            path: "rustnvr/maison".to_owned(),
+        };
+        bad(&|c| {
+            c.jobs[0].target = drive.clone();
+            c.jobs[0].encrypt = false;
+        });
+        for (remote, path) in [
+            ("", ""),
+            ("drive:", ""),
+            ("a b", ""),
+            ("drive", "../x"),
+            ("drive", "/x"),
+            ("drive", "a:b"),
+        ] {
+            bad(&|c| {
+                c.jobs[0].target = BackupTargetConfig::Rclone {
+                    remote: remote.to_owned(),
+                    path: path.to_owned(),
+                }
+            });
+        }
+        let mut good = ok.clone();
+        good.jobs[0].target = drive;
+        assert_eq!(good.problems(8), Vec::<String>::new());
+        let parsed: BackupTargetConfig =
+            toml::from_str("type = \"rclone\"\nremote = \"drive\"\n").expect("toml");
+        assert_eq!(
+            parsed,
+            BackupTargetConfig::Rclone {
+                remote: "drive".to_owned(),
+                path: String::new()
+            }
+        );
+        // A job off needs no passphrase.
+        let mut off = ok.clone();
+        off.jobs[0].enabled = false;
+        off.passphrase = None;
+        assert_eq!(off.problems(8), Vec::<String>::new());
+    }
+
+    #[test]
+    fn backup_s3_debug_hides_secret() {
+        let mut c = jobs(ONE_JOB);
+        c.jobs[0].target = BackupTargetConfig::S3(BackupS3 {
+            endpoint: None,
+            region: "us-east-1".to_owned(),
+            bucket: "b".to_owned(),
+            prefix: String::new(),
+            access_key_id: "AKIDTEST".to_owned(),
+            secret_access_key: Some(Secret::new("SECRET-DE-TEST")),
+        });
+        assert!(!format!("{c:?}").contains("SECRET-DE-TEST"));
+        // The file written keeps it (then sealed with the program key).
+        assert!(toml::to_string(&c).expect("ser").contains("SECRET-DE-TEST"));
+    }
+
+    #[test]
+    fn master_key_is_sealed() {
+        let key = crate::sealed::Key::from_text("une clé assez longue pour l'essai").expect("key");
+        let (sealed, n) = crate::sealed::seal_text("master_key = \"abc\"\n", &key).expect("seal");
+        assert_eq!(n, 1);
+        assert!(!sealed.contains("\"abc\""));
+    }
+
+    #[test]
+    fn default_origin_is_an_id() {
+        let o = default_backup_origin();
+        assert!(crate::camera::CameraId::new(o.as_str()).is_ok(), "{o}");
     }
 
     #[test]

@@ -4,6 +4,7 @@
 
 import { API_BASE, apiGet, apiGetFile, apiSend, apiSendForFile, apiUpload } from './client'
 import type {
+  BackupActivityView,
   Languages,
   TalkState,
   Sound,
@@ -27,9 +28,16 @@ import type {
   AutoBackupInput,
   AutoBackupRun,
   AutoBackupView,
+  BackupJob,
   BackupPreview,
+  BackupRecovery,
+  BackupsView,
   Bookmark,
   BackupRestored,
+  RestoreCatalog,
+  RestoreOpenInput,
+  RestoreRunInput,
+  RestoreState,
   CaptureDay,
   CapturePicture,
   ReplayResult,
@@ -75,6 +83,12 @@ import type {
   Timelapse,
   TimelapseRule,
   UpdateStatus,
+  VaultCode,
+  VaultOriginInput,
+  VaultView,
+  RcloneProvider,
+  RcloneStep,
+  RcloneView,
   Webhook,
   WebhookTestResult,
 } from '../types/api'
@@ -472,6 +486,56 @@ export const restoreBackup = (data: string, passphrase: string, files: string[],
 export const getAutoBackup = () => apiGet<AutoBackupView>('/backup/auto', 70_000)
 export const setAutoBackup = (input: AutoBackupInput) => apiSend<AutoBackupView>('PUT', '/backup/auto', input, 70_000)
 export const runAutoBackup = () => apiSend<AutoBackupRun>('POST', '/backup/auto/run', undefined, 120_000)
+// Backup jobs: a share may take a moment to answer.
+const job = (id: string) => `/backups/jobs/${encodeURIComponent(id)}`
+export const getBackups = () => apiGet<BackupsView>('/backups', 70_000)
+export const getBackupActivity = (since: string, rclone: number) =>
+  apiGet<BackupActivityView>(`/backups/activity?since=${encodeURIComponent(since)}&rclone=${rclone}`, 10_000)
+export const setBackupSettings = (origin: string, passphrase?: string) =>
+  apiSend<BackupsView>('PUT', '/backups/settings', { origin, ...(passphrase ? { passphrase } : {}) }, 70_000)
+export const createBackupJob = (input: BackupJob) => apiSend<BackupsView>('POST', '/backups/jobs', input, 70_000)
+export const updateBackupJob = (id: string, input: BackupJob) => apiSend<BackupsView>('PUT', job(id), input, 70_000)
+export const deleteBackupJob = (id: string) => apiSend<BackupsView>('DELETE', job(id), undefined, 70_000)
+export const runBackupJob = (id: string) => apiSend<BackupsView>('POST', `${job(id)}/run`, undefined, 70_000)
+export const confirmBackupDeletes = (id: string) => apiSend<BackupsView>('POST', `${job(id)}/confirm-deletes`, undefined, 70_000)
+export const testBackupJob = (id: string) => apiSend<{ ok: boolean; target: string }>('POST', `${job(id)}/test`, undefined, 90_000)
+export const getRecoverySheet = (passphrase: string) => apiSend<BackupRecovery>('POST', '/backups/recovery', { passphrase }, 30_000)
+export const verifyBackupJob = (id: string) => apiSend<BackupsView>('POST', `${job(id)}/verify`, undefined, 70_000)
+// Restoring (administrators): opening a backup reads its whole list, Argon2 opens its key.
+export const openRestore = (input: RestoreOpenInput) => apiSend<RestoreCatalog>('POST', '/restore/open', input, 130_000)
+export const inspectRestoreConfig = (path: string) => apiSend<BackupPreview>('POST', '/restore/config/inspect', { path }, 60_000)
+export const applyRestoreConfig = (path: string, files: string[], motion: boolean) =>
+  apiSend<BackupRestored>('POST', '/restore/config/apply', { path, files, motion }, 60_000)
+export const runRestore = (input: RestoreRunInput) => apiSend<RestoreState>('POST', '/restore/run', input, 70_000)
+export const getRestoreState = () => apiGet<RestoreState>('/restore/status')
+export const cancelRestore = () => apiSend<RestoreState>('POST', '/restore/cancel')
+export const closeRestore = () => apiSend<RestoreState>('POST', '/restore/close')
+// Online services of rclone (administrators): rclone answers within its 30 s.
+const rcloneRemote = (name: string) => `/rclone/remotes/${encodeURIComponent(name)}`
+export const getRclone = () => apiGet<RcloneView>('/rclone', 45_000)
+/** Asks root to install rclone (installation made by install.sh): `GET /rclone` follows it. */
+export const installRclone = () => apiSend<RcloneView>('POST', '/rclone/install', undefined, 45_000)
+export const getRcloneProviders = () => apiGet<RcloneProvider[]>('/rclone/providers', 45_000)
+export const createRcloneRemote = (name: string, type: string) => apiSend<RcloneStep>('POST', '/rclone/remotes', { name, type }, 70_000)
+/** `keep`: an empty `result` keeps the secret set already (refused when RustNVR no longer knows it). */
+export const answerRclone = (name: string, state: string, result: string, keep = false) =>
+  apiSend<RcloneStep>('POST', `${rcloneRemote(name)}/answer`, { state, result, keep }, 70_000)
+/** Modifies a service: its current values proposed, secrets kept, the connection offered again. */
+export const editRcloneRemote = (name: string) => apiSend<RcloneStep>('POST', `${rcloneRemote(name)}/edit`, undefined, 70_000)
+export const deleteRcloneRemote = (name: string) => apiSend<RcloneView>('DELETE', rcloneRemote(name), undefined, 45_000)
+export const testRcloneRemote = (name: string) => apiSend<{ type: string; free_bytes: number | null }>('POST', `${rcloneRemote(name)}/test`, undefined, 70_000)
+export const startRcloneAuthorize = (name: string) => apiSend<{ url: string }>('POST', `${rcloneRemote(name)}/authorize`, undefined, 45_000)
+export const finishRcloneAuthorize = (name: string, state: string, address: string) =>
+  apiSend<RcloneStep>('POST', `${rcloneRemote(name)}/authorize/finish`, { state, address }, 130_000)
+export const cancelRcloneAuthorize = (name: string) => apiSend<void>('DELETE', `${rcloneRemote(name)}/authorize`, undefined, 15_000)
+// Receiving the backups of other RustNVR (administrators).
+const vaultOrigin = (id: string) => `/vault/origins/${encodeURIComponent(id)}`
+export const getVault = () => apiGet<VaultView>('/vault', 30_000)
+export const setVault = (enabled: boolean, dir: string | null) => apiSend<VaultView>('PUT', '/vault', { enabled, dir }, 30_000)
+export const createVaultOrigin = (input: VaultOriginInput) => apiSend<VaultView & VaultCode>('POST', '/vault/origins', input, 30_000)
+export const updateVaultOrigin = (id: string, input: VaultOriginInput) => apiSend<VaultView>('PUT', vaultOrigin(id), { ...input, id: undefined }, 30_000)
+export const newVaultCode = (id: string) => apiSend<VaultCode>('POST', `${vaultOrigin(id)}/code`, undefined, 30_000)
+export const deleteVaultOrigin = (id: string, files: boolean) => apiSend<VaultView>('DELETE', `${vaultOrigin(id)}?files=${files}`, undefined, 60_000)
 export const resetPresence = (camera: string, line: string) =>
   apiSend<null>('POST', `/cameras/${encodeURIComponent(camera)}/presence/reset`, { line })
 

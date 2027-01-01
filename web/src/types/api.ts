@@ -1,5 +1,6 @@
 // Mirror of crates/rustnvr-api/src/dto.rs (API v1). Change both together and
 // update API_CONTRACT.md. Times are Unix milliseconds (UTC).
+import type { ActivityEntry, ActivityItem, RcloneLine } from '../lib/activity'
 
 export interface Capabilities {
   api_version: number
@@ -27,6 +28,14 @@ export interface Capabilities {
   users: boolean
   /** Backup and restore of the configuration (`/backup`). */
   backup: boolean
+  /** Backup jobs (`/backups`): recordings, pictures, database and configuration copied to a folder or an S3 bucket. */
+  backup_jobs?: boolean
+  /** Restoring from a backup (`/restore`): configuration, database, recordings, pictures. */
+  restore?: boolean
+  /** rclone works on the server: backups to online services (Google Drive, OneDrive…) configured from the interface (`/rclone`). */
+  rclone?: boolean
+  /** Backups of other RustNVR are received (`/vault`); their videos are read-only cameras. */
+  vault?: boolean
   /** Pan, tilt, zoom and presets of motorised cameras (`/cameras/{id}/ptz`), for cameras with `ptz`. */
   ptz?: boolean
   /** Talking through the cameras' loudspeakers (ONVIF backchannel); `/cameras/{id}/talk` tells whether a camera has one. */
@@ -119,6 +128,8 @@ export interface SystemInfo {
   restart_needed: boolean
   /** A configuration backup was restored: restart the server to use it. */
   config_restored?: boolean
+  /** Backup jobs in alert (Settings → Backup): name, why. */
+  backup_problems?: StorageProblem[]
   /** A newer version was published on the watched repository. */
   update_available: string | null
   /** Graphics cards of the machine (Linux). */
@@ -236,6 +247,8 @@ export interface Camera {
   privacy_masks?: number[][]
   /** An ONVIF service is configured: pan, tilt, zoom and presets offered (GET /cameras/{id}/ptz tells whether the camera has them). */
   ptz?: boolean
+  /** A copy received from another RustNVR (name of its origin): read-only, no live view, no detection. */
+  received_from?: string | null
 }
 
 /** Motion detection state of a camera. */
@@ -1234,7 +1247,7 @@ export interface ProtectedRange {
 export type WebhookKind = 'json' | 'discord' | 'ntfy' | 'telegram'
 
 /** What a webhook is called for. */
-export type WebhookEvent = 'motion' | 'objects' | 'end' | 'crossing' | 'storage' | 'camera' | 'recording' | 'ai' | 'clip' | 'timelapse' | 'description' | 'face'
+export type WebhookEvent = 'motion' | 'objects' | 'end' | 'crossing' | 'storage' | 'backup' | 'camera' | 'recording' | 'ai' | 'clip' | 'timelapse' | 'description' | 'face'
 
 /** The message chosen for one kind of call (Discord, ntfy, Telegram); absent fields keep the default. */
 export interface WebhookMessage {
@@ -1445,6 +1458,324 @@ export interface AutoBackupInput {
   every_days: number
   keep: number
   passphrase?: string
+}
+
+/** Where a backup job writes. */
+export type BackupTarget =
+  | { type: 'folder'; destination: string }
+  | {
+      type: 's3'
+      endpoint?: string | null
+      region?: string
+      bucket: string
+      prefix?: string
+      access_key_id: string
+      /** Sent only to change it; never given back. */
+      secret_access_key?: string | null
+    }
+  | {
+      type: 'rustnvr'
+      /** Address of the receiver (`https://…`, or `http://` to a private address). */
+      url: string
+      /** Code of the origin given by the receiver; sent only to change it, never given back. */
+      token?: string | null
+    }
+  | {
+      type: 'rclone'
+      /** Name of the online service (`GET /rclone`), without `:`. */
+      remote: string
+      /** Folder in it (empty: its root). */
+      path?: string
+    }
+
+/** What a backup job saves. */
+export interface BackupContents {
+  config: boolean
+  database: boolean
+  videos: boolean
+  images: boolean
+}
+
+/** Days (1 = Monday … 7 = Sunday) and hours (local time) of a scheduled job; `end_hour` not after `start_hour`: across midnight. */
+export interface BackupSchedule {
+  days: number[]
+  start_hour: number
+  end_hour: number
+}
+
+/** How long the backup keeps what the server deleted. */
+export type BackupRetention = { kind: 'follow' } | { kind: 'days'; days: number } | { kind: 'forever' }
+
+export type BackupCompression = 'off' | 'auto' | 'strong'
+
+/** A backup job (`POST /backups/jobs`, `PUT /backups/jobs/{id}`). */
+export interface BackupJob {
+  id: string
+  name: string
+  enabled: boolean
+  target: BackupTarget
+  contents: BackupContents
+  /** Cameras saved; absent or null: all. */
+  cameras?: string[] | null
+  only_events?: boolean
+  mode: 'instant' | 'scheduled'
+  schedule?: BackupSchedule | null
+  retention: BackupRetention
+  max_size_gb?: number | null
+  compression?: BackupCompression
+  encrypt?: boolean
+  /** Kilobytes per second. */
+  max_kbps?: number | null
+  keep_configs?: number
+  /** Null: a configuration backup at each change. */
+  config_every_days?: number | null
+  keep_databases?: number
+  database_every_hours?: number
+  alert_after_hours?: number
+  /** A few files read back every this many days (1–30). */
+  verify_every_days?: number
+  /** Took the automatic backup over (writes under its old names). */
+  legacy?: boolean
+}
+
+/** State of a running backup job. */
+export interface BackupJobStatus {
+  running: boolean
+  passes: number
+  last_pass_ms: number | null
+  last_success_ms: number | null
+  last_error: string | null
+  pending_files: number
+  pending_bytes: number
+  oldest_pending_ms: number | null
+  sent_files: number
+  sent_bytes: number
+  rate_bps: number
+  free_bytes: number | null
+  deletes_blocked: string | null
+  unbackable: string[]
+  next_pass_ms: number | null
+  /** End of the last check that the backup reads back. */
+  last_verify_ms?: number | null
+  /** What that check found wrong. */
+  verify_problem?: string | null
+}
+
+/** A backup job as shown (`GET /backups`): its settings without the S3 secret, its state. */
+export interface BackupJobView extends BackupJob {
+  has_secret: boolean
+  target_label: string
+  offsite: boolean
+  status: BackupJobStatus | null
+  alert: string | null
+}
+
+/** The 3-2-1 rule: 3 copies, 2 kinds of media, 1 away. */
+export interface Rule321 {
+  copies: number
+  media: number
+  offsite: boolean
+  ok: boolean
+}
+
+/** GET /api/v1/backups. */
+/** `GET /api/v1/backups/activity`: what the backup jobs and rclone are doing. */
+export interface BackupJobActivity {
+  id: string
+  name: string
+  running: boolean
+  pending_files: number
+  pending_bytes: number
+  current: { item: ActivityItem; done_bytes: number; total_bytes: number; rate_bps: number; started_ms: number } | null
+  entries: ActivityEntry[]
+  last_seq: number
+}
+
+export interface BackupActivityView {
+  jobs: BackupJobActivity[]
+  rclone: RcloneLine[]
+  rclone_last: number
+}
+
+export interface BackupsView {
+  origin: string
+  has_passphrase: boolean
+  has_key: boolean
+  jobs: BackupJobView[]
+  rule_321: Rule321
+  /** Storage destinations a folder job may write to. */
+  destinations: string[]
+}
+
+/** One origin of the receiver (`GET /vault`); its code is never shown again. */
+export interface VaultOrigin {
+  id: string
+  name: string
+  quota_gb: number | null
+  min_keep_days: number | null
+  max_keep_days: number | null
+  show: boolean
+  bytes: number
+  last_received_ms: number | null
+  /** Cameras received (`<origin>__<camera>`). */
+  cameras: string[]
+}
+
+/** GET /api/v1/rclone: rclone and its online services (never a secret). */
+export interface RcloneView {
+  /** rclone works on the server. */
+  available: boolean
+  /** Why the services cannot be used now. */
+  problem: string | null
+  remotes: { name: string; type: string }[]
+  /** Installing rclone from the interface (`POST /rclone/install`). */
+  install: {
+    /** Possible here: an installation made by install.sh (not Docker, whose image has rclone). */
+    can_install: boolean
+    /** The last installation asked, if any (`version` always null). */
+    state: InstallState | null
+  }
+}
+
+/** A type of service rclone knows (`GET /rclone/providers`). */
+export interface RcloneProvider {
+  name: string
+  /** English, rclone's words. */
+  description: string
+}
+
+/** A question of rclone's configuration conversation. */
+export interface RcloneQuestion {
+  name: string
+  /** English, rclone's words (empty for `oauth`). */
+  help: string
+  /** `oauth`: an authorization in the browser (`/rclone/remotes/{name}/authorize`). */
+  kind: 'text' | 'password' | 'bool' | 'choice' | 'oauth'
+  /** Value proposed (never a password). */
+  default: string
+  examples: { value: string; help: string }[]
+  required: boolean
+  /** Only the examples are accepted. */
+  exclusive: boolean
+  advanced: boolean
+  /** A secret is set already (a service modified): not shown, an empty answer keeps it. */
+  kept: boolean
+}
+
+/** Where a configuration conversation is. */
+export interface RcloneStep {
+  /** Given back with the answer. */
+  state: string
+  question: RcloneQuestion | null
+  /** Why the last answer was refused: the same question is asked again. */
+  error: string | null
+  done: boolean
+}
+
+/** GET /api/v1/vault: receiving the backups of other RustNVR. */
+export interface VaultView {
+  enabled: boolean
+  dir: string
+  default_dir: string
+  origins: VaultOrigin[]
+}
+
+/** Body of `POST /vault/origins` (with `id`) and `PUT /vault/origins/{id}`. */
+export interface VaultOriginInput {
+  id?: string
+  name: string
+  quota_gb: number | null
+  min_keep_days: number | null
+  max_keep_days: number | null
+  show: boolean
+}
+
+/** The code of an origin, given once (`POST /vault/origins`, `POST /vault/origins/{id}/code`). */
+export interface VaultCode {
+  origin: string
+  code: string
+}
+
+/** `POST /restore/open`: a job of this installation, or a target with the passphrase or the recovery code. */
+export interface RestoreOpenInput {
+  job?: string
+  target?: BackupTarget
+  /** Name of the installation on the target; absent: the only one. */
+  origin?: string
+  passphrase?: string
+  recovery_code?: string
+}
+
+/** A configuration or a database copy of a backup. */
+export interface RestoreFile {
+  path: string
+  at_ms: number | null
+  bytes: number
+}
+
+export interface RestoreDay {
+  day: string
+  files: number
+  bytes: number
+}
+
+export interface RestoreCamera {
+  id: string
+  name: string
+  /** The camera exists here. */
+  here: boolean
+  days: RestoreDay[]
+}
+
+/** What an open backup holds. */
+export interface RestoreCatalog {
+  origin: string
+  rustnvr: string | null
+  created_ms: number | null
+  configs: RestoreFile[]
+  databases: RestoreFile[]
+  cameras: RestoreCamera[]
+  images: { thumbnails: number; timelapses: number }
+  /** The configurations can be opened. */
+  has_passphrase: boolean
+}
+
+/** `POST /restore/run`. */
+export interface RestoreRunInput {
+  database?: string | null
+  videos: { camera: string; to?: string; from_day: string; to_day: string }[]
+  images: boolean
+  protect: boolean
+}
+
+export interface RestoreProgress {
+  running: boolean
+  cancelled: boolean
+  files_done: number
+  files_total: number
+  bytes_done: number
+  bytes_total: number
+  skipped: number
+  current: string | null
+  errors: string[]
+  more_errors: number
+  started_ms: number
+  finished_ms: number | null
+  database_ready: boolean
+}
+
+/** `GET /restore/status`. */
+export interface RestoreState {
+  open: boolean
+  origin: string | null
+  progress: RestoreProgress | null
+}
+
+/** POST /api/v1/backups/recovery. */
+export interface BackupRecovery {
+  origin: string
+  recovery_code: string
+  targets: string[]
 }
 
 /** Kept pictures of one camera on one day (`GET /ai/captures`). */
