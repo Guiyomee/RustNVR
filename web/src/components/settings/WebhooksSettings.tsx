@@ -22,6 +22,7 @@ const EVENTS: { key: Webhook['events'][number]; label: string; help: string }[] 
   { key: 'end', label: t('webhooksSettings.endOfTheEvent'), help: t('webhooksSettings.lengthAndObjectsNoPicture') },
   { key: 'crossing', label: t('webhooksSettings.lineCrossing'), help: t('webhooksSettings.crossingLineCrossedWithThe') },
   { key: 'storage', label: t('webhooksSettings.storageDegraded'), help: t('webhooksSettings.shareNotMountedReadOnly') },
+  { key: 'backup', label: t('webhooksSettings.backupAlert'), help: t('webhooksSettings.backupAlertHelp') },
   { key: 'camera', label: t('webhooksSettings.cameraOfflineBack'), help: t('webhooksSettings.noPictureFor1Min') },
   { key: 'recording', label: t('webhooksSettings.recordingError'), help: t('webhooksSettings.cannotWriteDiskFullDisk') },
   { key: 'ai', label: t('webhooksSettings.aIFailingBack'), help: t('webhooksSettings.objectRecognitionFailed3Times') },
@@ -73,6 +74,7 @@ const MESSAGE_HELP: Record<MessageKind, { title: string; text: string; vars: str
   end: { title: t('webhooksSettings.exampleEndTitle'), text: t('webhooksSettings.exampleEndText'), vars: ['camera', 'objet', 'objets', 'plaque', 'zones', 'duree', 'heure', 'date'] },
   crossing: { title: '{objet} · {ligne} · {camera}', text: t('webhooksSettings.exampleCrossingText'), vars: ['camera', 'ligne', 'sens', 'compte', 'objet', 'heure', 'date'] },
   storage: { title: t('webhooksSettings.exampleStorageTitle'), text: '{erreur}', vars: ['stockage', 'etat', 'erreur', 'heure', 'date'] },
+  backup: { title: t('webhooksSettings.exampleBackupTitle'), text: '{erreur}', vars: ['sauvegarde', 'etat', 'erreur', 'heure', 'date'] },
   camera: { title: t('webhooksSettings.exampleCameraTitle'), text: t('webhooksSettings.exampleCameraText'), vars: ['camera', 'etat', 'erreur', 'duree', 'heure', 'date'] },
   recording: { title: t('webhooksSettings.exampleRecordingTitle'), text: '{erreur}', vars: ['camera', 'etat', 'erreur', 'echecs', 'duree', 'heure', 'date'] },
   ai: { title: t('webhooksSettings.exampleAiTitle'), text: '{erreur}', vars: ['etat', 'erreur', 'echecs', 'duree', 'heure', 'date'] },
@@ -166,7 +168,7 @@ function MessagesEditor({ hook, kind, onChange, disabled }: { hook: Webhook; kin
               </label>
               <div className="flex flex-wrap items-end gap-4">
                 {kind === 'ntfy' && (
-                  <label className="w-56 text-xs text-muted">
+                  <label className="max-w-full w-56 text-xs text-muted">
                     {t('webhooksSettings.ntfyPriority')}
                     <select className={inputCls} value={m.priority ? String(m.priority) : ''} disabled={disabled} onChange={(ev) => setMessage(e.key, { priority: ev.target.value ? Number(ev.target.value) : null })}>
                       {PRIORITIES.map((p) => (
@@ -260,17 +262,17 @@ function HookEditor({ hook, onChange, onRemove, disabled }: { hook: Webhook; onC
       <div className="flex flex-wrap items-end gap-3">
         {kind === 'telegram' ? (
           <>
-            <label className="min-w-72 flex-1 text-sm">
+            <label className="min-w-[min(18rem,100%)] flex-1 text-sm">
               {t('webhooksSettings.botToken')}
               <input className={inputCls} type="password" autoComplete="off" value={hook.token ?? ''} disabled={disabled} placeholder="123456789:AAH…" onChange={(e) => set('token', e.target.value)} />
             </label>
-            <label className="w-56 text-sm">
+            <label className="max-w-full w-56 text-sm">
               {t('webhooksSettings.chatIdentifier')}
               <input className={inputCls} value={hook.chat_id ?? ''} disabled={disabled} placeholder="123456789" onChange={(e) => set('chat_id', e.target.value)} />
             </label>
           </>
         ) : (
-          <label className="min-w-72 flex-1 text-sm">
+          <label className="min-w-[min(18rem,100%)] flex-1 text-sm">
             {kind === 'ntfy' ? t('webhooksSettings.topicAddress') : kind === 'discord' ? t('webhooksSettings.discordWebhookAddress') : t('webhooksSettings.addressCalledPOST')}
             <input
               className={inputCls}
@@ -283,7 +285,7 @@ function HookEditor({ hook, onChange, onRemove, disabled }: { hook: Webhook; onC
           </label>
         )}
         {kind === 'ntfy' && (
-          <label className="w-64 text-sm">
+          <label className="max-w-full w-64 text-sm">
             {t('webhooksSettings.accessTokenOptional')}
             <input className={inputCls} type="password" autoComplete="off" value={hook.token ?? ''} disabled={disabled} placeholder="tk_…" onChange={(e) => set('token', e.target.value || null)} />
           </label>

@@ -877,6 +877,7 @@ fn kind_name(kind: WebhookEvent) -> &'static str {
         WebhookEvent::End => "end",
         WebhookEvent::Crossing => "crossing",
         WebhookEvent::Storage => "storage",
+        WebhookEvent::Backup => "backup",
         WebhookEvent::Camera => "camera",
         WebhookEvent::Recording => "recording",
         WebhookEvent::Ai => "ai",
@@ -1318,6 +1319,57 @@ fn storage_discord(w: &Words, name: &str, problem: Option<&str>, at_ms: i64) -> 
             w.fill("notifications.storageBackTitle", &[("storage", name)]),
             0x22_C5_5E,
             w.get("notifications.storageBackText"),
+            at_ms,
+            false,
+        ),
+    }
+}
+
+/// JSON sent when a backup job goes into alert or back to normal.
+fn backup_body(job: &str, name: &str, problem: Option<&str>, at_ms: i64) -> Value {
+    json!({
+        "type": "backup",
+        "backup": {
+            "job": job,
+            "name": name,
+            "ok": problem.is_none(),
+            "problem": problem,
+            "at_ms": at_ms,
+        },
+        "rustnvr": rustnvr_core::release_version(),
+    })
+}
+
+/// Variables of a backup alert.
+fn backup_vars(w: &Words, name: &str, problem: Option<&str>, at_ms: i64) -> Vars {
+    let etat = if problem.is_some() {
+        "notifications.backupFailed"
+    } else {
+        "notifications.backupBack"
+    };
+    let mut vars = vec![
+        ("sauvegarde", name.to_owned()),
+        ("etat", w.get(etat)),
+        ("erreur", problem.unwrap_or_default().to_owned()),
+    ];
+    vars.extend(when_vars(w, at_ms));
+    vars
+}
+
+/// Discord message of a backup alert.
+fn backup_discord(w: &Words, name: &str, problem: Option<&str>, at_ms: i64) -> Value {
+    match problem {
+        Some(problem) => discord_message(
+            w.fill("notifications.backupFailedTitle", &[("backup", name)]),
+            0xEF_44_44,
+            problem.to_owned(),
+            at_ms,
+            false,
+        ),
+        None => discord_message(
+            w.fill("notifications.backupBackTitle", &[("backup", name)]),
+            0x22_C5_5E,
+            w.get("notifications.backupBackText"),
             at_ms,
             false,
         ),
@@ -2026,6 +2078,7 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
                 Ok(e @ (NvrEvent::Detection(_)
                     | NvrEvent::Crossing { .. }
                     | NvrEvent::StorageState { .. }
+                    | NvrEvent::BackupState { .. }
                     | NvrEvent::RecorderError { .. }
                     | NvrEvent::SegmentFinished(_)
                     | NvrEvent::PictureState { .. }
@@ -2312,6 +2365,27 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
                         )
                     } else {
                         Body::Json(picture_body(&camera, &name, problem, at_ms))
+                    };
+                    queues.push(hook, body);
+                }
+                continue;
+            }
+            NvrEvent::BackupState { job, name, problem } => {
+                let at_ms = jiff::Timestamp::now().as_millisecond();
+                for hook in hooks
+                    .iter()
+                    .filter(|h| h.enabled && h.events.contains(&WebhookEvent::Backup))
+                {
+                    let body = if gets_messages(hook) {
+                        message(
+                            hook,
+                            WebhookEvent::Backup,
+                            backup_discord(&w, &name, problem.as_deref(), at_ms),
+                            None,
+                            &backup_vars(&w, &name, problem.as_deref(), at_ms),
+                        )
+                    } else {
+                        Body::Json(backup_body(&job, &name, problem.as_deref(), at_ms))
                     };
                     queues.push(hook, body);
                 }

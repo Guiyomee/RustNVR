@@ -54,16 +54,16 @@ export function Modal({ open, title, onClose, children, footer, wide = false, gu
         downOnBackdrop.current = false
         if (backdrop && !guarded) onClose()
       }}
-      className={`card m-auto w-[calc(100%-2rem)] p-0 text-fg backdrop:bg-black/60 ${wide ? 'max-w-3xl' : 'max-w-lg'}`}
+      className={`card m-auto w-[calc(100%-2rem)] p-0 text-fg shadow-[var(--shadow-pop)] backdrop:bg-black/60 backdrop:backdrop-blur-[2px] ${wide ? 'max-w-3xl' : 'max-w-lg'}`}
     >
       {open && (
         <div className="flex max-h-[85vh] flex-col">
-          <header className="flex items-center justify-between border-b border-line px-5 py-3">
-            <h2 className="font-semibold">{title}</h2>
+          <header className="flex items-center justify-between gap-3 border-b border-line py-3 pr-3 pl-5">
+            <h2 className="min-w-0 text-base font-semibold">{title}</h2>
             <IconButton label={t('common.close')} icon={<X className="size-4" />} onClick={onClose} />
           </header>
           <div className="overflow-y-auto px-5 py-4">{children}</div>
-          {footer && <footer className="flex justify-end gap-2 border-t border-line px-5 py-3">{footer}</footer>}
+          {footer && <footer className="flex flex-wrap justify-end gap-2 rounded-b-[var(--radius-card)] border-t border-line bg-bg-2/50 px-5 py-3">{footer}</footer>}
         </div>
       )}
     </dialog>

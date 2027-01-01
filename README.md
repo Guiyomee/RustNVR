@@ -47,7 +47,7 @@ H.264 / H.265 recorded **without decoding or re-encoding**, Home Assistant over 
     </td>
     <td width="50%" valign="top">
       <h3>🖱️ Everything in the interface</h3>
-      Cameras (network discovery, connection test with a live preview), storage, detection, AI, MQTT, accounts, backup. No configuration file to edit day to day.
+      Cameras (network discovery, connection test with a live preview), storage, detection, AI, MQTT, accounts, backups (recordings, pictures and settings to a share, S3, another RustNVR or an online service through rclone — Google Drive, OneDrive… set up in the interface, sign-in included — encrypted, instant or scheduled; received backups watched read-only; restore of the settings, database, recordings and pictures from the interface, backups checked regularly). No configuration file to edit day to day.
     </td>
   </tr>
   <tr>
@@ -115,7 +115,7 @@ Then open `https://<server>:8080/`, account `admin`. The interface is in English
 | | |
 |---|---|
 | 🎥 **Recording** | Continuous or motion-triggered (with the seconds before), H.264 and H.265, AAC and G.711 sound; safe writes and automatic repair after a power cut |
-| 📺 **Viewing** | Live view in the browser (≈ 0.5 s behind), video wall, playback with a timeline and several cameras in sync, MP4 exports |
+| 📺 **Viewing** | Control center: every camera live with its own sound and a digital zoom, one click for a large view with PTZ, talk and its events; live view in the browser (≈ 0.5 s behind), video wall, playback with a timeline and several cameras in sync, MP4 exports |
 | 🧠 **Detection** | Motion with zones; optional object recognition: built-in YOLOX on the processor, an Intel graphics chip or a Google Coral, or DeepStack / CodeProject.AI; stricter at night if you wish |
 | 🕹️ **Cameras** | PTZ (ONVIF), USB webcams, conversions on the graphics card (VAAPI, NVENC) for browsers without H.265 |
 | 🔐 **Administration** | Administrator / viewer accounts, built-in HTTPS, webhooks, REST API, new version check |

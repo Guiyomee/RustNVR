@@ -49,6 +49,9 @@
 //! | `<p>/disk_used_percent` | number (local recordings disk) | yes |
 //! | `<p>/disk_low` | `ON` / `OFF` (a destination is short of space) | yes |
 //! | `<p>/storage_problem` | `ON` / `OFF` (a destination cannot be used: share not mounted, not writable…) | yes |
+//! | `<p>/backup_problem` | `ON` / `OFF` (a backup job is in alert: no successful backup for too long, deletions blocked) | yes |
+//! | `<p>/last_backup` | end of the last successful backup (UTC, ISO 8601) | yes |
+//! | `<p>/backup/run` | any payload (command): every enabled backup job makes a pass now | — |
 //!
 //! Messages are queued without ever blocking the NVR: when the broker is
 //! unreachable the client reconnects with an increasing delay, and the whole
@@ -360,6 +363,12 @@ pub struct SystemView {
     /// A storage destination cannot be used (share not mounted, not
     /// writable, not answering).
     pub storage_problem: bool,
+    /// A backup job is in alert (no successful backup for too long,
+    /// deletions blocked).
+    pub backup_problem: bool,
+    /// End of the last successful backup of any job (milliseconds since the
+    /// Unix epoch).
+    pub last_backup_ms: Option<i64>,
     /// Motion detection is paused on every camera.
     pub detection_paused: bool,
 }
@@ -423,6 +432,8 @@ pub trait NvrView: Send + Sync + 'static {
     /// Pauses motion detection on every camera, or resumes it (command from
     /// MQTT).
     fn set_detection_paused(&self, paused: bool) -> BoxFuture<'_, Result<(), String>>;
+    /// Starts a pass of every enabled backup job now (command from MQTT).
+    fn run_backups(&self) -> BoxFuture<'_, Result<(), String>>;
     /// Plays the sound `sound` (its identifier) through the loudspeaker of
     /// `camera` (command from MQTT).
     fn play_sound(&self, camera: CameraId, sound: String) -> BoxFuture<'_, Result<(), String>>;
@@ -1573,6 +1584,19 @@ impl Client {
         self.publish(topic, true, on_off(s.low_space));
         let topic = self.topics.system("storage_problem");
         self.publish(topic, true, on_off(s.storage_problem));
+        let topic = self.topics.system("backup_problem");
+        self.publish(topic, true, on_off(s.backup_problem));
+        if let Some(at) = s
+            .last_backup_ms
+            .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+        {
+            let topic = self.topics.system("last_backup");
+            self.publish(
+                topic,
+                true,
+                at.strftime("%Y-%m-%dT%H:%M:%S+00:00").to_string(),
+            );
+        }
         let topic = self.topics.system("detection");
         self.publish(topic, true, on_off(!s.detection_paused));
     }
@@ -1623,13 +1647,24 @@ impl Client {
                 tracing::warn!("MQTT: cannot subscribe to commands");
             }
         }
-        let topic = self.topics.system("detection/set");
-        if self.client.try_subscribe(topic, QoS::AtLeastOnce).is_err() {
-            tracing::warn!("MQTT: cannot subscribe to commands");
+        for command in ["detection/set", "backup/run"] {
+            let topic = self.topics.system(command);
+            if self.client.try_subscribe(topic, QoS::AtLeastOnce).is_err() {
+                tracing::warn!("MQTT: cannot subscribe to commands");
+            }
         }
     }
 
     fn on_command(&mut self, topic: &str, payload: &[u8]) {
+        if topic == self.topics.system("backup/run") {
+            let view = self.view.clone();
+            tokio::spawn(async move {
+                if let Err(e) = view.run_backups().await {
+                    tracing::warn!(error = %e, "MQTT: backup command failed");
+                }
+            });
+            return;
+        }
         if topic == self.topics.system("detection/set") {
             let Some(on) = parse_on_off(payload) else {
                 tracing::warn!("MQTT: ignored detection command (expected ON or OFF)");
@@ -1851,7 +1886,9 @@ impl Client {
                     .camera(&camera, &format!("line/{}/present", topic_label(&line)));
                 self.publish(topic, true, present.to_string());
             }
-            NvrEvent::StorageState { .. } => self.publish_system().await,
+            NvrEvent::StorageState { .. } | NvrEvent::BackupState { .. } => {
+                self.publish_system().await;
+            }
             NvrEvent::EventClip { event, state } => self.update_clip(&event, &state),
             // A time-lapse video ready: `<p>/<camera>/timelapse` (retained:
             // the last one).
@@ -1910,6 +1947,7 @@ impl Client {
             NvrEvent::FacesChanged => self.publish_people().await,
             NvrEvent::StreamState { .. }
             | NvrEvent::SegmentFinished(_)
+            | NvrEvent::SegmentsDeleted { .. }
             | NvrEvent::RecorderError { .. }
             | NvrEvent::PictureState { .. }
             | NvrEvent::Journey(_)

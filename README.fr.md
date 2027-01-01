@@ -47,7 +47,7 @@ H.264 / H.265 enregistrés **sans décodage ni réencodage**, Home Assistant par
     </td>
     <td width="50%" valign="top">
       <h3>🖱️ Tout dans l'interface</h3>
-      Caméras (recherche sur le réseau, test de connexion avec aperçu en direct), stockage, détection, IA, MQTT, comptes, sauvegarde. Aucun fichier de configuration à modifier au quotidien.
+      Caméras (recherche sur le réseau, test de connexion avec aperçu en direct), stockage, détection, IA, MQTT, comptes, sauvegardes (enregistrements, images et réglages vers un partage, S3, un autre RustNVR ou un service en ligne par rclone — Google Drive, OneDrive… configuré dans l'interface, connexion comprise — chiffrées, instantanées ou programmées ; sauvegardes reçues consultables en lecture seule ; restauration de la configuration, de la base, des vidéos et des images depuis l'interface, sauvegardes vérifiées régulièrement). Aucun fichier de configuration à modifier au quotidien.
     </td>
   </tr>
   <tr>
@@ -115,7 +115,7 @@ Puis `https://<serveur>:8080/`, compte `admin`. L'interface est en français, en
 | | |
 |---|---|
 | 🎥 **Enregistrement** | Continu ou sur mouvement (avec les secondes d'avant), H.264 et H.265, son AAC et G.711 ; écriture sûre et réparation automatique après une coupure |
-| 📺 **Visionnage** | Direct dans le navigateur (≈ 0,5 s de retard), mur d'écrans, relecture avec timeline et plusieurs caméras synchronisées, exports MP4 |
+| 📺 **Visionnage** | Centre de contrôle : toutes les caméras en direct avec leur son et un zoom numérique, un clic pour une vue en grand avec PTZ, « Parler » et ses événements ; direct dans le navigateur (≈ 0,5 s de retard), mur d'écrans, relecture avec timeline et plusieurs caméras synchronisées, exports MP4 |
 | 🧠 **Détection** | Mouvement avec zones ; reconnaissance d'objets optionnelle : YOLOX intégré sur le processeur, une puce graphique Intel ou un Google Coral, ou DeepStack / CodeProject.AI ; plus exigeante la nuit si on le souhaite |
 | 🕹️ **Caméras** | Motorisées (ONVIF PTZ), webcams USB, conversion sur la carte graphique (VAAPI, NVENC) pour les navigateurs sans H.265 |
 | 🔐 **Administration** | Comptes administrateur / lecteur, HTTPS intégré, webhooks, API REST, vérification des nouvelles versions |

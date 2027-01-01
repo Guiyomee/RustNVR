@@ -90,6 +90,97 @@ précautions) sont sur la page de chaque
   reviennent à leur place à la visite suivante. L'interface habituelle reste
   celle par défaut, et celle des téléphones. Un proxy qui ajoute
   `X-Frame-Options: DENY` empêche ce mode (merci à cmathias27).
+- **Centre de contrôle** : la vue d'ensemble, le mur d'écrans et la lecture
+  sont réunis dans une seule entrée du menu, avec deux onglets « Direct » et
+  « Lecture ». Toutes les caméras sont en direct (flux secondaires, rien
+  n'est décodé sur le serveur), chacune avec son bouton son (coupé au
+  départ, plusieurs caméras écoutables à la fois ; il dit si le son est
+  absent du flux, illisible par le navigateur ou bloqué jusqu'au prochain
+  clic) et une loupe de zoom numérique (molette, pincement, glisser, double
+  clic). Un clic sur une vignette l'ouvre **en grand**, en direct : zoom
+  jusqu'à ×8, flux secondaire ou HD, son, « Parler », PTZ et préréglages,
+  messages du haut-parleur, ses événements des dernières 24 h et sa frise
+  (un clic ouvre la lecture à cet instant), ← → pour la caméra voisine,
+  Échap pour revenir à la grille. Le bouton « Lecture » de la vignette et le
+  nom (page de la caméra) restent. Le mur d'écrans quitte le menu pour un
+  bouton « Mur plein écran » (aussi sur téléphone) ; les adresses ne
+  changent pas (`/`, `/mur`, `/playback`, liens Home Assistant). Barre du
+  téléphone : Direct, Lecture, Événements, Plus ; en mode Bureau, Direct et
+  Lecture partagent une fenêtre.
+- **Menu « IA »** (administrateurs) : la reconnaissance d'objets, le modèle
+  de vision, les visages en direct et le serveur MCP quittent les
+  Paramètres pour leur propre page ; `/settings?section=ai` y mène, et la
+  recherche des Paramètres retrouve « IA » et « MCP ».
+- **Débit réseau en envoi et en réception** : la barre du haut (interface
+  habituelle et mode Bureau) affiche « Réseau ↓ … ↑ … », mesuré sur la
+  carte de la route par défaut (toute la machine, ou le conteneur sous
+  Docker), au lieu du seul débit reçu des caméras. Au survol ou d'un clic,
+  une bulle montre la courbe des deux sens sur 1 h, 24 h ou 7 jours.
+  Statistiques → « Réseau (carte) » : reçu et envoyé (moyenne et pic par
+  minute, gardés 7 jours), chaque sens masquable ; le débit actuel est aussi
+  dans Paramètres → Système. `GET /api/v1/system` donne `network`.
+- **Sauvegardes** (nouvelle page « Sauvegarde », administrateurs), façon
+  « Hyper Backup » : des tâches qui copient les enregistrements, les images
+  (vignettes, time-lapses), la base (événements, comptes, réglages) et la
+  configuration (personnes enregistrées comprises) vers un disque ou un
+  partage, un prestataire compatible S3 (Backblaze, Wasabi, OVH, Scaleway,
+  Google Cloud Storage, MinIO…), un autre RustNVR ou un service en ligne par
+  rclone. Au fil de l'eau (chaque enregistrement dès qu'il est terminé) ou à
+  heures fixes, avec un débit maximal. Chiffrées avant l'envoi
+  (ChaCha20-Poly1305, une clé par installation protégée par la phrase
+  secrète et par une clé de secours imprimable), compressées au choix
+  (zstd ; la vidéo n'est jamais réencodée). Elles suivent la rétention du
+  serveur, ou gardent N jours, ou tout. Un disque mort ou non monté ne vide
+  jamais une sauvegarde, trop de suppressions d'un coup attendent une
+  confirmation, et un fichier qui ne passe pas est sauté sans arrêter la
+  passe. Page : l'état d'un coup d'œil (tout va bien, en cours, en alerte,
+  dernière réussite, règle 3-2-1), une carte par tâche (état, dernière et
+  prochaine, progression, erreur en clair, Sauvegarder maintenant,
+  Restaurer, Modifier, Vérifier, Tester, Supprimer), un assistant en cinq
+  étapes (Quoi, Où, Quand, Conservation, Résumé), et les onglets Activité,
+  Restaurer, Destinations, Recevoir et Secours. La sauvegarde automatique de
+  la configuration devient une tâche comme les autres ; le fichier de
+  configuration à télécharger reste dans Restaurer.
+- **Suivi des sauvegardes en cours** (onglet Activité) : pour chaque tâche,
+  le fichier en cours d'envoi (caméra, nom, type), sa progression et son
+  débit sur les dernières secondes, puis le journal des fichiers envoyés
+  (taille, débit, durée) ou en échec (raison), des débuts et fins de passe,
+  et des messages de rclone (nouvelles tentatives, limites du service,
+  statistiques). Gardé en mémoire (200 lignes par tâche), lu seulement
+  quand l'onglet est ouvert. La cloche a une rubrique « Sauvegarde » (le
+  fichier en cours et les 3 dernières lignes).
+- **Alertes de sauvegarde** : une tâche qui ne démarre pas, n'a pas réussi
+  depuis N heures (24 par défaut), attend une confirmation de suppressions
+  ou dont la vérification trouve un fichier abîmé passe en alerte : bandeau
+  sur toutes les pages, notification (et retour à la normale), nouveau type
+  d'appel « Sauvegarde en alerte » des webhooks (Discord, ntfy, Telegram,
+  JSON), et dans Home Assistant « Sauvegarde en alerte », « Dernière
+  sauvegarde » et le bouton « Sauvegarder maintenant ».
+- **Restauration depuis l'interface**, sans SSH, même sur une installation
+  neuve une fois l'administrateur créé : depuis une tâche ou « Ouvrir une
+  sauvegarde… » (phrase secrète ou clé de secours seule). Une version de la
+  configuration (aperçu fichier par fichier), une copie de la base (prise
+  au prochain démarrage, l'ancienne gardée à côté), des vidéos par caméra
+  et par jours (vers une autre caméra au besoin, protégées de la rétention)
+  et les images ; tâche de fond annulable. **Vérification** chaque semaine
+  (réglable) et à la demande : quelques fichiers relus et déchiffrés en
+  entier, et la dernière configuration ouverte.
+- **Sauvegarde vers un autre RustNVR** (une autre maison, un ami) : le
+  récepteur crée des origines (quota, garde minimale et maximale) et donne
+  un code, affiché une seule fois, qui n'ouvre que son origine. Les
+  enregistrements, images et événements arrivent tels quels, configuration
+  et base restent chiffrées. Les caméras reçues se consultent (badge
+  « copie de … », chronologie, lecture, export, événements), sans direct,
+  sans MQTT ni notification.
+- **Services en ligne par rclone** (Google Drive, OneDrive, Dropbox, pCloud,
+  WebDAV, SFTP…), configurés dans l'interface : les questions de rclone une
+  à une, la connexion OAuth sans navigateur sur le serveur (coller
+  l'adresse de la page qui ne s'affiche pas, ou un jeton de `rclone
+  authorize`), tester, modifier (secrets jamais affichés, gardés s'ils sont
+  laissés vides) et supprimer. rclone est facultatif (1.56 au moins) : il
+  est ajouté à l'image Docker, et une installation par `install.sh` propose
+  « Installer rclone » (unité `rustnvr-rclone.path`, qui installe le paquet
+  du système), sans redémarrer RustNVR.
 
 ### Améliorations
 - **CPU de la barre du haut** en pourcentage du processeur entier (100 % =
@@ -103,8 +194,48 @@ précautions) sont sur la page de chaque
 - **Lecture** : un bouton « Direct » bascule entre les enregistrements et le
   direct de la caméra ; une tuile de l'accueil a un bouton « Lecture » qui
   ouvre cette page (merci à cmathias27).
+- **Menu en deux groupes** : « Surveillance » (Centre de contrôle, Caméras,
+  Événements, Images, Vidéos, Time-lapses) puis « Système » (Stockage, Sauvegarde,
+  IA, Visages, Paramètres, À propos), dans le même ordre dans la barre latérale,
+  le menu « Plus » du téléphone, le menu Applications et les icônes du mode
+  Bureau. La page ouverte est marquée par une barre en plus de la couleur.
+- **Même en-tête sur chaque page** : l'icône de la page, son titre, une
+  phrase qui dit à quoi elle sert et les actions principales à droite, qui
+  passent dessous sur un écran étroit.
+- **Messages de confirmation** : « Enregistré », « Supprimé », flux perdu ou
+  revenu… s'affichent quelques secondes dans un coin de l'écran, en plus de
+  la cloche. Supprimer une position PTZ demande confirmation dans une
+  fenêtre de RustNVR, et non plus dans la boîte du navigateur.
+- Boutons, champs, onglets, fenêtres et menus harmonisés (un seul jeu de
+  boutons, survol et focus clavier visibles, champs au même aspect, ombres
+  légères). Les caméras du centre de contrôle se chargent en cases grises
+  à la taille des vignettes ; « Réessayer » quand la liste ne se charge
+  pas ; « Ajouter une caméra » directement dans la liste vide.
+- **Pages lisibles sur petit écran** et dans les petites fenêtres du mode
+  Bureau (onglet Caméras en fiches). Les points de stockage, la rétention et
+  le seuil d'alerte passent des Paramètres à la page « Stockage » : l'état
+  en haut, puis les points de stockage et leurs réglages, puis
+  l'historique ; `/settings?section=storage` y mène.
+- **Onglet Caméras** : un aperçu en direct de chaque caméra (flux
+  secondaire, sinon une image rafraîchie), qui ouvre sa page.
+- **Débits en Mo/s** : la carte réseau et les caméras (cartes, page
+  Caméras, fiche, Statistiques) affichent leur débit en octets par seconde
+  (Ko/s, Mo/s ; 1 Mo/s ≈ 8 Mbit/s), comme les tailles. Les réglages de
+  débit (encodage USB, conversion H.264) restent en kbit/s.
+- **Statistiques → Débit des caméras** : une courbe par caméra en plus du
+  total, chacune à afficher ou masquer d'un clic.
+- **Processeur de RustNVR sur toute la machine** dans les Statistiques
+  (tuile, graphique, colonne par caméra) et la fiche Système, comme dans la
+  barre du haut : 100 % = tout le processeur, et non plus un cœur. L'historique
+  déjà enregistré reste juste.
 
 ### Sécurité et maintenance
+- Sauvegardes : un jeton d'API ne peut ni régler, ni lancer, ni restaurer
+  une sauvegarde, ni régler la réception ou les services en ligne. Modifier
+  une tâche sans redonner sa clé S3 ou le code de l'autre RustNVR ne garde
+  le secret que si la destination ne change pas ; la destination « un autre
+  RustNVR » ne suit pas les redirections. Le code d'une origine est
+  comparé en temps constant et n'ouvre que son dossier.
 - **Changer un mot de passe révoque aussi les jetons d'API du compte**
   (signalé par cddu33) : jusqu'ici, seules ses sessions étaient fermées ; un
   jeton créé avant continuait de donner accès au compte, sans que rien ne le

@@ -274,7 +274,8 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
         }
         wait = CHECK;
         let settings = shared.auto_backup.settings();
-        if !settings.enabled {
+        // Taken over by a backup job.
+        if !settings.enabled || shared.backup_jobs.has_legacy() {
             continue;
         }
         let newest = match folder(&shared, &settings.destination).await {

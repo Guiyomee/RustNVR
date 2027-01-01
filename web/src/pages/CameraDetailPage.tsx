@@ -12,9 +12,9 @@ import { TalkButton } from '../components/cameras/TalkButton'
 import { RecordingBadge } from '../components/cameras/RecordingBadge'
 import { SeenObjects } from '../components/cameras/SeenObjects'
 import { TimelapseCard } from '../components/cameras/TimelapseCard'
-import { Button } from '../components/ui/Button'
+import { Button, buttonClass } from '../components/ui/Button'
 import { Badge, Card, CardHeader, InfoList } from '../components/ui/Card'
-import { EmptyState, ErrorState, LoadingState } from '../components/ui/States'
+import { EmptyState, ErrorState, LoadingState, reloadPage } from '../components/ui/States'
 import { CameraStatusBadge } from '../components/ui/StatusIndicator'
 import { Segmented, Tabs } from '../components/ui/Tabs'
 import { useIsViewer, useReadOnly } from '../auth/AuthGate'
@@ -98,7 +98,7 @@ function RecordingsTab({ camera }: { camera: Camera }) {
         <>
         <ul className="max-h-[520px] divide-y divide-line overflow-y-auto">
           {shown.map((r) => (
-            <li key={r.start_ms} className="flex items-center gap-3 px-4 py-2 text-sm">
+            <li key={r.start_ms} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-sm">
               <span className="tabular w-32 shrink-0">
                 {formatTime(r.start_ms, true)} → {formatTime(r.end_ms)}
               </span>
@@ -109,7 +109,7 @@ function RecordingsTab({ camera }: { camera: Camera }) {
                   {t('common.play')}
                 </Button>
                 {r.url ? (
-                  <a href={withBase(r.url)} download className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line px-2.5 text-xs font-medium hover:bg-line/60">
+                  <a href={withBase(r.url)} download className={buttonClass('secondary', 'sm')}>
                     <Download className="size-3.5" aria-hidden /> MP4
                   </a>
                 ) : (
@@ -182,7 +182,7 @@ export function CameraDetailPage({ id }: { id: string }) {
   )
 
   if (!camera) {
-    if (!loaded) return error ? <ErrorState error={error} /> : <LoadingState />
+    if (!loaded) return error ? <ErrorState error={error} onRetry={reloadPage} /> : <LoadingState />
     return (
       <Card>
         <EmptyState title={t('cameraDetail.cameraNotFound')}>
@@ -221,8 +221,8 @@ export function CameraDetailPage({ id }: { id: string }) {
       </div>
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div>
-          <div className="flex items-center gap-3">
-            <h1 className="text-xl font-semibold">{camera.name}</h1>
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="min-w-0 text-xl font-semibold">{camera.name}</h1>
             {demo && <Badge tone="demo">{t('common.demo')}</Badge>}
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
@@ -234,7 +234,7 @@ export function CameraDetailPage({ id }: { id: string }) {
               </span>
             )}
             {!demo && <MotionStatus camera={camera} />}
-            <span className="font-mono">{camera.endpoint}</span>
+            <span className="min-w-0 font-mono break-all">{camera.endpoint}</span>
             {!demo && <SeenObjects camera={camera.id} />}
             {!demo && <RecordingBadge camera={camera} />}
             <span>{camera.recording_enabled ? `${camera.record_mode === 'motion' ? t('cameraDetail.recordingOnMotion') : t('cameraDetail.continuousRecording')} (${destinationsLabel(camera.record_destinations)})` : t('cameraDetail.recordingOff')}</span>
@@ -343,7 +343,17 @@ export function CameraDetailPage({ id }: { id: string }) {
                 </div>
               )}
               <div ref={liveRef} className="card aspect-video overflow-hidden">
-                <CameraPlayer camera={camera} active large stream={camera.has_sub_stream ? liveStream : undefined} lowLatency={webrtc && transport === 'webrtc'} />
+                {camera.received_from ? (
+                  // A copy received from another RustNVR: recordings only.
+                  <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted">
+                    <p>{t('cameras.receivedNoLive', { origin: camera.received_from })}</p>
+                    <Link to={`/playback?camera=${encodeURIComponent(camera.id)}`} className="text-accent hover:underline">
+                      {t('cameras.receivedPlayback')}
+                    </Link>
+                  </div>
+                ) : (
+                  <CameraPlayer camera={camera} active large stream={camera.has_sub_stream ? liveStream : undefined} lowLatency={webrtc && transport === 'webrtc'} />
+                )}
               </div>
             </div>
             <div className="space-y-4">
@@ -371,7 +381,7 @@ export function CameraDetailPage({ id }: { id: string }) {
             onCategory={setSetting}
             connection={{
               actions: (
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <Button
                     size="sm"
                     icon={<CopyPlus className="size-3.5" />}

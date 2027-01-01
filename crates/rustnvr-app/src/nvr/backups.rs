@@ -83,14 +83,9 @@ fn blocking_failed(_: tokio::task::JoinError) -> ControlError {
     ControlError::Internal("sauvegarde interrompue".to_owned())
 }
 
-/// The backup of the configuration, encrypted with `passphrase`.
-pub(super) async fn make(shared: &Shared, passphrase: String) -> Result<Vec<u8>, ControlError> {
-    if passphrase.chars().count() < backup::MIN_PASSPHRASE {
-        return Err(ControlError::Invalid(format!(
-            "phrase secrète : {} caractères au moins",
-            backup::MIN_PASSPHRASE
-        )));
-    }
+/// What a backup of the configuration holds, not encrypted. Blocking work
+/// off the runtime.
+pub(super) async fn gather(shared: &Shared) -> Result<backup::Backup, ControlError> {
     let config = config_file(shared)?;
     let motion: BTreeMap<String, MotionSettings> = match &shared.database {
         Some(db) => db
@@ -115,12 +110,28 @@ pub(super) async fn make(shared: &Shared, passphrase: String) -> Result<Vec<u8>,
     };
     let people = collect_people(shared).await?;
     let now = jiff::Timestamp::now().as_millisecond();
-    let sealed = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let mut b = backup::collect(&config, motion, now)
             .map_err(|e| ControlError::Internal(format!("lecture de la configuration : {e}")))?;
         b.wall = wall;
         b.journeys = journeys;
         b.people = people;
+        Ok(b)
+    })
+    .await
+    .map_err(blocking_failed)?
+}
+
+/// The backup of the configuration, encrypted with `passphrase`.
+pub(super) async fn make(shared: &Shared, passphrase: String) -> Result<Vec<u8>, ControlError> {
+    if passphrase.chars().count() < backup::MIN_PASSPHRASE {
+        return Err(ControlError::Invalid(format!(
+            "phrase secrète : {} caractères au moins",
+            backup::MIN_PASSPHRASE
+        )));
+    }
+    let b = gather(shared).await?;
+    let sealed = tokio::task::spawn_blocking(move || {
         let files = b.files.len();
         let cameras = b.motion.len();
         backup::seal(&b, &passphrase)
@@ -143,6 +154,18 @@ pub(super) async fn make(shared: &Shared, passphrase: String) -> Result<Vec<u8>,
         "configuration backup made"
     );
     Ok(sealed.0)
+}
+
+/// A digest of the configuration as it would be backed up (the time it is
+/// made left out), to know whether it changed.
+pub(super) async fn digest(shared: &Shared) -> Result<[u8; 32], ControlError> {
+    let mut b = gather(shared).await?;
+    b.created_ms = 0;
+    let json = serde_json::to_vec(&b).map_err(|e| ControlError::Internal(e.to_string()))?;
+    let d = ring::digest::digest(&ring::digest::SHA256, &json);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(d.as_ref());
+    Ok(out)
 }
 
 fn preview_dto(p: backup::Preview) -> BackupPreview {

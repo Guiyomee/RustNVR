@@ -164,10 +164,47 @@ async fn reconcile_destination(db: &Database, dest: &Destination) -> (u64, u64) 
     (added, removed)
 }
 
-/// Reconciles every available destination with the index.
+/// Indexes the segment `file` of `camera` received from another RustNVR
+/// (destination `destination`, day `day`, name `name`): its duration read
+/// from its boxes, nothing decoded.
+pub(super) async fn index_file(
+    db: &Database,
+    destination: &str,
+    camera: &str,
+    day: &str,
+    name: &str,
+    file: std::path::PathBuf,
+) {
+    let Some(start_ms) = parse_segment_start_ms(name) else {
+        return;
+    };
+    let Ok(Some((ms, bytes))) = tokio::task::spawn_blocking(move || {
+        let bytes = std::fs::metadata(&file).ok()?.len();
+        Some((duration_ms(&file)?, bytes))
+    })
+    .await
+    else {
+        return; // unreadable: not playable anyway
+    };
+    let record = SegmentRecord {
+        destination: destination.to_owned(),
+        camera: camera.to_owned(),
+        day: day.to_owned(),
+        file: name.to_owned(),
+        start_ms,
+        end_ms: start_ms + ms,
+        bytes,
+    };
+    if let Err(e) = db.upsert_segment(&record).await {
+        warn!(error = %e, "index: received segment not added");
+    }
+}
+
+/// Reconciles every available destination with the index (those of the
+/// backups received too).
 pub(super) async fn reconcile(shared: &Arc<Shared>, db: &Database) {
     let started = Instant::now();
-    let destinations: Vec<Destination> = shared
+    let mut destinations: Vec<Destination> = shared
         .state
         .lock()
         .await
@@ -176,6 +213,7 @@ pub(super) async fn reconcile(shared: &Arc<Shared>, db: &Database) {
         .into_iter()
         .map(|(d, _)| d)
         .collect();
+    destinations.extend(shared.vault.destinations());
     let ids: Vec<String> = destinations.iter().map(|d| d.id.clone()).collect();
     if let Err(e) = db.retain_destinations(&ids).await {
         warn!(error = %e, "index: cannot forget removed destinations");

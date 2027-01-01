@@ -224,7 +224,7 @@ export function EventsPage() {
   if (events.error instanceof UnavailableError) {
     return (
       <>
-        <PageHeader title={t('common.events')} />
+        <PageHeader title={t('common.events')} description={t('events.detectedMotionAIIsOptional')} />
         <Card>
           <Unavailable title={t('events.noEventAvailable')} route="GET /api/v1/events">
             {t('events.thisServerDoesNotRecord')}
@@ -272,7 +272,7 @@ export function EventsPage() {
         title={t('common.events')}
         description={t('events.detectedMotionAIIsOptional')}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
           {!demo && (
             <Button size="sm" variant={showStats ? 'primary' : 'secondary'} icon={<BarChart3 className="size-3.5" />} onClick={() => setShowStats(!showStats)} aria-pressed={showStats}>
               {t('events.activity')}
@@ -354,7 +354,7 @@ export function EventsPage() {
             </select>
           </label>
         )}
-        <div className="flex items-center gap-2 text-sm">
+        <div className="flex flex-wrap items-center gap-2 text-sm">
           <span className="text-muted">{t('common.period')}</span>
           <Segmented label={t('common.period')} options={[...PERIODS]} value={hours} onChange={(h) => (setHours(h), setLimit(PAGE))} />
         </div>
@@ -455,7 +455,7 @@ export function EventsPage() {
           </ul>
         </Card>
       ) : (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-6">
+        <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-6">
           {shown.map((i) =>
             i.kind === 'journey' ? (
               <div key={`j${i.id}`} className={`relative min-w-0 sm:col-span-2 ${ring(i)}`}>

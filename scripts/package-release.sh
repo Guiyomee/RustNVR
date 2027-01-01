@@ -6,8 +6,9 @@
 #
 # → dist/rustnvr-2026.11.03-linux-x86_64.tar.gz and its .sha256 (linux-aarch64
 # with RUSTNVR_ARCH=aarch64, for a program built for ARM 64-bit), with:
-#   bin/rustnvr, share/web/, rustnvr.service, rustnvr-update.path and
-#   rustnvr-update.service, config.example.toml,
+#   bin/rustnvr, share/web/, rustnvr.service, rustnvr-update.path,
+#   rustnvr-update.service, rustnvr-rclone.path, rustnvr-rclone.service,
+#   config.example.toml,
 #   install.sh (also the `rustnvr-update` command), the licenses, and
 #   lib/libonnxruntime.so with its licenses when RUSTNVR_ORT is the folder
 #   made by scripts/fetch-onnxruntime.sh for the same architecture,
@@ -54,7 +55,7 @@ for pair in "RUSTNVR_TFLITE:libtensorflowlite_c.so:LICENSE-tensorflow ThirdParty
 done
 install -m 0644 packaging/udev/60-rustnvr-coral.rules "$DIR/"
 cp -r web/dist "$DIR/share/web"
-install -m 0644 packaging/systemd/rustnvr.service packaging/systemd/rustnvr-update.path packaging/systemd/rustnvr-update.service config.example.toml LICENSE licenses/LICENSE-MIT licenses/LICENSE-APACHE LICENSE-libopus "$DIR/"
+install -m 0644 packaging/systemd/rustnvr.service packaging/systemd/rustnvr-update.path packaging/systemd/rustnvr-update.service packaging/systemd/rustnvr-rclone.path packaging/systemd/rustnvr-rclone.service config.example.toml LICENSE licenses/LICENSE-MIT licenses/LICENSE-APACHE LICENSE-libopus "$DIR/"
 install -m 0755 packaging/install.sh "$DIR/install.sh"
 
 mkdir -p "$OUT"

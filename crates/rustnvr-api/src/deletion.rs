@@ -74,9 +74,10 @@ async fn remove(db: Option<&Database>, s: &Segment) -> Result<(), ApiError> {
 }
 
 /// Root folder of the destination `id`.
+/// Received backups are consulted, never changed: not found here.
 fn destination_root(state: &ApiState, id: &str) -> Option<PathBuf> {
     state
-        .destinations()
+        .local_destinations()
         .into_iter()
         .find(|d| d.id == id)
         .map(|d| d.root)

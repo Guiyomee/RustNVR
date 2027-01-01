@@ -5,7 +5,7 @@ import { getCameras, getCapabilities, getEvents, getRecordings, getStorage, getS
 import { LiveSocket } from '../api/ws'
 import { LiveStore } from '../state/liveStore'
 import type { EventKind } from '../types/api'
-import { totalKbps, type DataSource } from './source'
+import type { DataSource } from './source'
 import { t } from '../lib/i18n'
 import { objectLabel } from '../lib/objects'
 
@@ -77,6 +77,14 @@ export function createLiveSource(): DataSource {
                 if (!now.has(name)) store.notify('info', t('liveSource.storageBackName', { name }))
               }
               if (low && low !== before) store.notify('warning', t('liveSource.lowDiskSpaceLow', { low }))
+              const wasBackup = problems(previous?.backup_problems)
+              const nowBackup = problems(msg.system.backup_problems)
+              for (const [name, problem] of nowBackup) {
+                if (wasBackup.get(name) !== problem) store.notify('error', t('liveSource.backupAlertNameProblem', { name, problem }))
+              }
+              for (const name of wasBackup.keys()) {
+                if (!nowBackup.has(name)) store.notify('info', t('liveSource.backupBackName', { name }))
+              }
               break
             }
             case 'camera':
@@ -125,7 +133,6 @@ export function createLiveSource(): DataSource {
     },
     capabilities: getCapabilities,
     // Asked for: the WebSocket sends a camera when its state changes, not its bit rate.
-    receivedKbps: async () => totalKbps(await getCameras()),
     recordings: getRecordings,
     storage: getStorage,
     events: async (q) => {

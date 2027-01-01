@@ -1,4 +1,5 @@
 import { Bell, CircleUser, ShieldAlert } from 'lucide-react'
+import { BackupLatest } from '../backup/ActivityPanel'
 import { busiestGpu, computeGpus, gpuStatusLabel } from '../../lib/gpu'
 import type { ReactNode } from 'react'
 import { useData, useLive } from '../../data/DataContext'
@@ -9,6 +10,7 @@ import { useNow } from '../../hooks/useUi'
 import { useAuth } from '../../auth/AuthGate'
 import { Link, navigate } from '../../lib/router'
 import { Logo } from './Logo'
+import { NetworkIndicator } from './NetworkIndicator'
 import { WhatsNewButton } from '../whatsnew/WhatsNew'
 import { Button, IconButton } from '../ui/Button'
 import { Popover } from '../ui/Popover'
@@ -37,7 +39,9 @@ export const PILL_DOT: Record<Tone, string> = { ok: 'bg-ok', warn: 'bg-warn', er
 
 
 export function Notifications() {
-  const { source } = useData()
+  const { source, capabilities, mode } = useData()
+  const { user } = useAuth()
+  const backups = Boolean(capabilities?.backup_jobs) && mode !== 'demo' && user?.role === 'admin'
   const notifications = useLive((s) => s.notifications)
   const unread = useLive((s) => s.unread)
   return (
@@ -83,6 +87,7 @@ export function Notifications() {
           </ul>
         )}
       </div>
+      {backups && <BackupLatest />}
     </Popover>
   )
 }
@@ -178,7 +183,7 @@ export function Topbar() {
   return (
     <header className="sticky top-0 z-30 flex min-h-[60px] flex-wrap items-center gap-x-3 gap-y-2 sm:gap-x-7 lg:min-h-[72px] border-b border-line bg-bg/95 px-4 py-3 backdrop-blur lg:px-6">
       {/* Phones: the mark leads home; the menu is « Plus » in the bottom bar. */}
-      <Link to="/" className="lg:hidden" aria-label={t('common.overview')}>
+      <Link to="/" className="lg:hidden" aria-label={t('nav.controlCenter')}>
         <Logo compact />
       </Link>
 
@@ -237,6 +242,7 @@ export function Topbar() {
               .join('\n')}
           />
         </dl>
+        <NetworkIndicator />
         <div className="flex items-center gap-2">
           <WhatsNewButton />
           <Notifications />

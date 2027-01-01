@@ -248,6 +248,11 @@ pub struct UsageMinute {
     pub host_cpu: Option<MeanPeak>,
     /// Memory in use on the machine, bytes (server only).
     pub host_mem: Option<MeanPeak>,
+    /// Received by the network interface of the default route, kbit/s
+    /// (server only).
+    pub net_rx: Option<MeanPeak>,
+    /// Sent by that interface, kbit/s (server only).
+    pub net_tx: Option<MeanPeak>,
     /// Analyses of the object recognition during the minute.
     pub ai_count: u32,
     /// Their total time, milliseconds.
@@ -256,7 +261,7 @@ pub struct UsageMinute {
 
 impl UsageMinute {
     /// The measures in the order of the columns of `usage_minutes`.
-    fn measures(&self) -> [Option<MeanPeak>; 6] {
+    fn measures(&self) -> [Option<MeanPeak>; 8] {
         [
             self.cpu,
             self.mem,
@@ -264,6 +269,8 @@ impl UsageMinute {
             self.gpu,
             self.host_cpu,
             self.host_mem,
+            self.net_rx,
+            self.net_tx,
         ]
     }
 }
@@ -284,6 +291,8 @@ fn usage_from_row(r: &SqliteRow) -> Result<UsageMinute, DbError> {
         gpu: pair("gpu")?,
         host_cpu: pair("host_cpu")?,
         host_mem: pair("host_mem")?,
+        net_rx: pair("net_rx")?,
+        net_tx: pair("net_tx")?,
         ai_count: u32::try_from(count).unwrap_or(0),
         ai_ms: r.try_get("ai_ms")?,
     })
@@ -515,6 +524,14 @@ fn cameras_from_row(row: &SqliteRow) -> Result<Option<Vec<String>>, DbError> {
 pub struct Database {
     pool: SqlitePool,
     thumbnails: PathBuf,
+}
+
+/// The file of thumbnail `t` (relative to `root`) when it belongs to this
+/// server: an absolute path is the picture of a received backup, kept by its
+/// folder, never deleted with the event.
+fn own_thumbnail(root: &Path, t: &str) -> Option<PathBuf> {
+    let p = Path::new(t);
+    (!p.is_absolute()).then(|| root.join(p))
 }
 
 fn event_from_row(row: &SqliteRow) -> Result<DetectionEvent, DbError> {
@@ -768,6 +785,51 @@ impl Database {
         rows.iter().map(event_from_row).collect()
     }
 
+    /// Replaces the events of `camera` that started in `[from_ms, to_ms)`
+    /// with `events`, each with the absolute path of its picture: the events
+    /// of a day received from another RustNVR. They get identifiers of this
+    /// database (journeys are left out: they name events of the sender).
+    /// Nothing is published: received events never notify.
+    pub async fn replace_received_events(
+        &self,
+        camera: &CameraId,
+        from_ms: i64,
+        to_ms: i64,
+        events: &[(DetectionEvent, Option<PathBuf>)],
+    ) -> Result<u64, DbError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM events WHERE camera = ? AND start_ms >= ? AND start_ms < ?")
+            .bind(camera.as_str())
+            .bind(from_ms)
+            .bind(to_ms)
+            .execute(&mut *tx)
+            .await?;
+        let mut n = 0;
+        for (e, picture) in events {
+            if e.start_ms < from_ms || e.start_ms >= to_ms {
+                continue;
+            }
+            sqlx::query(
+                "INSERT INTO events (camera, kind, start_ms, end_ms, score, zones, objects, thumbnail, description) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(camera.as_str())
+            .bind(e.kind.as_str())
+            .bind(e.start_ms)
+            .bind(e.end_ms.unwrap_or(e.start_ms))
+            .bind(f64::from(e.score))
+            .bind(serde_json::to_string(&e.zones)?)
+            .bind(serde_json::to_string(&e.objects)?)
+            .bind(picture.as_ref().and_then(|p| p.to_str()))
+            .bind(e.description.as_deref())
+            .execute(&mut *tx)
+            .await?;
+            n += 1;
+        }
+        tx.commit().await?;
+        Ok(n)
+    }
+
     /// Deletes the events that started before `before_ms`, with their
     /// thumbnails; returns how many were deleted.
     pub async fn delete_events_before(&self, before_ms: i64) -> Result<u64, DbError> {
@@ -786,7 +848,9 @@ impl Database {
         let root = self.thumbnails.clone();
         tokio::task::spawn_blocking(move || {
             for t in thumbnails {
-                let _ = std::fs::remove_file(root.join(t));
+                if let Some(path) = own_thumbnail(&root, &t) {
+                    let _ = std::fs::remove_file(path);
+                }
             }
         })
         .await
@@ -832,8 +896,7 @@ impl Database {
             }
         }
         tx.commit().await?;
-        if let Some(t) = thumbnail {
-            let path = self.thumbnails.join(t);
+        if let Some(path) = thumbnail.and_then(|t| own_thumbnail(&self.thumbnails, &t)) {
             let _ = tokio::fs::remove_file(path).await;
         }
         Ok(EventDeletion::Deleted)
@@ -909,7 +972,9 @@ impl Database {
         let root = self.thumbnails.clone();
         tokio::task::spawn_blocking(move || {
             for t in thumbnails {
-                let _ = std::fs::remove_file(root.join(t));
+                if let Some(path) = own_thumbnail(&root, &t) {
+                    let _ = std::fs::remove_file(path);
+                }
             }
         })
         .await
@@ -2187,7 +2252,7 @@ impl Database {
     /// Stores the resource use of one minute (a row per scope; a minute
     /// stored again replaces the earlier one).
     pub async fn insert_usage(&self, rows: &[UsageMinute]) -> Result<(), DbError> {
-        const SQL: &str = "INSERT OR REPLACE INTO usage_minutes (minute_ms, scope,              cpu_mean, cpu_peak, mem_mean, mem_peak, kbps_mean, kbps_peak, gpu_mean, gpu_peak,              host_cpu_mean, host_cpu_peak, host_mem_mean, host_mem_peak, ai_count, ai_ms)              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        const SQL: &str = "INSERT OR REPLACE INTO usage_minutes (minute_ms, scope,              cpu_mean, cpu_peak, mem_mean, mem_peak, kbps_mean, kbps_peak, gpu_mean, gpu_peak,              host_cpu_mean, host_cpu_peak, host_mem_mean, host_mem_peak, net_rx_mean, net_rx_peak,              net_tx_mean, net_tx_peak, ai_count, ai_ms)              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         let mut tx = self.pool.begin().await?;
         for row in rows {
             let mut q = sqlx::query(SQL).bind(row.minute_ms).bind(&row.scope);
@@ -2223,6 +2288,327 @@ impl Database {
             .rows_affected())
     }
 
+    /// Records that backup `job` sent `path` (`bytes`: size of the local
+    /// file; `start_ms`: start of a segment).
+    pub async fn backup_mark_sent(
+        &self,
+        job: &str,
+        path: &str,
+        bytes: u64,
+        start_ms: Option<i64>,
+        sent_ms: i64,
+    ) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO backup_files (job, path, bytes, start_ms, sent_ms) VALUES (?, ?, ?, ?, ?) \
+             ON CONFLICT (job, path) DO UPDATE SET bytes = excluded.bytes, \
+             start_ms = excluded.start_ms, sent_ms = excluded.sent_ms",
+        )
+        .bind(job)
+        .bind(path)
+        .bind(i64::try_from(bytes).unwrap_or(i64::MAX))
+        .bind(start_ms)
+        .bind(sent_ms)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// What backup `job` sent under `prefix`: path → size of the local file.
+    pub async fn backup_sent_under(
+        &self,
+        job: &str,
+        prefix: &str,
+    ) -> Result<HashMap<String, u64>, DbError> {
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT path, bytes FROM backup_files WHERE job = ? AND path >= ?2 AND path < ?2 || char(1114111)",
+        )
+        .bind(job)
+        .bind(prefix)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(p, b)| (p, u64::try_from(b).unwrap_or(0)))
+            .collect())
+    }
+
+    /// Segments sent by `job` under `prefix` that started before
+    /// `before_ms`, oldest first.
+    pub async fn backup_sent_before(
+        &self,
+        job: &str,
+        prefix: &str,
+        before_ms: i64,
+    ) -> Result<Vec<String>, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT path FROM backup_files WHERE job = ?1 AND path >= ?2 AND path < ?2 || char(1114111) \
+             AND start_ms IS NOT NULL AND start_ms < ?3 ORDER BY start_ms, path",
+        )
+        .bind(job)
+        .bind(prefix)
+        .bind(before_ms)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The `limit` oldest files sent by `job` under `prefix`, with their size.
+    pub async fn backup_sent_oldest(
+        &self,
+        job: &str,
+        prefix: &str,
+        limit: u32,
+    ) -> Result<Vec<(String, u64)>, DbError> {
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT path, bytes FROM backup_files WHERE job = ?1 AND path >= ?2 AND path < ?2 || char(1114111) \
+             ORDER BY start_ms IS NULL, start_ms, sent_ms, path LIMIT ?3",
+        )
+        .bind(job)
+        .bind(prefix)
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(p, b)| (p, u64::try_from(b).unwrap_or(0)))
+            .collect())
+    }
+
+    /// Size of the local file `job` sent as `path`, if it did.
+    pub async fn backup_sent_size(&self, job: &str, path: &str) -> Result<Option<u64>, DbError> {
+        let bytes: Option<i64> =
+            sqlx::query_scalar("SELECT bytes FROM backup_files WHERE job = ? AND path = ?")
+                .bind(job)
+                .bind(path)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(bytes.map(|b| u64::try_from(b).unwrap_or(0)))
+    }
+
+    /// Deletions `job` still has to make under `prefix`.
+    pub async fn backup_pending_count(&self, job: &str, prefix: &str) -> Result<u64, DbError> {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM backup_pending_deletes WHERE job = ?1 \
+             AND path >= ?2 AND path < ?2 || char(1114111)",
+        )
+        .bind(job)
+        .bind(prefix)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(u64::try_from(n).unwrap_or(0))
+    }
+
+    /// Deletions `job` has to make of the files it sent as one of `bases`
+    /// with any suffix of an encoding (`""`, `.zst`, `.rnvr`,
+    /// `.zst.rnvr`): one statement per file.
+    pub async fn backup_add_deletes_any_suffix(
+        &self,
+        job: &str,
+        bases: &[String],
+        since_ms: i64,
+    ) -> Result<(), DbError> {
+        let mut tx = self.pool.begin().await?;
+        for base in bases {
+            sqlx::query(
+                "INSERT OR IGNORE INTO backup_pending_deletes (job, path, since_ms) \
+                 SELECT job, path, ?3 FROM backup_files WHERE job = ?1 \
+                 AND path IN (?2, ?2 || '.zst', ?2 || '.rnvr', ?2 || '.zst.rnvr')",
+            )
+            .bind(job)
+            .bind(base)
+            .bind(since_ms)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Files sent by `job` under `prefix` since `since_ms`.
+    pub async fn backup_sent_since(
+        &self,
+        job: &str,
+        prefix: &str,
+        since_ms: i64,
+    ) -> Result<u64, DbError> {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM backup_files WHERE job = ?1 \
+             AND path >= ?2 AND path < ?2 || char(1114111) AND sent_ms >= ?3",
+        )
+        .bind(job)
+        .bind(prefix)
+        .bind(since_ms)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(u64::try_from(n).unwrap_or(0))
+    }
+
+    /// Files and bytes sent by `job` under `prefix`.
+    pub async fn backup_totals(&self, job: &str, prefix: &str) -> Result<(u64, u64), DbError> {
+        let (n, bytes): (i64, Option<i64>) = sqlx::query_as(
+            "SELECT count(*), sum(bytes) FROM backup_files WHERE job = ?1 \
+             AND path >= ?2 AND path < ?2 || char(1114111)",
+        )
+        .bind(job)
+        .bind(prefix)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok((
+            u64::try_from(n).unwrap_or(0),
+            u64::try_from(bytes.unwrap_or(0)).unwrap_or(0),
+        ))
+    }
+
+    /// Deletions `job` has to make on its destination: only the paths it
+    /// sent.
+    pub async fn backup_add_deletes(
+        &self,
+        job: &str,
+        paths: &[String],
+        since_ms: i64,
+    ) -> Result<(), DbError> {
+        let mut tx = self.pool.begin().await?;
+        for path in paths {
+            sqlx::query(
+                "INSERT OR IGNORE INTO backup_pending_deletes (job, path, since_ms) \
+                 SELECT job, path, ?3 FROM backup_files WHERE job = ?1 AND path = ?2",
+            )
+            .bind(job)
+            .bind(path)
+            .bind(since_ms)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Up to `limit` deletions `job` still has to make, oldest first.
+    pub async fn backup_pending_deletes(
+        &self,
+        job: &str,
+        limit: u32,
+    ) -> Result<Vec<String>, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT path FROM backup_pending_deletes WHERE job = ? ORDER BY since_ms, path LIMIT ?",
+        )
+        .bind(job)
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// `path` was deleted from the destination of `job`.
+    pub async fn backup_deleted(&self, job: &str, path: &str) -> Result<(), DbError> {
+        let mut tx = self.pool.begin().await?;
+        for sql in [
+            "DELETE FROM backup_files WHERE job = ? AND path = ?",
+            "DELETE FROM backup_pending_deletes WHERE job = ? AND path = ?",
+        ] {
+            sqlx::query(sql)
+                .bind(job)
+                .bind(path)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Up to `n` files sent by `job` under `prefix`, drawn at random, with
+    /// their size.
+    pub async fn backup_sample(
+        &self,
+        job: &str,
+        prefix: &str,
+        n: u32,
+    ) -> Result<Vec<(String, u64)>, DbError> {
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT path, bytes FROM backup_files WHERE job = ?1 AND path >= ?2 AND path < ?2 || char(1114111) \
+             ORDER BY random() LIMIT ?3",
+        )
+        .bind(job)
+        .bind(prefix)
+        .bind(n)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(p, b)| (p, u64::try_from(b).unwrap_or(0)))
+            .collect())
+    }
+
+    /// After a restored database replaced the previous one: the sessions
+    /// and what the backup jobs knew they sent are forgotten (the first full
+    /// pass lists the targets again).
+    pub async fn forget_after_restore(&self) -> Result<(), DbError> {
+        let mut tx = self.pool.begin().await?;
+        for sql in [
+            "DELETE FROM sessions",
+            "DELETE FROM backup_files",
+            "DELETE FROM backup_pending_deletes",
+        ] {
+            sqlx::query(sql).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Whether the database file `path` is sound (`PRAGMA integrity_check`).
+    /// Opening it may write next to it (`-wal`, `-shm`): give a copy.
+    pub async fn check_file(path: &Path) -> Result<(), DbError> {
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(false);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await?;
+        let answer: String = sqlx::query_scalar("PRAGMA integrity_check")
+            .fetch_one(&pool)
+            .await?;
+        pool.close().await;
+        if answer == "ok" {
+            Ok(())
+        } else {
+            Err(DbError::Io(std::io::Error::other(format!(
+                "base abîmée : {answer}"
+            ))))
+        }
+    }
+
+    /// Forgets what `job` sent (the job was removed; its files stay on the
+    /// destination).
+    pub async fn backup_forget_job(&self, job: &str) -> Result<(), DbError> {
+        let mut tx = self.pool.begin().await?;
+        for sql in [
+            "DELETE FROM backup_files WHERE job = ?",
+            "DELETE FROM backup_pending_deletes WHERE job = ?",
+        ] {
+            sqlx::query(sql).bind(job).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// A consistent copy of the database in the new file `path`
+    /// (`VACUUM INTO`); refuses an existing file.
+    pub async fn snapshot_to(&self, path: &Path) -> Result<(), DbError> {
+        if path.exists() {
+            return Err(DbError::Io(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("{} exists", path.display()),
+            )));
+        }
+        let target = path
+            .to_str()
+            .ok_or_else(|| DbError::Io(std::io::Error::other("path is not UTF-8")))?;
+        sqlx::query("VACUUM INTO ?")
+            .bind(target)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Closes the connections (pending writes are flushed).
     pub async fn close(&self) {
         self.pool.close().await;
@@ -2233,6 +2619,265 @@ impl Database {
 mod tests {
     use super::*;
     use rustnvr_core::MotionZone;
+
+    #[tokio::test]
+    async fn received_events_replace_a_day_and_keep_their_pictures() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let db = Database::open(dir.path()).await.expect("open");
+        let here = CameraId::new("maison__jardin").expect("id");
+        let local = CameraId::new("jardin").expect("id");
+        // A local event with the same identifier as the sender's.
+        let mine = db
+            .start_event(&local, EventKind::Motion, 10_000, 0.1, &[])
+            .await
+            .expect("start");
+        let received = |id: i64, start: i64| DetectionEvent {
+            id,
+            camera: local.clone(),
+            kind: EventKind::Motion,
+            start_ms: start,
+            end_ms: Some(start + 5_000),
+            score: 0.4,
+            zones: vec!["Allée".into()],
+            has_thumbnail: true,
+            objects: Vec::new(),
+            journey: Some(id),
+            description: None,
+            person: None,
+            person_score: None,
+        };
+        let picture = dir
+            .path()
+            .join("received/maison/images/thumbnails/jardin/1.jpg");
+        std::fs::create_dir_all(picture.parent().expect("dir")).expect("mkdir");
+        std::fs::write(&picture, b"jpeg").expect("write");
+        let day = 86_400_000;
+        let n = db
+            .replace_received_events(
+                &here,
+                0,
+                day,
+                &[
+                    (received(mine.id, 20_000), Some(picture.clone())),
+                    (received(2, 30_000), None),
+                    // Another day: left out.
+                    (received(3, day + 1), None),
+                ],
+            )
+            .await
+            .expect("replace");
+        assert_eq!(n, 2);
+        let filter = |camera: &CameraId| EventFilter {
+            camera: Some(camera.clone()),
+            from_ms: 0,
+            to_ms: 2 * day,
+            limit: 100,
+            ..Default::default()
+        };
+        let got = db.events(&filter(&here)).await.expect("events");
+        assert_eq!(got.len(), 2);
+        assert!(got.iter().all(|e| e.camera == here && e.journey.is_none()));
+        let with_picture = got.iter().find(|e| e.start_ms == 20_000).expect("event");
+        assert_eq!(
+            db.thumbnail_path(with_picture.id).await.expect("path"),
+            Some(picture.clone())
+        );
+        // The local event is untouched.
+        assert_eq!(db.events(&filter(&local)).await.expect("events").len(), 1);
+        // The same day again: replaced, not added.
+        db.replace_received_events(&here, 0, day, &[(received(9, 40_000), None)])
+            .await
+            .expect("replace");
+        let got = db.events(&filter(&here)).await.expect("events");
+        assert_eq!(got.iter().map(|e| e.start_ms).collect::<Vec<_>>(), [40_000]);
+        // The retention of the events never deletes a received picture.
+        db.replace_received_events(
+            &here,
+            0,
+            day,
+            &[(received(1, 20_000), Some(picture.clone()))],
+        )
+        .await
+        .expect("replace");
+        db.delete_events_before(i64::MAX).await.expect("purge");
+        assert!(picture.is_file());
+    }
+
+    #[tokio::test]
+    async fn backup_ledger() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let db = Database::open(dir.path()).await.expect("open");
+        db.backup_mark_sent("nas", "videos/a/1.mp4", 10, Some(1_000), 5)
+            .await
+            .expect("mark");
+        db.backup_mark_sent("nas", "videos/a/2.mp4", 20, Some(2_000), 6)
+            .await
+            .expect("mark");
+        db.backup_mark_sent("nas", "videos/b/1.mp4", 30, Some(500), 7)
+            .await
+            .expect("mark");
+        db.backup_mark_sent("s3", "videos/a/1.mp4", 10, Some(1_000), 8)
+            .await
+            .expect("mark");
+        // Upsert: same path, new size.
+        db.backup_mark_sent("nas", "videos/a/2.mp4", 25, Some(2_000), 9)
+            .await
+            .expect("mark");
+        let under = db
+            .backup_sent_under("nas", "videos/a/")
+            .await
+            .expect("under");
+        assert_eq!(under.len(), 2);
+        assert_eq!(under.get("videos/a/2.mp4"), Some(&25));
+        assert_eq!(
+            db.backup_sent_before("nas", "videos/", 1_500)
+                .await
+                .expect("before"),
+            vec!["videos/b/1.mp4".to_owned(), "videos/a/1.mp4".to_owned()]
+        );
+        assert_eq!(
+            db.backup_sent_oldest("nas", "videos/", 1)
+                .await
+                .expect("oldest"),
+            vec![("videos/b/1.mp4".to_owned(), 30)]
+        );
+        assert_eq!(
+            db.backup_totals("nas", "videos/").await.expect("totals"),
+            (3, 65)
+        );
+        db.backup_add_deletes(
+            "nas",
+            &["videos/a/1.mp4".to_owned(), "videos/zz.mp4".to_owned()],
+            11,
+        )
+        .await
+        .expect("deletes");
+        assert_eq!(
+            db.backup_pending_deletes("nas", 10).await.expect("pending"),
+            vec!["videos/a/1.mp4".to_owned()]
+        );
+        db.backup_deleted("nas", "videos/a/1.mp4")
+            .await
+            .expect("deleted");
+        assert!(
+            db.backup_pending_deletes("nas", 10)
+                .await
+                .expect("pending")
+                .is_empty()
+        );
+        assert_eq!(db.backup_totals("nas", "").await.expect("totals"), (2, 55));
+        assert_eq!(db.backup_totals("s3", "").await.expect("totals"), (1, 10));
+        assert_eq!(
+            db.backup_sent_since("nas", "videos/", 6)
+                .await
+                .expect("since"),
+            2
+        );
+        assert_eq!(
+            db.backup_sent_since("nas", "videos/a/", 0)
+                .await
+                .expect("since"),
+            1
+        );
+        db.backup_forget_job("nas").await.expect("forget");
+        assert_eq!(db.backup_totals("nas", "").await.expect("totals"), (0, 0));
+        assert_eq!(db.backup_totals("s3", "").await.expect("totals"), (1, 10));
+    }
+
+    #[tokio::test]
+    async fn backup_exact_and_suffix_lookups() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let db = Database::open(dir.path()).await.expect("open");
+        db.backup_mark_sent("j", "m/videos/a/d/1.mp4.rnvr", 7, Some(1), 1)
+            .await
+            .expect("mark");
+        db.backup_mark_sent("j", "m/videos/a/d/2.mp4", 8, Some(2), 1)
+            .await
+            .expect("mark");
+        assert_eq!(
+            db.backup_sent_size("j", "m/videos/a/d/1.mp4.rnvr")
+                .await
+                .expect("size"),
+            Some(7)
+        );
+        assert_eq!(
+            db.backup_sent_size("j", "m/videos/a/d/1.mp4")
+                .await
+                .expect("size"),
+            None
+        );
+        db.backup_add_deletes_any_suffix(
+            "j",
+            &[
+                "m/videos/a/d/1.mp4".to_owned(),
+                "m/videos/a/d/2.mp4".to_owned(),
+                "m/videos/a/d/3.mp4".to_owned(),
+            ],
+            5,
+        )
+        .await
+        .expect("add");
+        assert_eq!(
+            db.backup_pending_count("j", "m/videos/a/")
+                .await
+                .expect("count"),
+            2
+        );
+        assert_eq!(
+            db.backup_pending_count("j", "m/videos/b/")
+                .await
+                .expect("count"),
+            0
+        );
+        assert_eq!(
+            db.backup_pending_count("autre", "").await.expect("count"),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn backup_prefix_is_not_a_pattern() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let db = Database::open(dir.path()).await.expect("open");
+        db.backup_mark_sent("j", "videos/a_b/1.mp4", 1, None, 1)
+            .await
+            .expect("mark");
+        db.backup_mark_sent("j", "videos/axb/1.mp4", 1, None, 1)
+            .await
+            .expect("mark");
+        assert_eq!(
+            db.backup_sent_under("j", "videos/a_b/")
+                .await
+                .expect("under")
+                .len(),
+            1
+        );
+        assert_eq!(
+            db.backup_sent_under("j", "videos/a%")
+                .await
+                .expect("under")
+                .len(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn snapshot_to_writes_a_readable_copy() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let db = Database::open(dir.path()).await.expect("open");
+        db.backup_mark_sent("j", "x", 1, None, 1)
+            .await
+            .expect("mark");
+        let copy_dir = tempfile::tempdir().expect("tmp");
+        let copy = copy_dir.path().join("rustnvr.db");
+        db.snapshot_to(&copy).await.expect("snapshot");
+        assert!(db.snapshot_to(&copy).await.is_err(), "never over a file");
+        let reopened = Database::open(copy_dir.path()).await.expect("reopen");
+        assert_eq!(
+            reopened.backup_totals("j", "").await.expect("totals"),
+            (1, 1)
+        );
+    }
 
     #[tokio::test]
     async fn usage_minutes_round_trip() {
@@ -2247,6 +2892,8 @@ mod tests {
             gpu: mp(3.0, 9.0),
             host_cpu: mp(20.0, 55.0),
             host_mem: mp(1e9, 1.2e9),
+            net_rx: mp(8000.0, 12_000.0),
+            net_tx: mp(600.0, 40_000.0),
             ..UsageMinute::default()
         };
         let garage = UsageMinute {

@@ -257,7 +257,7 @@ fn list_in(
 
 fn roots(state: &ApiState) -> Vec<(String, PathBuf)> {
     state
-        .destinations()
+        .local_destinations()
         .into_iter()
         .filter(|d| d.remote.is_none())
         .map(|d| (d.id, d.root))

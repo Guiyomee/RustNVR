@@ -25,9 +25,10 @@ export function formatNumber(v: number | null | undefined, digits = 0): string {
   return new Intl.NumberFormat(locale(), { maximumFractionDigits: digits }).format(v)
 }
 
+/** A rate measured in kbit/s, written in bytes per second like the sizes (1 Mo/s ≈ 8 Mbit/s). */
 export function formatBitrate(kbps: number | null | undefined): string {
   if (kbps === null || kbps === undefined) return '—'
-  return kbps >= 1000 ? `${nf1.format(kbps / 1000)} Mbit/s` : `${nf0.format(kbps)} kbit/s`
+  return `${formatBytes(kbps * 125)}/s`
 }
 
 export function formatDuration(ms: number | null | undefined): string {

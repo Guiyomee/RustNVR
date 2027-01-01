@@ -175,7 +175,7 @@ fn destination_dto(
 pub(crate) fn destinations(state: &ApiState) -> Vec<DestinationDto> {
     let cameras = state.cameras();
     state
-        .destinations()
+        .local_destinations()
         .iter()
         .map(|d| destination_dto(d, &cameras, None, state.low_space_percent()))
         .collect()
@@ -185,8 +185,10 @@ pub(crate) fn destinations(state: &ApiState) -> Vec<DestinationDto> {
 /// (`totals`, summed per destination, camera and day) when there is one,
 /// otherwise by walking the recordings. Blocking (disk usage, the walk).
 pub(crate) fn compute(state: &ApiState, totals: Option<&[SegmentTotal]>) -> StorageDto {
-    let cams = state.cameras();
-    let dests = state.destinations();
+    // Backups received from other RustNVR are not storage of this server.
+    let mut cams = state.cameras();
+    cams.retain(|c| c.received_from.is_none());
+    let dests = state.local_destinations();
     let mut days: BTreeMap<String, u64> = BTreeMap::new();
     let mut cameras: Vec<CameraStorageDto> = cams
         .iter()

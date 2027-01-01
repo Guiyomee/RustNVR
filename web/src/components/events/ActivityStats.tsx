@@ -164,6 +164,7 @@ export function ActivityStats({ names }: { names: (id: string) => string }) {
           {lines.length > 0 && (
             <figure>
               <figcaption className="mb-2 text-xs font-medium text-muted">{t('activityStats.lineCrossings')}</figcaption>
+              <div className="overflow-x-auto">
               <table className="w-full max-w-2xl text-left text-sm tabular">
                 <thead className="text-xs text-muted">
                   <tr>
@@ -199,6 +200,7 @@ export function ActivityStats({ names }: { names: (id: string) => string }) {
                   ))}
                 </tbody>
               </table>
+              </div>
               {counting && <p className="mt-2 text-xs text-muted">{t('activityStats.presentEntriesExitsSinceMidnight')}</p>}
               {resetError && <p className="mt-1 text-xs text-err">{resetError}</p>}
             </figure>

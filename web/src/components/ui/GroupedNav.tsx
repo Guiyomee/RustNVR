@@ -1,6 +1,7 @@
-import { ChevronDown, Search } from 'lucide-react'
+import { ArrowUpRight, ChevronDown, Search } from 'lucide-react'
 import { useState } from 'react'
 import { t } from '../../lib/i18n'
+import { Link } from '../../lib/router'
 
 /** One entry of the list: its name, and other words a search finds it by. */
 export interface NavEntry<K extends string> {
@@ -15,6 +16,13 @@ export interface NavGroup<K extends string> {
   id: string
   title: string
   items: NavEntry<K>[]
+}
+
+/** Another page a search also finds (a category that became its own menu). */
+export interface NavLink {
+  to: string
+  label: string
+  words: string
 }
 
 /** Lower case without accents, so « reseau » finds « Réseau ». */
@@ -37,7 +45,7 @@ function storedClosed(key: string): string[] {
  * `storageKey`), with a search above; a drop-down menu on a phone. Used by
  * the settings page and the settings of a camera. On a wide screen it stays
  * in view while the category scrolls, with its own scroll when taller than
- * the screen.
+ * the screen. `links`, other pages, show only in the results of a search.
  */
 export function GroupedNav<K extends string>({
   groups,
@@ -45,12 +53,14 @@ export function GroupedNav<K extends string>({
   onPick,
   label,
   storageKey,
+  links = [],
 }: {
   groups: NavGroup<K>[]
   current: K
   onPick: (key: K) => void
   label: string
   storageKey: string
+  links?: NavLink[]
 }) {
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState(false)
@@ -68,6 +78,7 @@ export function GroupedNav<K extends string>({
   const shown = groups
     .map((g) => ({ ...g, items: g.items.filter((i) => !q || plain(i.label).includes(q) || plain(i.words).includes(q)) }))
     .filter((g) => g.items.length > 0)
+  const found = q ? links.filter((l) => plain(l.label).includes(q) || plain(l.words).includes(q)) : []
   const group = groups.find((g) => g.items.some((i) => i.key === current))
   const entry = group?.items.find((i) => i.key === current)
   return (
@@ -96,7 +107,7 @@ export function GroupedNav<K extends string>({
         <ChevronDown className={`size-4 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden />
       </button>
       <div className={`${open || q ? 'block' : 'hidden'} space-y-3 rounded-lg border border-line bg-card p-2 lg:block lg:border-0 lg:bg-transparent lg:p-0`}>
-        {shown.length === 0 && <p className="px-2 text-sm text-muted">{t('settings.noCategoryMatches', { query: query.trim() })}</p>}
+        {shown.length === 0 && found.length === 0 && <p className="px-2 text-sm text-muted">{t('settings.noCategoryMatches', { query: query.trim() })}</p>}
         {shown.map((g, n) => {
           // A search shows every group it finds something in.
           const folded = !q && closed.includes(g.id)
@@ -133,6 +144,19 @@ export function GroupedNav<K extends string>({
             </div>
           )
         })}
+        {found.length > 0 && (
+          <div className={shown.length > 0 ? 'border-t border-line pt-3' : undefined}>
+            <p className="px-3 py-1 text-xs font-bold uppercase tracking-wider text-fg">{t('settings.otherPages')}</p>
+            <div className="mt-1 flex flex-col gap-0.5">
+              {found.map((l) => (
+                <Link key={l.to} to={l.to} className="inline-flex items-center gap-1 rounded-md px-3 py-1.5 text-left text-sm text-muted hover:text-fg">
+                  {l.label}
+                  <ArrowUpRight className="size-3.5 shrink-0" aria-hidden />
+                </Link>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </nav>
   )

@@ -6,7 +6,7 @@ import { usePageVisible } from '../../hooks/useUi'
 import { formatTime } from '../../lib/format'
 import type { Camera } from '../../types/api'
 import type { LiveStream } from '../../api/endpoints'
-import { LivePlayer } from './LivePlayer'
+import { LivePlayer, type LiveSoundState } from './LivePlayer'
 import { LiveTalkButton } from './LiveTalkButton'
 import { MaskOverlay } from './MaskOverlay'
 import { WebrtcPlayer } from './WebrtcPlayer'
@@ -26,6 +26,9 @@ export const CameraPlayer = memo(function CameraPlayer({
   large = false,
   stream,
   lowLatency = false,
+  sound,
+  startSound,
+  onSound,
 }: {
   camera: Camera
   active: boolean
@@ -34,6 +37,12 @@ export const CameraPlayer = memo(function CameraPlayer({
   stream?: LiveStream
   /** Use the WebRTC player (experimental, needs a direct UDP path to the server). */
   lowLatency?: boolean
+  /** Sound of a tile chosen by the page (control center grid): asked for only while true. */
+  sound?: boolean
+  /** Sound of the large view at the start, the viewer's choice not kept (the tile's choice in the grid). */
+  startSound?: boolean
+  /** Told what a tile whose sound is on really hears (see `LivePlayer`). */
+  onSound?: (state: LiveSoundState | null) => void
 }) {
   const demo = useIsDemo()
   const live = useCapability('live_video')
@@ -59,8 +68,11 @@ export const CameraPlayer = memo(function CameraPlayer({
         stream={stream}
         canConvert={canConvert}
         large={large}
-        // Sound only in the large view (camera page), not in the grid.
-        audio={large && camera.record_audio && camera.audio !== null}
+        // Sound in the large view (camera page), or on a tile whose sound was turned on.
+        audio={(sound ?? large) && camera.record_audio && camera.audio !== null}
+        sound={sound}
+        startSound={startSound}
+        onSound={onSound}
       />
     )
     const masks = camera.privacy_masks ?? []
@@ -131,7 +143,7 @@ function DemoPreview({ camera, animate }: { camera: Camera; animate: boolean }) 
   if (picture && !broken) {
     return (
       <div className="relative h-full w-full overflow-hidden bg-bg-2">
-        <img src={picture} alt="" decoding="async" className="absolute inset-0 h-full w-full object-cover" onError={() => setBroken(true)} />
+        <img data-zoom src={picture} alt="" decoding="async" className="absolute inset-0 h-full w-full object-cover" onError={() => setBroken(true)} />
         <div className="absolute top-10 left-2.5 rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-warn uppercase" title={t('cameraPlayer.royaltyFreePhotoCC0This')}>
           {t('cameraPlayer.stillPictureDemo')}
         </div>
@@ -143,7 +155,7 @@ function DemoPreview({ camera, animate }: { camera: Camera; animate: boolean }) 
   }
   return (
     <div className="relative h-full w-full overflow-hidden bg-bg-2">
-      <svg viewBox="0 0 160 90" preserveAspectRatio="xMidYMid slice" className="absolute inset-0 h-full w-full" aria-hidden>
+      <svg data-zoom viewBox="0 0 160 90" preserveAspectRatio="xMidYMid slice" className="absolute inset-0 h-full w-full" aria-hidden>
         <defs>
           <linearGradient id={`sky-${camera.id}`} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0" stopColor={`hsl(${hue} 35% 30%)`} />

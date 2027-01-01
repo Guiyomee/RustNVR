@@ -17,9 +17,10 @@ use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, NONCE_LEN, Nonce, UnboundK
 use ring::rand::{SecureRandom, SystemRandom};
 use rustnvr_core::MotionSettings;
 use rustnvr_core::config::{
-    AutoBackupConfig, Config, MANAGED_AI_FILE, MANAGED_BACKUP_FILE, MANAGED_CAMERAS_FILE,
-    MANAGED_MCP_FILE, MANAGED_MQTT_FILE, MANAGED_SETTINGS_FILE, MANAGED_STORAGE_FILE,
-    MANAGED_UPDATES_FILE, MANAGED_WEBHOOKS_FILE,
+    AutoBackupConfig, Config, MANAGED_AI_FILE, MANAGED_BACKUP_FILE, MANAGED_BACKUP_JOBS_FILE,
+    MANAGED_CAMERAS_FILE, MANAGED_MCP_FILE, MANAGED_MQTT_FILE, MANAGED_RCLONE_FILE,
+    MANAGED_SETTINGS_FILE, MANAGED_STORAGE_FILE, MANAGED_UPDATES_FILE, MANAGED_VAULT_FILE,
+    MANAGED_WEBHOOKS_FILE,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -37,7 +38,7 @@ pub const MIN_PASSPHRASE: usize = 8;
 /// Name under which the configuration file is stored, whatever its real name.
 pub const CONFIG_FILE: &str = "config.toml";
 /// Files of a backup, in this order; nothing else is ever written back.
-pub const FILES: [&str; 10] = [
+pub const FILES: [&str; 13] = [
     CONFIG_FILE,
     MANAGED_CAMERAS_FILE,
     MANAGED_STORAGE_FILE,
@@ -48,6 +49,9 @@ pub const FILES: [&str; 10] = [
     MANAGED_UPDATES_FILE,
     MANAGED_BACKUP_FILE,
     MANAGED_MCP_FILE,
+    MANAGED_BACKUP_JOBS_FILE,
+    MANAGED_VAULT_FILE,
+    MANAGED_RCLONE_FILE,
 ];
 
 /// Content of a backup.
@@ -219,7 +223,11 @@ pub fn seal_files(config_file: &Path) -> Vec<String> {
         return Vec::new();
     };
     let mut changed = Vec::new();
-    for name in FILES.iter().filter(|n| **n != CONFIG_FILE) {
+    // rclone.ui.conf is not TOML: rclone obscures its passwords itself.
+    for name in FILES
+        .iter()
+        .filter(|n| **n != CONFIG_FILE && **n != MANAGED_RCLONE_FILE)
+    {
         let path = path_of(config_file, name);
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;

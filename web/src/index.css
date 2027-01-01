@@ -31,6 +31,10 @@
   --font-sans: "Inter Tight", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   --radius-card: 0.75rem;
+  /* Shadows of what floats over the page (menus, dialogs, toasts) and of the
+     cards, kept faint: the borders draw the shapes. */
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.18);
+  --shadow-pop: 0 12px 32px -8px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.25);
 }
 
 /* Light theme (Paramètres → Général → Thème): the same names, other values.
@@ -55,9 +59,26 @@
   --color-recorded: #cfe0d5;
   --color-motion: #b7791f;
   --color-brand: #a9521f;
+  --shadow-card: 0 1px 2px rgb(15 23 42 / 0.06);
+  --shadow-pop: 0 12px 32px -8px rgb(15 23 42 / 0.22), 0 2px 6px rgb(15 23 42 / 0.08);
 }
 
 @layer base {
+  /* Narrow screens and desktop windows: nothing forces the page wider than itself. */
+  :where(.grid) > * {
+    min-width: 0;
+  }
+  input,
+  select,
+  textarea {
+    max-width: 100%;
+  }
+  fieldset {
+    min-width: 0;
+  }
+  body {
+    overflow-wrap: break-word;
+  }
   html,
   body,
   #root {
@@ -66,10 +87,52 @@
   body {
     font-family: var(--font-sans);
     font-size: 14px;
+    line-height: 1.45;
+    background: var(--color-bg);
+    color: var(--color-fg);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+  h1,
+  h2,
+  h3 {
+    letter-spacing: -0.01em;
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--color-accent) 35%, transparent);
   }
   :focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: 2px;
+  }
+  /* Every field of the interface: the same hover, focus and disabled looks,
+     whatever classes the page gives it (utilities still win). */
+  :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), select, textarea) {
+    transition:
+      border-color 120ms ease,
+      box-shadow 120ms ease;
+  }
+  :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), select, textarea):hover:not(:disabled, :focus) {
+    border-color: color-mix(in srgb, var(--color-muted) 55%, var(--color-line));
+  }
+  :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), select, textarea):focus {
+    outline: none;
+    border-color: var(--color-accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 22%, transparent);
+  }
+  :where(input, select, textarea)[aria-invalid="true"] {
+    border-color: var(--color-err);
+  }
+  :where(input, select, textarea):disabled {
+    cursor: not-allowed;
+  }
+  ::placeholder {
+    color: var(--color-muted);
+    opacity: 0.75;
+  }
+  :where(input[type="checkbox"], input[type="radio"]) {
+    accent-color: var(--color-accent);
   }
   ::-webkit-scrollbar {
     width: 10px;
@@ -87,9 +150,32 @@
     background: var(--color-card);
     border: 1px solid var(--color-line);
     border-radius: var(--radius-card);
+    box-shadow: var(--shadow-card);
+  }
+  /* Placeholder of what is loading: same size as what comes, no jump. */
+  .skeleton {
+    background: linear-gradient(90deg, var(--color-line) 0%, color-mix(in srgb, var(--color-line) 55%, var(--color-card)) 50%, var(--color-line) 100%);
+    background-size: 200% 100%;
+    border-radius: 0.375rem;
+    animation: skeleton 1.4s ease-in-out infinite;
   }
   .tabular {
     font-variant-numeric: tabular-nums;
+  }
+}
+
+@keyframes skeleton {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
   }
 }
 

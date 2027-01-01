@@ -1,0 +1,33 @@
+[package]
+name = "rustnvr-backup"
+description = "RustNVR backups: encrypted and compressed copies of recordings, pictures and settings sent to a folder or S3-compatible storage, another RustNVR or an rclone service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+argon2 = "0.6.0"
+base64.workspace = true
+bytes.workspace = true
+futures.workspace = true
+jiff.workspace = true
+object_store = { version = "0.14.2", default-features = false, features = ["aws"] }
+ring = "0.17"
+rustix = { version = "1.1.6", features = ["fs", "process", "thread"] }
+rustnvr-core.workspace = true
+serde.workspace = true
+serde_json = "1"
+tokio-util.workspace = true
+tracing.workspace = true
+tokio = { workspace = true, features = ["fs", "rt", "macros", "process", "io-util"] }
+zstd = { version = "0.13", default-features = false }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "stream", "multipart"] }
+url.workspace = true
+
+[dev-dependencies]
+axum = "0.8.9"
+tempfile.workspace = true
+
+[lints]
+workspace = true
