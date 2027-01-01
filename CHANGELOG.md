@@ -90,6 +90,35 @@ précautions) sont sur la page de chaque
   reviennent à leur place à la visite suivante. L'interface habituelle reste
   celle par défaut, et celle des téléphones. Un proxy qui ajoute
   `X-Frame-Options: DENY` empêche ce mode (merci à cmathias27).
+- **Centre de contrôle** : la vue d'ensemble, le mur d'écrans et la lecture
+  sont réunis dans une seule entrée du menu, avec deux onglets « Direct » et
+  « Lecture ». Toutes les caméras sont en direct (flux secondaires, rien
+  n'est décodé sur le serveur), chacune avec son bouton son (coupé au
+  départ, plusieurs caméras écoutables à la fois ; il dit si le son est
+  absent du flux, illisible par le navigateur ou bloqué jusqu'au prochain
+  clic) et une loupe de zoom numérique (molette, pincement, glisser, double
+  clic). Un clic sur une vignette l'ouvre **en grand**, en direct : zoom
+  jusqu'à ×8, flux secondaire ou HD, son, « Parler », PTZ et préréglages,
+  messages du haut-parleur, ses événements des dernières 24 h et sa frise
+  (un clic ouvre la lecture à cet instant), ← → pour la caméra voisine,
+  Échap pour revenir à la grille. Le bouton « Lecture » de la vignette et le
+  nom (page de la caméra) restent. Le mur d'écrans quitte le menu pour un
+  bouton « Mur plein écran » (aussi sur téléphone) ; les adresses ne
+  changent pas (`/`, `/mur`, `/playback`, liens Home Assistant). Barre du
+  téléphone : Direct, Lecture, Événements, Plus ; en mode Bureau, Direct et
+  Lecture partagent une fenêtre.
+- **Menu « IA »** (administrateurs) : la reconnaissance d'objets, le modèle
+  de vision, les visages en direct et le serveur MCP quittent les
+  Paramètres pour leur propre page ; `/settings?section=ai` y mène, et la
+  recherche des Paramètres retrouve « IA » et « MCP ».
+- **Débit réseau en envoi et en réception** : la barre du haut (interface
+  habituelle et mode Bureau) affiche « Réseau ↓ … ↑ … », mesuré sur la
+  carte de la route par défaut (toute la machine, ou le conteneur sous
+  Docker), au lieu du seul débit reçu des caméras. Au survol ou d'un clic,
+  une bulle montre la courbe des deux sens sur 1 h, 24 h ou 7 jours.
+  Statistiques → « Réseau (carte) » : reçu et envoyé (moyenne et pic par
+  minute, gardés 7 jours), chaque sens masquable ; le débit actuel est aussi
+  dans Paramètres → Système. `GET /api/v1/system` donne `network`.
 
 ### Améliorations
 - **CPU de la barre du haut** en pourcentage du processeur entier (100 % =
@@ -103,6 +132,40 @@ précautions) sont sur la page de chaque
 - **Lecture** : un bouton « Direct » bascule entre les enregistrements et le
   direct de la caméra ; une tuile de l'accueil a un bouton « Lecture » qui
   ouvre cette page (merci à cmathias27).
+- **Menu en deux groupes** : « Surveillance » (Centre de contrôle, Caméras,
+  Événements, Images, Vidéos, Time-lapses) puis « Système » (Stockage, IA,
+  Visages, Paramètres, À propos), dans le même ordre dans la barre latérale,
+  le menu « Plus » du téléphone, le menu Applications et les icônes du mode
+  Bureau. La page ouverte est marquée par une barre en plus de la couleur.
+- **Même en-tête sur chaque page** : l'icône de la page, son titre, une
+  phrase qui dit à quoi elle sert et les actions principales à droite, qui
+  passent dessous sur un écran étroit.
+- **Messages de confirmation** : « Enregistré », « Supprimé », flux perdu ou
+  revenu… s'affichent quelques secondes dans un coin de l'écran, en plus de
+  la cloche. Supprimer une position PTZ demande confirmation dans une
+  fenêtre de RustNVR, et non plus dans la boîte du navigateur.
+- Boutons, champs, onglets, fenêtres et menus harmonisés (un seul jeu de
+  boutons, survol et focus clavier visibles, champs au même aspect, ombres
+  légères). Les caméras du centre de contrôle se chargent en cases grises
+  à la taille des vignettes ; « Réessayer » quand la liste ne se charge
+  pas ; « Ajouter une caméra » directement dans la liste vide.
+- **Pages lisibles sur petit écran** et dans les petites fenêtres du mode
+  Bureau (onglet Caméras en fiches). Les points de stockage, la rétention et
+  le seuil d'alerte passent des Paramètres à la page « Stockage » : l'état
+  en haut, puis les points de stockage et leurs réglages, puis
+  l'historique ; `/settings?section=storage` y mène.
+- **Onglet Caméras** : un aperçu en direct de chaque caméra (flux
+  secondaire, sinon une image rafraîchie), qui ouvre sa page.
+- **Débits en Mo/s** : la carte réseau et les caméras (cartes, page
+  Caméras, fiche, Statistiques) affichent leur débit en octets par seconde
+  (Ko/s, Mo/s ; 1 Mo/s ≈ 8 Mbit/s), comme les tailles. Les réglages de
+  débit (encodage USB, conversion H.264) restent en kbit/s.
+- **Statistiques → Débit des caméras** : une courbe par caméra en plus du
+  total, chacune à afficher ou masquer d'un clic.
+- **Processeur de RustNVR sur toute la machine** dans les Statistiques
+  (tuile, graphique, colonne par caméra) et la fiche Système, comme dans la
+  barre du haut : 100 % = tout le processeur, et non plus un cœur. L'historique
+  déjà enregistré reste juste.
 
 ### Sécurité et maintenance
 - **Changer un mot de passe révoque aussi les jetons d'API du compte**

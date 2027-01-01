@@ -5,7 +5,7 @@ use crate::dto::{
     CameraDto, CameraEditDto, CameraStatus, MotionDto, RecorderStatsDto, StorageDto,
     StreamStatsDto, SystemDto,
 };
-use crate::sysinfo::{CpuTimes, GroupSample, MemInfo, ProcSample};
+use crate::sysinfo::{CpuTimes, GroupSample, MemInfo, NetSample, ProcSample};
 use crate::transcode::{LiveSettings, Transcoders};
 use rustnvr_core::config::{
     LOCAL_DESTINATION, RecordMode, RemoteConfig, RetentionConfig, RtspTransport,
@@ -170,6 +170,8 @@ pub(crate) struct Live {
     pub rates: HashMap<CameraId, (f32, u32)>,
     /// Graphics cards, with how busy they were.
     pub gpus: Vec<crate::dto::GpuDto>,
+    /// Traffic of the interface of the default route.
+    pub network: Option<crate::dto::NetworkDto>,
 }
 
 /// State shared by all request handlers.
@@ -919,6 +921,7 @@ impl ApiState {
             },
             gpus: live.gpus.clone(),
             hwaccel: self.hwaccel_dto(),
+            network: live.network.clone(),
         }
     }
 
@@ -1105,6 +1108,7 @@ pub(crate) async fn run_sampler(state: Arc<ApiState>) {
     let mut proc = ProcSample::read();
     let mut group = GroupSample::read();
     let mut gpus = crate::gpu::GpuSampler::default();
+    let mut net = NetSample::read();
     let mut prev: HashMap<CameraId, (Instant, u64, u64)> = HashMap::new();
     let mut usage = crate::usage::UsageSampler::default();
     let mut purged: Option<Instant> = None;
@@ -1119,6 +1123,7 @@ pub(crate) async fn run_sampler(state: Arc<ApiState>) {
         let memory = MemInfo::read();
         let group_now = GroupSample::read();
         let gpus_now = gpus.sample();
+        let net_now = NetSample::read();
         // A card given to RustNVR after its start (or back after a failed
         // test): the conversions are tested on it, without a restart.
         if state.hw_retest_due(&usable_cards(&gpus_now)) {
@@ -1166,6 +1171,14 @@ pub(crate) async fn run_sampler(state: Arc<ApiState>) {
         live.memory = memory;
         live.rates = rates;
         live.gpus = gpus_now;
+        live.network = match (&net_now, &net) {
+            (Some(n), Some(p)) => n.kbps_since(p).map(|(rx, tx)| crate::dto::NetworkDto {
+                interface: n.interface.clone(),
+                rx_kbps: rx,
+                tx_kbps: tx,
+            }),
+            _ => None,
+        };
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
         let sample = crate::usage::Sample {
             // The time of a child is counted when it ends: a burst (the
@@ -1182,6 +1195,8 @@ pub(crate) async fn run_sampler(state: Arc<ApiState>) {
                 .map(f64::from),
             host_cpu: live.cpu_percent.map(f64::from),
             host_mem: live.memory.map(|m| m.used_bytes as f64),
+            net_rx: live.network.as_ref().map(|n| n.rx_kbps),
+            net_tx: live.network.as_ref().map(|n| n.tx_kbps),
             kbps: live
                 .rates
                 .iter()
@@ -1210,6 +1225,7 @@ pub(crate) async fn run_sampler(state: Arc<ApiState>) {
         cpu = cpu_now;
         proc = proc_now;
         group = group_now;
+        net = net_now;
     }
 }
 

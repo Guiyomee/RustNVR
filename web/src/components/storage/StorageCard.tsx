@@ -1,5 +1,5 @@
 import { HardDrive } from 'lucide-react'
-import { defaultDiskDestination, destinationsDefaultFirst, diskPercent, isRemote } from '../../hooks/useStorage'
+import { destinationsDefaultFirst, diskPercent, isRemote } from '../../hooks/useStorage'
 import { formatBytes, formatNumber } from '../../lib/format'
 import type { Destination, Storage } from '../../types/api'
 import { Badge, Card, CardHeader } from '../ui/Card'
@@ -63,61 +63,6 @@ export function DestinationDisks({ storage }: { storage: Storage }) {
           <DestinationRow key={d.id} dest={d} isDefault={d.id === storage.default_destination} />
         ))}
       </ul>
-      {!storage.retention_configured && (
-        <p className="rounded border border-warn/30 bg-warn/10 px-2.5 py-1.5 text-xs text-warn">
-          {t('storageCard.noRetentionPolicyRecordingsAre')}
-        </p>
-      )}
-    </div>
-  )
-}
-
-/**
- * The disk of the default destination (the recordings directory's disk for
- * S3 / SFTP), with the recordings it holds and its estimated time left.
- */
-export function StorageSummary({ storage }: { storage: Storage }) {
-  const dest = defaultDiskDestination(storage)
-  const d = dest ? dest.disk : storage.disk
-  const pct = diskPercent(d)
-  const recordings = dest ? dest.recordings_bytes : storage.recordings_bytes
-  const daysLeft = dest ? dest.estimated_days_until_full : storage.estimated_days_until_full
-  const steady = dest ? dest.steady === true : storage.steady
-  return (
-    <div className="space-y-3">
-      <div className="flex items-end justify-between">
-        <div className="tabular text-2xl font-semibold">{pct === null ? '—' : `${formatNumber(pct)} %`}</div>
-        <div className="text-right text-xs text-muted">{d ? `${formatBytes(d.used_bytes)} / ${formatBytes(d.total_bytes)}` : dest && !dest.available ? t('storageCard.destinationUnavailable') : t('storageCard.unknownDisk')}</div>
-      </div>
-      <Meter value={pct} label={t('storageCard.recordingsDiskUsage')} />
-      {dest && !dest.available && dest.unavailable_reason && <p className="text-xs text-err">{dest.unavailable_reason}</p>}
-      <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
-        <div>
-          <dt className="text-xs text-muted">{t('storageCard.free')}</dt>
-          <dd className="tabular">{formatBytes(d?.free_bytes)}</dd>
-        </div>
-        <div>
-          <dt className="text-xs text-muted">{t('storageCard.recordings')}</dt>
-          <dd className="tabular">{formatBytes(recordings)}</dd>
-        </div>
-        <div className="col-span-2">
-          <dt className="text-xs text-muted">{t('storageCard.estimatedTimeLeft')}</dt>
-          <dd className="text-sm">
-            {steady ? (
-              <span className="text-muted">{t('storageCard.steadyTheRetentionFreesSpace')}</span>
-            ) : dest && dest.used_by.length === 0 ? (
-              <span className="text-muted">{t('storageCard.noCameraRecordsToIt')}</span>
-            ) : daysLeft == null ? (
-              <span className="text-muted">{t('storageCard.notEnoughHistory1H')}</span>
-            ) : (
-              <>
-                <span className="tabular">≈ {formatNumber(daysLeft)}{t('storageCard.days')}</span>
-                <span className="text-xs text-muted">{t('storageCard.beforeTheDiskIsFull')}</span>
-              </>
-            )}
-          </dd>
-        </div>
-      </dl>
       {!storage.retention_configured && (
         <p className="rounded border border-warn/30 bg-warn/10 px-2.5 py-1.5 text-xs text-warn">
           {t('storageCard.noRetentionPolicyRecordingsAre')}

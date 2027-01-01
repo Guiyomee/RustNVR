@@ -253,7 +253,7 @@ export function ImagesPage() {
           <EmptyState title={t('images.noKeptPicture')} icon={<Images className="size-7" />}>
             <p className="max-w-md text-sm text-muted">
               {t('images.tickKeepTheAnalysedPictures')}
-              <Link to="/settings?section=ai" className="text-accent hover:underline">
+              <Link to="/ai" className="text-accent hover:underline">
                 {t('images.settingsArtificialIntelligence')}
               </Link>
               {t('images.thenWaitForAFew')}

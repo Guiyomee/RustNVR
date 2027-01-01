@@ -23,6 +23,7 @@ import { useAsync } from '../../hooks/useAsync'
 import { t } from '../../lib/i18n'
 import type { Camera, PtzMove, PtzPreset } from '../../types/api'
 import { Button, IconButton } from '../ui/Button'
+import { ConfirmDialog } from '../ui/Modal'
 import { Card, CardHeader } from '../ui/Card'
 import { Segmented } from '../ui/Tabs'
 
@@ -45,6 +46,8 @@ export function PtzPanel({ camera }: { camera: Camera }) {
   const [speed, setSpeed] = useState<Speed>('normal')
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
+  // The position whose deletion waits for a yes.
+  const [forget, setForget] = useState<{ name: string; token: string } | null>(null)
   const moving = useRef(false)
 
   const blocked = demo ? t('ptzPanel.notAvailableInDemoMode') : readOnly
@@ -197,11 +200,7 @@ export function PtzPanel({ camera }: { camera: Camera }) {
                       label={t('ptzPanel.deleteName', { name: p.name })}
                       icon={<Trash2 className="size-3.5" />}
                       disabledReason={blocked ?? (busy ? t('ptzPanel.commandRunning') : null)}
-                      onClick={() => {
-                        if (window.confirm(t('ptzPanel.deleteThePositionNameFrom', { name: p.name }))) {
-                          void act(() => ptzDeletePreset(camera.id, p.token), true)
-                        }
-                      }}
+                      onClick={() => setForget({ name: p.name, token: p.token })}
                     />
                   </li>
                 ))}
@@ -240,6 +239,18 @@ export function PtzPanel({ camera }: { camera: Camera }) {
           </form>
         </div>
       )}
+      <ConfirmDialog
+        open={forget !== null}
+        danger
+        title={t('ptzPanel.deleteTitle')}
+        message={forget ? t('ptzPanel.deleteThePositionNameFrom', { name: forget.name }) : ''}
+        confirmLabel={t('common.delete')}
+        onConfirm={() => {
+          if (forget) void act(() => ptzDeletePreset(camera.id, forget.token), true)
+          setForget(null)
+        }}
+        onCancel={() => setForget(null)}
+      />
     </Card>
   )
 }

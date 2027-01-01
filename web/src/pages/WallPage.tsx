@@ -211,8 +211,8 @@ export function WallPage() {
                 className={`relative min-h-0 min-w-0 cursor-pointer overflow-hidden bg-bg-2 ${big ? 'col-span-2 row-span-2 ring-2 ring-warn ring-inset' : ''}`}
               >
                 <CameraPlayer camera={c} active large={n === 1} />
-                <div className="pointer-events-none absolute top-1.5 left-1.5 flex gap-1">
-                  <span className="rounded bg-black/60 px-1.5 py-0.5 text-xs font-semibold text-white">{c.name}</span>
+                <div className="pointer-events-none absolute top-1.5 right-1.5 left-1.5 flex gap-1">
+                  <span className="min-w-0 truncate rounded bg-black/60 px-1.5 py-0.5 text-xs font-semibold text-white">{c.name}</span>
                   {c.motion.active && <span className="rounded bg-warn px-1.5 py-0.5 text-xs font-semibold text-black">{t('common.motion')}</span>}
                 </div>
               </div>
@@ -248,7 +248,7 @@ export function WallPage() {
       )}
 
       {panel && (
-        <div className="absolute top-14 right-2 w-80 space-y-4 rounded-lg border border-line bg-bg/95 p-4 text-sm shadow-xl">
+        <div className="absolute top-14 right-2 max-h-[calc(100%-4rem)] w-80 max-w-[calc(100%-1rem)] space-y-4 overflow-y-auto rounded-lg border border-line bg-bg/95 p-4 text-sm shadow-xl">
           <div className="flex items-center justify-between">
             <span className="font-semibold">{t('wall.videoWall')}</span>
             <button type="button" aria-label={t('common.close')} className="rounded p-1 hover:bg-bg-2" onClick={() => setPanel(false)}>

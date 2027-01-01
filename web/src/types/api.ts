@@ -125,6 +125,17 @@ export interface SystemInfo {
   gpus?: Gpu[]
   /** H.264 conversions on the graphics card. */
   hwaccel?: HwAccel
+  /** Traffic of the network interface of the default route; null without one (absent from an older server). */
+  network?: NetworkInfo | null
+}
+
+/** Bit rates of the network interface of the default route (the machine, or the container under Docker), over the last 2 s. */
+export interface NetworkInfo {
+  interface: string
+  /** Received, kbit/s. */
+  rx_kbps: number
+  /** Sent, kbit/s. */
+  tx_kbps: number
 }
 
 /** State of the H.264 conversions on the graphics card (`live.hwaccel`). */
@@ -1620,6 +1631,10 @@ export interface UsagePoint {
   host_cpu?: MeanPeak
   /** Memory in use on the machine, bytes (server only). */
   host_mem?: MeanPeak
+  /** Network interface of the default route: received, kbit/s (server only). */
+  net_rx?: MeanPeak
+  /** Same interface: sent, kbit/s (server only). */
+  net_tx?: MeanPeak
   /** Object recognition analyses, and their total time in ms. */
   ai_count: number
   ai_ms: number

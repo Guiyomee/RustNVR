@@ -115,7 +115,7 @@ Puis `https://<serveur>:8080/`, compte `admin`. L'interface est en français, en
 | | |
 |---|---|
 | 🎥 **Enregistrement** | Continu ou sur mouvement (avec les secondes d'avant), H.264 et H.265, son AAC et G.711 ; écriture sûre et réparation automatique après une coupure |
-| 📺 **Visionnage** | Direct dans le navigateur (≈ 0,5 s de retard), mur d'écrans, relecture avec timeline et plusieurs caméras synchronisées, exports MP4 |
+| 📺 **Visionnage** | Centre de contrôle : toutes les caméras en direct avec leur son et un zoom numérique, un clic pour une vue en grand avec PTZ, « Parler » et ses événements ; direct dans le navigateur (≈ 0,5 s de retard), mur d'écrans, relecture avec timeline et plusieurs caméras synchronisées, exports MP4 |
 | 🧠 **Détection** | Mouvement avec zones ; reconnaissance d'objets optionnelle : YOLOX intégré sur le processeur, une puce graphique Intel ou un Google Coral, ou DeepStack / CodeProject.AI ; plus exigeante la nuit si on le souhaite |
 | 🕹️ **Caméras** | Motorisées (ONVIF PTZ), webcams USB, conversion sur la carte graphique (VAAPI, NVENC) pour les navigateurs sans H.265 |
 | 🔐 **Administration** | Comptes administrateur / lecteur, HTTPS intégré, webhooks, API REST, vérification des nouvelles versions |

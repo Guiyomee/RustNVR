@@ -15,8 +15,8 @@ import { Meter } from '../ui/Meter'
 import { ConfirmDialog, Modal } from '../ui/Modal'
 import { ErrorState, LoadingState } from '../ui/States'
 import { locale, t } from '../../lib/i18n'
+import { INPUT } from '../ui/Field'
 
-const inputCls = 'h-9 w-full rounded-md border border-line bg-bg-2 px-3 text-sm outline-none focus:border-accent disabled:opacity-60'
 
 /** Empty field → no limit. */
 function parseLimit(v: string): number | null | 'invalid' {
@@ -58,15 +58,15 @@ function RetentionEditor({ dest, onSaved, disabledReason }: { dest: Destination;
       <div className="flex flex-wrap items-end gap-2">
         <label className="text-xs text-muted">
           {t('storageSettings.keepDays')}
-          <input className={`${inputCls.replace('w-full', 'w-32')} mt-1`} inputMode="numeric" placeholder={t('storageSettings.unlimited')} value={days} disabled={disabledReason !== null} onChange={(e) => setDays(e.target.value)} />
+          <input className={`${INPUT.replace('w-full', 'w-32')} mt-1`} inputMode="numeric" placeholder={t('storageSettings.unlimited')} value={days} disabled={disabledReason !== null} onChange={(e) => setDays(e.target.value)} />
         </label>
         <label className="text-xs text-muted">
           {t('storageSettings.maxSizeGB')}
-          <input className={`${inputCls.replace('w-full', 'w-32')} mt-1`} inputMode="numeric" placeholder={t('storageSettings.unlimited2')} value={gb} disabled={disabledReason !== null} onChange={(e) => setGb(e.target.value)} />
+          <input className={`${INPUT.replace('w-full', 'w-32')} mt-1`} inputMode="numeric" placeholder={t('storageSettings.unlimited2')} value={gb} disabled={disabledReason !== null} onChange={(e) => setGb(e.target.value)} />
         </label>
         <label className="text-xs text-muted" title={t('storageSettings.ifFreeSpaceDropsBelow')}>
           {t('storageSettings.minFreeSpaceGB')}
-          <input className={`${inputCls.replace('w-full', 'w-32')} mt-1`} inputMode="numeric" placeholder="aucun" value={free} disabled={disabledReason !== null} onChange={(e) => setFree(e.target.value)} />
+          <input className={`${INPUT.replace('w-full', 'w-32')} mt-1`} inputMode="numeric" placeholder="aucun" value={free} disabled={disabledReason !== null} onChange={(e) => setFree(e.target.value)} />
         </label>
         <Button
           size="sm"
@@ -249,7 +249,7 @@ function DestinationForm({ open, dest, onClose, onSaved }: { open: boolean; dest
         <label className="text-xs font-medium text-muted">
           {t('common.name')}
           <input
-            className={`${inputCls} mt-1`}
+            className={`${INPUT} mt-1`}
             value={f.name}
             placeholder="NAS Synology"
             onChange={(e) => setF((p) => ({ ...p, name: e.target.value, id: idTouched ? p.id : slugify(e.target.value) }))}
@@ -258,7 +258,7 @@ function DestinationForm({ open, dest, onClose, onSaved }: { open: boolean; dest
         <label className="text-xs font-medium text-muted">
           {t('common.username')}
           <input
-            className={`${inputCls} mt-1`}
+            className={`${INPUT} mt-1`}
             value={f.id}
             disabled={editing}
             onChange={(e) => {
@@ -293,24 +293,24 @@ function DestinationForm({ open, dest, onClose, onSaved }: { open: boolean; dest
           <>
             <label className="text-xs font-medium text-muted sm:col-span-2">
               {t('storageSettings.serviceAddressEmptyForAmazon')}
-              <input className={`${inputCls} mt-1 font-mono`} value={f.endpoint} placeholder="https://s3.eu-central-003.backblazeb2.com" spellCheck={false} onChange={(e) => setF((p) => ({ ...p, endpoint: e.target.value }))} />
+              <input className={`${INPUT} mt-1 font-mono`} value={f.endpoint} placeholder="https://s3.eu-central-003.backblazeb2.com" spellCheck={false} onChange={(e) => setF((p) => ({ ...p, endpoint: e.target.value }))} />
             </label>
             <label className="text-xs font-medium text-muted">
               {t('storageSettings.bucket')}
-              <input className={`${inputCls} mt-1 font-mono`} value={f.bucket} spellCheck={false} onChange={(e) => setF((p) => ({ ...p, bucket: e.target.value }))} />
+              <input className={`${INPUT} mt-1 font-mono`} value={f.bucket} spellCheck={false} onChange={(e) => setF((p) => ({ ...p, bucket: e.target.value }))} />
             </label>
             <label className="text-xs font-medium text-muted">
               {t('storageSettings.region')}
-              <input className={`${inputCls} mt-1 font-mono`} value={f.region} spellCheck={false} onChange={(e) => setF((p) => ({ ...p, region: e.target.value }))} />
+              <input className={`${INPUT} mt-1 font-mono`} value={f.region} spellCheck={false} onChange={(e) => setF((p) => ({ ...p, region: e.target.value }))} />
             </label>
             <label className="text-xs font-medium text-muted">
               {t('storageSettings.keyIdentifierAccessKey')}
-              <input className={`${inputCls} mt-1 font-mono`} value={f.accessKey} autoComplete="off" spellCheck={false} onChange={(e) => setF((p) => ({ ...p, accessKey: e.target.value }))} />
+              <input className={`${INPUT} mt-1 font-mono`} value={f.accessKey} autoComplete="off" spellCheck={false} onChange={(e) => setF((p) => ({ ...p, accessKey: e.target.value }))} />
             </label>
             <label className="text-xs font-medium text-muted">
               {t('storageSettings.secretKey')}
               <input
-                className={`${inputCls} mt-1`}
+                className={`${INPUT} mt-1`}
                 type="password"
                 autoComplete="new-password"
                 value={f.secret}
@@ -320,7 +320,7 @@ function DestinationForm({ open, dest, onClose, onSaved }: { open: boolean; dest
             </label>
             <label className="text-xs font-medium text-muted sm:col-span-2">
               {t('storageSettings.filePrefix')}
-              <input className={`${inputCls} mt-1 font-mono`} value={f.prefix} spellCheck={false} onChange={(e) => setF((p) => ({ ...p, prefix: e.target.value }))} />
+              <input className={`${INPUT} mt-1 font-mono`} value={f.prefix} spellCheck={false} onChange={(e) => setF((p) => ({ ...p, prefix: e.target.value }))} />
             </label>
           </>
         )}
@@ -328,19 +328,19 @@ function DestinationForm({ open, dest, onClose, onSaved }: { open: boolean; dest
           <>
             <label className="text-xs font-medium text-muted">
               {t('storageSettings.server')}
-              <input className={`${inputCls} mt-1 font-mono`} value={f.host} placeholder="192.168.1.20" spellCheck={false} onChange={(e) => setF((p) => ({ ...p, host: e.target.value }))} />
+              <input className={`${INPUT} mt-1 font-mono`} value={f.host} placeholder="192.168.1.20" spellCheck={false} onChange={(e) => setF((p) => ({ ...p, host: e.target.value }))} />
             </label>
             <label className="text-xs font-medium text-muted">
               {t('storageSettings.port')}
-              <input className={`${inputCls} mt-1`} inputMode="numeric" value={f.port} onChange={(e) => setF((p) => ({ ...p, port: e.target.value }))} />
+              <input className={`${INPUT} mt-1`} inputMode="numeric" value={f.port} onChange={(e) => setF((p) => ({ ...p, port: e.target.value }))} />
             </label>
             <label className="text-xs font-medium text-muted">
               {t('storageSettings.user')}
-              <input className={`${inputCls} mt-1`} value={f.username} autoComplete="off" onChange={(e) => setF((p) => ({ ...p, username: e.target.value }))} />
+              <input className={`${INPUT} mt-1`} value={f.username} autoComplete="off" onChange={(e) => setF((p) => ({ ...p, username: e.target.value }))} />
             </label>
             <label className="text-xs font-medium text-muted">
               {t('storageSettings.remoteFolder')}
-              <input className={`${inputCls} mt-1 font-mono`} value={f.remoteDir} spellCheck={false} onChange={(e) => setF((p) => ({ ...p, remoteDir: e.target.value }))} />
+              <input className={`${INPUT} mt-1 font-mono`} value={f.remoteDir} spellCheck={false} onChange={(e) => setF((p) => ({ ...p, remoteDir: e.target.value }))} />
             </label>
             <div className="flex gap-4 text-sm sm:col-span-2">
               <label className="flex items-center gap-2">
@@ -356,7 +356,7 @@ function DestinationForm({ open, dest, onClose, onSaved }: { open: boolean; dest
               <label className="text-xs font-medium text-muted sm:col-span-2">
                 {t('common.password')}
                 <input
-                  className={`${inputCls} mt-1`}
+                  className={`${INPUT} mt-1`}
                   type="password"
                   autoComplete="new-password"
                   value={f.password}
@@ -367,12 +367,12 @@ function DestinationForm({ open, dest, onClose, onSaved }: { open: boolean; dest
             ) : (
               <label className="text-xs font-medium text-muted sm:col-span-2">
                 {t('storageSettings.privateKeyFileOpenSSHFormat')}
-                <input className={`${inputCls} mt-1 font-mono`} value={f.privateKey} placeholder="/home/user/.ssh/rustnvr_ed25519" spellCheck={false} onChange={(e) => setF((p) => ({ ...p, privateKey: e.target.value }))} />
+                <input className={`${INPUT} mt-1 font-mono`} value={f.privateKey} placeholder="/home/user/.ssh/rustnvr_ed25519" spellCheck={false} onChange={(e) => setF((p) => ({ ...p, privateKey: e.target.value }))} />
               </label>
             )}
             <label className="text-xs font-medium text-muted sm:col-span-2">
               {t('storageSettings.serverKeyFingerprintOptional')}
-              <input className={`${inputCls} mt-1 font-mono`} value={f.hostKey} placeholder="SHA256:…" spellCheck={false} onChange={(e) => setF((p) => ({ ...p, hostKey: e.target.value }))} />
+              <input className={`${INPUT} mt-1 font-mono`} value={f.hostKey} placeholder="SHA256:…" spellCheck={false} onChange={(e) => setF((p) => ({ ...p, hostKey: e.target.value }))} />
               <span className="mt-1 block font-normal">
                 {t('storageSettings.withoutAFingerprintTheKey')}<code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>
               </span>
@@ -382,7 +382,7 @@ function DestinationForm({ open, dest, onClose, onSaved }: { open: boolean; dest
         <label className="text-xs font-medium text-muted sm:col-span-2">
           {f.kind === 'nas' ? t('storageSettings.folderInLinux') : t('storageSettings.localOutboxFolderOptional')}
           <input
-            className={`${inputCls} mt-1 font-mono`}
+            className={`${INPUT} mt-1 font-mono`}
             value={f.path}
             placeholder={f.kind === 'nas' ? '/mnt/nas/rustnvr' : t('storageSettings.automaticInTheDataFolder')}
             spellCheck={false}
@@ -402,11 +402,11 @@ function DestinationForm({ open, dest, onClose, onSaved }: { open: boolean; dest
         )}
         <label className="text-xs font-medium text-muted">
           {t('storageSettings.keepDays')}
-          <input className={`${inputCls} mt-1`} inputMode="numeric" placeholder={t('storageSettings.unlimited')} value={f.days} onChange={(e) => setF((p) => ({ ...p, days: e.target.value }))} />
+          <input className={`${INPUT} mt-1`} inputMode="numeric" placeholder={t('storageSettings.unlimited')} value={f.days} onChange={(e) => setF((p) => ({ ...p, days: e.target.value }))} />
         </label>
         <label className="text-xs font-medium text-muted">
           {t('storageSettings.maxSizeGB')}
-          <input className={`${inputCls} mt-1`} inputMode="numeric" placeholder={t('storageSettings.unlimited2')} value={f.gb} onChange={(e) => setF((p) => ({ ...p, gb: e.target.value }))} />
+          <input className={`${INPUT} mt-1`} inputMode="numeric" placeholder={t('storageSettings.unlimited2')} value={f.gb} onChange={(e) => setF((p) => ({ ...p, gb: e.target.value }))} />
         </label>
       </div>
       {error && <p className="mt-4 rounded-md border border-err/40 bg-err/10 px-3 py-2 text-sm text-err">{error}</p>}
@@ -428,7 +428,7 @@ mkdir -p /mnt/nas/rustnvr`}
   )
 }
 
-/** Paramètres → Stockage: destinations and retention. */
+/** Page Stockage: destinations and retention. */
 export function StorageSettings() {
   const demo = useIsDemo()
   const canManage = useCapability('retention') === true

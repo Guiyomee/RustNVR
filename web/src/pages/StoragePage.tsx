@@ -1,20 +1,15 @@
-import { CalendarDays, HardDrive, Network, Video } from 'lucide-react'
-import { useMemo, useState } from 'react'
-import { StorageSummary } from '../components/storage/StorageCard'
-import { Button } from '../components/ui/Button'
-import { Badge, Card, CardHeader, PageHeader } from '../components/ui/Card'
+import { Bell, CalendarDays, Gauge, HardDrive, Video } from 'lucide-react'
+import { useMemo, useState, type ReactNode } from 'react'
+import { GeneralSettingsForm } from '../components/settings/GeneralSettingsForm'
+import { StorageSettings } from '../components/settings/StorageSettings'
+import { DestinationDisks } from '../components/storage/StorageCard'
+import { Card, CardHeader, PageHeader } from '../components/ui/Card'
 import { EmptyState, ErrorState, LoadingState } from '../components/ui/States'
-import { useCapability, useLive } from '../data/DataContext'
-import { defaultDiskDestination, useStorage } from '../hooks/useStorage'
+import { useLive } from '../data/DataContext'
+import { useStorage } from '../hooks/useStorage'
 import { formatBytes, formatDate, formatDateTime, formatNumber } from '../lib/format'
-import { navigate } from '../lib/router'
-import type { DayStorage, Destination } from '../types/api'
+import type { DayStorage } from '../types/api'
 import { t } from '../lib/i18n'
-
-function retentionLabel(d: Destination): string {
-  const parts = [d.retention_days != null && t('storage.retentionDaysDays', { retention_days: d.retention_days }), d.max_size_gb != null && t('storage.maxSizeGbGBMax', { max_size_gb: d.max_size_gb })].filter(Boolean)
-  return parts.length > 0 ? t('storage.retentionParts', { parts: parts.join(', ') }) : t('storage.unlimitedRetention')
-}
 
 /** Bytes written per day: one series, one bar per day, value on hover. */
 function DailyChart({ days }: { days: DayStorage[] }) {
@@ -64,42 +59,56 @@ function DailyChart({ days }: { days: DayStorage[] }) {
   )
 }
 
+/** A card of the page: its title, one line saying what it is for, its content. */
+function Section({ title, icon, help, subtitle, children }: { title: string; icon: ReactNode; help: string; subtitle?: string; children: ReactNode }) {
+  return (
+    <Card>
+      <CardHeader title={title} icon={icon} subtitle={subtitle} />
+      <p className="px-5 pt-3 text-sm text-muted">{help}</p>
+      {children}
+    </Card>
+  )
+}
+
+/** Storage: the state at a glance, then the storage locations and their settings, then the history. */
 export function StoragePage() {
   const storage = useStorage()
   const cameras = useLive((s) => s.cameras)
-  const retention = useCapability('retention')
   const names = useMemo(() => new Map(cameras.map((c) => [c.id, c.name])), [cameras])
   const s = storage.data
-  // Where cameras record unless told otherwise (the recordings directory for S3 / SFTP).
-  const dest = defaultDiskDestination(s)
-  const where = dest ? dest.path : s?.recordings_dir
 
   return (
     <>
-      <PageHeader title={t('common.storage')} description={s ? t('storage.recordingsInWhere', { where }) : undefined} />
-      {storage.error && !s ? (
-        <Card>
-          <ErrorState error={storage.error} onRetry={storage.reload} />
-        </Card>
-      ) : !s ? (
-        <LoadingState />
-      ) : (
-        <div className="grid gap-4 xl:grid-cols-3">
-          <Card>
-            <CardHeader title={t('storage.recordingsDisk')} icon={<HardDrive className="size-4" />} subtitle={`${dest ? `${dest.name} · ` : ''}${t('storage.computedOnComputedAtMs', { computed_at_ms: formatDateTime(s.computed_at_ms) })}`} />
-            <div className="p-4">
-              <StorageSummary storage={s} />
-            </div>
-          </Card>
+      <PageHeader title={t('common.storage')} description={t('storage.pageIntro')} />
+      <div className="space-y-4">
+        <Section
+          title={t('storage.stateTitle')}
+          icon={<Gauge className="size-4" />}
+          help={t('storage.stateHelp')}
+          subtitle={s ? t('storage.computedOnComputedAtMs', { computed_at_ms: formatDateTime(s.computed_at_ms) }) : undefined}
+        >
+          <div className="p-4">
+            {s ? <DestinationDisks storage={s} /> : storage.error ? <ErrorState error={storage.error} onRetry={storage.reload} compact /> : <LoadingState compact />}
+          </div>
+        </Section>
 
-          <Card className="xl:col-span-2">
-            <CardHeader title={t('storage.spaceUsedPerDay')} icon={<CalendarDays className="size-4" />} subtitle={t('storage.allCamerasUTCDays')} />
-            <div className="p-4">
-              <DailyChart days={s.days} />
-            </div>
-          </Card>
+        <Section title={t('settings.storagePoints')} icon={<HardDrive className="size-4" />} help={t('storage.pointsHelp')}>
+          <StorageSettings />
+        </Section>
 
-          <Card className="xl:col-span-2">
+        <Section title={t('storage.alertTitle')} icon={<Bell className="size-4" />} help={t('storage.alertHelp')}>
+          <GeneralSettingsForm section="storage" />
+        </Section>
+
+        {s && (
+          <div className="grid gap-4 xl:grid-cols-2">
+            <Section title={t('storage.spaceUsedPerDay')} icon={<CalendarDays className="size-4" />} help={t('storage.allCamerasUTCDays')}>
+              <div className="p-4">
+                <DailyChart days={s.days} />
+              </div>
+            </Section>
+
+            <Card>
             <CardHeader title={t('storage.recordingsPerCamera')} icon={<Video className="size-4" />} />
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
@@ -135,33 +144,10 @@ export function StoragePage() {
                 </tbody>
               </table>
             </div>
-          </Card>
-
-          <Card>
-            <CardHeader title={t('storage.storageDestinationsAndRetention')} icon={<Network className="size-4" />} />
-            <ul className="divide-y divide-line">
-              {s.destinations.map((d) => (
-                <li key={d.id} className="space-y-0.5 px-4 py-3 text-sm">
-                  <div className="flex flex-wrap items-center gap-2 font-medium">
-                    {d.name}
-                    {d.id === s.default_destination && <Badge tone="info">{t('common.default')}</Badge>}
-                    {d.available ? <Badge tone="ok">{t('storage.available')}</Badge> : <Badge tone="err">{t('common.unavailable')}</Badge>}
-                  </div>
-                  <p className="truncate font-mono text-xs text-muted">{d.path}</p>
-                  <p className="text-xs text-muted tabular">
-                    {formatBytes(d.recordings_bytes)}{t('storage.ofVideos')}{retentionLabel(d)}
-                  </p>
-                </li>
-              ))}
-            </ul>
-            <div className="border-t border-line p-4">
-              <Button onClick={() => navigate('/settings?section=storage')} disabledReason={retention ? null : t('storage.thisServerDoesNotAllow')}>
-                {t('storage.manageInSettingsStorage')}
-              </Button>
-            </div>
-          </Card>
-        </div>
-      )}
+            </Card>
+          </div>
+        )}
+      </div>
     </>
   )
 }

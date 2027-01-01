@@ -1,16 +1,19 @@
-import { CirclePlay, Eye, EyeOff, GripVertical, Maximize, Moon } from 'lucide-react'
+import { CirclePlay, Expand, Eye, EyeOff, GripVertical, Maximize, Moon, Volume2, VolumeX, ZoomIn } from 'lucide-react'
 import { memo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { useCapability, useIsDemo } from '../../data/DataContext'
 import { useInView } from '../../hooks/useUi'
 import { formatBitrate, formatNumber, formatResolution } from '../../lib/format'
+import { NO_ZOOM, type ZoomView } from '../../lib/control'
 import { Link, navigate } from '../../lib/router'
 import type { Camera } from '../../types/api'
 import { IconButton } from '../ui/Button'
 import { Badge } from '../ui/Card'
 import { CameraStatusBadge } from '../ui/StatusIndicator'
 import { CameraPlayer } from './CameraPlayer'
+import type { LiveSoundState } from './LivePlayer'
 import { RecordingBadge } from './RecordingBadge'
 import { SeenObjects } from './SeenObjects'
+import { ZoomControls, ZoomFrame } from './ZoomFrame'
 import { t } from '../../lib/i18n'
 
 function fullscreenReason(demo: boolean, live: boolean | null, camera: Camera): string | null {
@@ -19,6 +22,16 @@ function fullscreenReason(demo: boolean, live: boolean | null, camera: Camera): 
   if (camera.status !== 'online') return t('cameraCard.cameraOffline')
   return null
 }
+
+/** Why the sound of a tile cannot be turned on, or null; `live` is what its player really hears. */
+function soundReason(camera: Camera, live: LiveSoundState | null = null): string | null {
+  if (!camera.record_audio || camera.audio === null) return t('cameraCard.noSound')
+  if (live === 'none') return t('cameraCard.soundNotPlayable')
+  return null
+}
+
+/** Large view of a camera in the control center (`/?camera=`). */
+export const focusHref = (id: string) => `/?camera=${encodeURIComponent(id)}`
 
 /** A tile is video: dark in both themes (its texts are white on the picture). */
 const DARK_TILE = {
@@ -33,12 +46,32 @@ const DARK_TILE = {
   '--color-ok': '#3fb97a',
 } as CSSProperties
 
-export const CameraCard = memo(function CameraCard({ camera, handle }: { camera: Camera; handle?: ReactNode }) {
+/**
+ * A live tile of the control center. The picture opens the large view, the
+ * name the page of the camera. With `onToggleSound`, a loudspeaker button
+ * turns the camera's sound on or off (asked for only while on); the magnifier
+ * turns the digital zoom on (wheel, pinch, drag, double click); while it is
+ * on, a click on the picture no longer opens the large view (a button does).
+ */
+export const CameraCard = memo(function CameraCard({ camera, handle, heard = false, onToggleSound }: { camera: Camera; handle?: ReactNode; heard?: boolean; onToggleSound?: (id: string) => void }) {
   const demo = useIsDemo()
   const live = useCapability('live_video')
   const [ref, visible] = useInView<HTMLDivElement>()
   const href = `/cameras/${encodeURIComponent(camera.id)}`
+  const playback = focusHref(camera.id)
   const reason = fullscreenReason(demo, live, camera)
+  const [zooming, setZooming] = useState(false)
+  const [view, setView] = useState<ZoomView>(NO_ZOOM)
+  // What the player really hears while the sound is on (stable setter: the player is memoised).
+  const [liveSound, setLiveSound] = useState<LiveSoundState | null>(null)
+  const playing = !reason
+  const noSound = soundReason(camera, heard ? liveSound : null)
+  // Asked for, but cut by the browser until the next click (which brings it).
+  const blocked = heard && !noSound && liveSound === 'blocked'
+  const soundOn = heard && !noSound && !blocked
+  const open = () => {
+    if (!zooming) navigate(playback)
+  }
 
   const motion = camera.motion.active
   return (
@@ -50,12 +83,14 @@ export const CameraCard = memo(function CameraCard({ camera, handle }: { camera:
       <div
         role="link"
         tabIndex={0}
-        aria-label={t('cameraCard.openName', { name: camera.name })}
-        onClick={() => navigate(href)}
-        onKeyDown={(e) => e.key === 'Enter' && navigate(href)}
-        className="absolute inset-0 cursor-pointer"
+        aria-label={t('cameraCard.openLiveViewOfName', { name: camera.name })}
+        onClick={open}
+        onKeyDown={(e) => e.key === 'Enter' && navigate(playback)}
+        className={`absolute inset-0 ${zooming ? '' : 'cursor-pointer'}`}
       >
-        <CameraPlayer camera={camera} active={visible} />
+        <ZoomFrame enabled={zooming} view={view} onView={setView}>
+          <CameraPlayer camera={camera} active={visible} sound={onToggleSound ? heard && !soundReason(camera) : undefined} onSound={onToggleSound ? setLiveSound : undefined} />
+        </ZoomFrame>
       </div>
       {/* Name and badges over the picture, on a shade that keeps them readable. */}
       <div className="pointer-events-none absolute inset-0 flex flex-col justify-between bg-[linear-gradient(rgba(0,0,0,0.55),rgba(0,0,0,0)_35%,rgba(0,0,0,0)_65%,rgba(0,0,0,0.6))] p-2.5">
@@ -89,9 +124,46 @@ export const CameraCard = memo(function CameraCard({ camera, handle }: { camera:
               <span className="hidden rounded bg-black/55 px-1.5 py-0.5 whitespace-nowrap @[26rem]:inline" title={t('cameraCard.measuredFramesPerSecondReceived')}>
                 {camera.fps === null ? t('cameraCard.fps') : t('cameraCard.fpsFps', { fps: formatNumber(camera.fps, 1) })} · {formatBitrate(camera.bitrate_kbps)}
               </span>
-              <span className="rounded bg-black/55 px-1.5 py-0.5 whitespace-nowrap" title={t('cameraCard.codec')}>{camera.codec?.toUpperCase() ?? '—'}</span>
-              <span className="rounded bg-black/55 px-1.5 py-0.5 whitespace-nowrap" title={t('cameraCard.resolution')}>{formatResolution(camera.width, camera.height)}</span>
+              <span className="hidden rounded bg-black/55 px-1.5 py-0.5 whitespace-nowrap @[22rem]:inline" title={t('cameraCard.codec')}>{camera.codec?.toUpperCase() ?? '—'}</span>
+              <span className="hidden rounded bg-black/55 px-1.5 py-0.5 whitespace-nowrap @[18rem]:inline" title={t('cameraCard.resolution')}>{formatResolution(camera.width, camera.height)}</span>
             </>
+          )}
+          {zooming && playing && (
+            <span className="pointer-events-auto">
+              <ZoomControls compact view={view} onView={setView} box={() => ref.current && { width: ref.current.clientWidth, height: ref.current.clientHeight }} />
+            </span>
+          )}
+          {zooming && (
+            <span className="pointer-events-auto rounded-md bg-black/55 text-white">
+              <IconButton label={t('cameraCard.openLiveViewOfName', { name: camera.name })} icon={<Expand className="size-4" />} className="text-white hover:text-white" onClick={() => navigate(playback)} />
+            </span>
+          )}
+          {playing && (
+            <span className={`pointer-events-auto rounded-md text-white ${zooming ? 'bg-accent/80' : 'bg-black/55'}`}>
+              <IconButton
+                label={zooming ? t('cameraCard.stopZooming') : t('cameraCard.zoom')}
+                aria-pressed={zooming}
+                icon={<ZoomIn className="size-4" />}
+                className="text-white hover:text-white"
+                onClick={() => {
+                  setZooming(!zooming)
+                  setView(NO_ZOOM)
+                }}
+              />
+            </span>
+          )}
+          {onToggleSound && playing && (
+            <span className={`pointer-events-auto rounded-md text-white ${soundOn ? 'bg-accent/80' : 'bg-black/55'}`}>
+              <IconButton
+                label={blocked ? t('cameraCard.soundBlockedName', { name: camera.name }) : soundOn ? t('cameraCard.muteName', { name: camera.name }) : t('cameraCard.hearName', { name: camera.name })}
+                aria-pressed={soundOn}
+                icon={soundOn ? <Volume2 className="size-4" /> : <VolumeX className="size-4" />}
+                disabledReason={noSound}
+                className="text-white hover:text-white"
+                // Cut by the browser: this click brings the sound back (any click does), it does not turn it off.
+                onClick={() => !blocked && onToggleSound(camera.id)}
+              />
+            </span>
           )}
           <span className="pointer-events-auto rounded-md bg-black/55 text-white">
             <IconButton
@@ -169,7 +241,24 @@ export function moveId(ids: string[], id: string, target: string): string[] {
  * Camera tiles. With `onReorder`, each tile can be dragged by its grip to
  * another place (`onReorder` receives the new order of the identifiers).
  */
-export function CameraGrid({ cameras, columns = 'auto', onReorder, hidden = [], onToggleHidden }: { cameras: Camera[]; columns?: GridColumns; onReorder?: (ids: string[]) => void; hidden?: string[]; onToggleHidden?: (id: string) => void }) {
+export function CameraGrid({
+  cameras,
+  columns = 'auto',
+  onReorder,
+  hidden = [],
+  onToggleHidden,
+  heard = [],
+  onToggleSound,
+}: {
+  cameras: Camera[]
+  columns?: GridColumns
+  onReorder?: (ids: string[]) => void
+  hidden?: string[]
+  onToggleHidden?: (id: string) => void
+  /** Cameras whose sound is on. */
+  heard?: string[]
+  onToggleSound?: (id: string) => void
+}) {
   const [dragged, setDragged] = useState<string | null>(null)
   const [over, setOver] = useState<string | null>(null)
   // Tile whose grip was pressed: dragging starts only from the grip.
@@ -217,6 +306,8 @@ export function CameraGrid({ cameras, columns = 'auto', onReorder, hidden = [], 
           >
             <CameraCard
               camera={c}
+              heard={heard.includes(c.id)}
+              onToggleSound={onToggleSound}
               handle={
                 <>
                   <DragHandle name={c.name} onArm={() => (armed.current = c.id)} onStep={(d) => step(c.id, d)} />
@@ -226,7 +317,7 @@ export function CameraGrid({ cameras, columns = 'auto', onReorder, hidden = [], 
             />
           </div>
         ) : (
-          <CameraCard key={c.id} camera={c} />
+          <CameraCard key={c.id} camera={c} heard={heard.includes(c.id)} onToggleSound={onToggleSound} />
         ),
       )}
     </div>

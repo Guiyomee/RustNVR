@@ -1,9 +1,9 @@
 import { Video } from 'lucide-react'
-import { NAV_ITEMS } from '../layout/nav'
+import { pageEntry } from '../layout/nav'
 
 /** The icon of a page, in the look of the interface's menu; a camera has that of « Cameras ». */
 export function AppTile({ app, size }: { app: string; size: 'sm' | 'lg' }) {
-  const Icon = NAV_ITEMS.find((i) => i.to === app)?.icon ?? Video
+  const Icon = pageEntry(app)?.icon ?? Video
   return size === 'sm' ? (
     <Icon className="size-4 shrink-0 text-accent" strokeWidth={1.8} aria-hidden />
   ) : (

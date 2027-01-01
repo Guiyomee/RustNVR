@@ -248,6 +248,11 @@ pub struct UsageMinute {
     pub host_cpu: Option<MeanPeak>,
     /// Memory in use on the machine, bytes (server only).
     pub host_mem: Option<MeanPeak>,
+    /// Received by the network interface of the default route, kbit/s
+    /// (server only).
+    pub net_rx: Option<MeanPeak>,
+    /// Sent by that interface, kbit/s (server only).
+    pub net_tx: Option<MeanPeak>,
     /// Analyses of the object recognition during the minute.
     pub ai_count: u32,
     /// Their total time, milliseconds.
@@ -256,7 +261,7 @@ pub struct UsageMinute {
 
 impl UsageMinute {
     /// The measures in the order of the columns of `usage_minutes`.
-    fn measures(&self) -> [Option<MeanPeak>; 6] {
+    fn measures(&self) -> [Option<MeanPeak>; 8] {
         [
             self.cpu,
             self.mem,
@@ -264,6 +269,8 @@ impl UsageMinute {
             self.gpu,
             self.host_cpu,
             self.host_mem,
+            self.net_rx,
+            self.net_tx,
         ]
     }
 }
@@ -284,6 +291,8 @@ fn usage_from_row(r: &SqliteRow) -> Result<UsageMinute, DbError> {
         gpu: pair("gpu")?,
         host_cpu: pair("host_cpu")?,
         host_mem: pair("host_mem")?,
+        net_rx: pair("net_rx")?,
+        net_tx: pair("net_tx")?,
         ai_count: u32::try_from(count).unwrap_or(0),
         ai_ms: r.try_get("ai_ms")?,
     })
@@ -2187,7 +2196,7 @@ impl Database {
     /// Stores the resource use of one minute (a row per scope; a minute
     /// stored again replaces the earlier one).
     pub async fn insert_usage(&self, rows: &[UsageMinute]) -> Result<(), DbError> {
-        const SQL: &str = "INSERT OR REPLACE INTO usage_minutes (minute_ms, scope,              cpu_mean, cpu_peak, mem_mean, mem_peak, kbps_mean, kbps_peak, gpu_mean, gpu_peak,              host_cpu_mean, host_cpu_peak, host_mem_mean, host_mem_peak, ai_count, ai_ms)              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        const SQL: &str = "INSERT OR REPLACE INTO usage_minutes (minute_ms, scope,              cpu_mean, cpu_peak, mem_mean, mem_peak, kbps_mean, kbps_peak, gpu_mean, gpu_peak,              host_cpu_mean, host_cpu_peak, host_mem_mean, host_mem_peak, net_rx_mean, net_rx_peak,              net_tx_mean, net_tx_peak, ai_count, ai_ms)              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         let mut tx = self.pool.begin().await?;
         for row in rows {
             let mut q = sqlx::query(SQL).bind(row.minute_ms).bind(&row.scope);
@@ -2247,6 +2256,8 @@ mod tests {
             gpu: mp(3.0, 9.0),
             host_cpu: mp(20.0, 55.0),
             host_mem: mp(1e9, 1.2e9),
+            net_rx: mp(8000.0, 12_000.0),
+            net_tx: mp(600.0, 40_000.0),
             ..UsageMinute::default()
         };
         let garage = UsageMinute {

@@ -1,6 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { ConfigKey, SettingRow, SettingsSection } from '../components/settings/SettingsSection'
-import { AiSettings } from '../components/settings/AiSettings'
 import { AuditLog } from '../components/settings/AuditLog'
 import { useIsViewer, useReadOnly } from '../auth/AuthGate'
 import { describeError } from '../api/client'
@@ -10,26 +9,24 @@ import { GeneralSettingsForm } from '../components/settings/GeneralSettingsForm'
 import { JourneySettingsForm } from '../components/settings/JourneySettings'
 import { RestreamSettings } from '../components/settings/RestreamSettings'
 import { LogsViewer } from '../components/settings/LogsViewer'
-import { McpSettings } from '../components/settings/McpSettings'
 import { MqttSettings } from '../components/settings/MqttSettings'
 import { PowerControls } from '../components/settings/PowerControls'
-import { StorageSettings } from '../components/settings/StorageSettings'
 import { UsageStats } from '../components/settings/UsageStats'
 import { UsersSettings } from '../components/settings/UsersSettings'
 import { WebhooksSettings } from '../components/settings/WebhooksSettings'
 import { SoundsSettings } from '../components/settings/SoundsSettings'
 import { PageHeader } from '../components/ui/Card'
 import { useCapability, useData, useIsDemo, useLive } from '../data/DataContext'
-import { formatBytes, formatDuration, formatNumber, formatPercent } from '../lib/format'
-import type { Capabilities, SystemInfo } from '../types/api'
-import { navigate, useLocation } from '../lib/router'
+import { formatBitrate, formatBytes, formatDuration, formatNumber, formatPercent } from '../lib/format'
+import type { SystemInfo } from '../types/api'
+import { useLocation } from '../lib/router'
 import { leave } from '../lib/unsaved'
 import { useTheme } from '../lib/theme'
 import { ACCENT_PRESETS, accentColors, useAccent } from '../lib/accent'
 import { HOME_PAGES, useHomePage } from '../lib/home'
 import { useDesktopChoice } from '../lib/desktop'
 import { GroupedNav, type NavGroup } from '../components/ui/GroupedNav'
-import { Segmented, Tabs } from '../components/ui/Tabs'
+import { Segmented } from '../components/ui/Tabs'
 import { lang, languageChoices, serverLanguage, setLang, t, type LanguageChoice } from '../lib/i18n'
 
 type Category =
@@ -40,8 +37,6 @@ type Category =
   | 'motion'
   | 'journeys'
   | 'sounds'
-  | 'ai'
-  | 'storage'
   | 'mqtt'
   | 'live'
   | 'restream'
@@ -61,7 +56,6 @@ const GROUPS: Group[] = [
     items: [
       { key: 'recording', label: t('settings.recording'), words: t('settings.wordsRecording') },
       { key: 'motion', label: t('common.motionDetection'), words: t('settings.wordsMotion') },
-      { key: 'ai', label: t('settings.artificialIntelligence'), words: t('settings.wordsAi') },
       { key: 'journeys', label: t('settings.journeys'), words: t('settings.wordsJourneys') },
       { key: 'sounds', label: t('settings.sounds'), words: t('settings.wordsSounds') },
     ],
@@ -69,10 +63,7 @@ const GROUPS: Group[] = [
   {
     id: 'storage',
     title: t('settings.groupStorage'),
-    items: [
-      { key: 'storage', label: t('settings.storagePoints'), words: t('settings.wordsStorage') },
-      { key: 'backup', label: t('settings.backup'), words: t('settings.wordsBackup') },
-    ],
+    items: [{ key: 'backup', label: t('settings.backup'), words: t('settings.wordsBackup') }],
   },
   {
     id: 'connections',
@@ -103,6 +94,12 @@ const GROUPS: Group[] = [
       { key: 'logs', label: t('settings.logs'), words: t('settings.wordsLogs') },
     ],
   },
+]
+
+/** Categories that became their own menu: a search still finds them. */
+const LINKS = [
+  { to: '/storage', label: t('settings.storagePoints'), words: t('settings.wordsStorage') },
+  { to: '/ai', label: t('settings.artificialIntelligence'), words: t('settings.wordsAi') },
 ]
 
 /** Categories that were split or moved: an old link (`?section=`) still lands somewhere. */
@@ -392,19 +389,6 @@ function Section({ category }: { category: Category }) {
           <JourneySettingsForm />
         </SettingsSection>
       )
-    case 'ai':
-      return <AiSection cap={cap} />
-    case 'storage':
-      return (
-        <SettingsSection
-          title={t('common.storage')}
-          description={t('settings.storageDestinationsLocalDiskMounted')}
-          available={cap('retention')}
-        >
-          <StorageSettings />
-          <GeneralSettingsForm section="storage" />
-        </SettingsSection>
-      )
     case 'mqtt':
       return (
         <SettingsSection
@@ -490,11 +474,14 @@ function Section({ category }: { category: Category }) {
                 ? t('settings.serviceMemoryBytesOutOf', { service_memory_bytes: formatBytes(system.service_memory_bytes), service_memory_limit_bytes: formatBytes(system.service_memory_limit_bytes) })
                 : formatBytes(system.service_memory_bytes)}
           </SettingRow>
-          <SettingRow label={t('settings.rustNVRCPUWithFFmpeg')} help={t('settings.asAPercentageOfOne')}>
-            {system?.service_cpu_percent == null ? '—' : `${formatNumber(system.service_cpu_percent, 1)} %`}
+          <SettingRow label={t('settings.rustNVRCPUWithFFmpeg')} help={t('settings.cpuOfAllCores')}>
+            {ofAllCores(system?.service_cpu_percent, system?.cores)}
           </SettingRow>
-          <SettingRow label={t('settings.rustNVRProgramAlone')} help={t('settings.withoutTheFFmpegProcessesIt')}>
-            {`${formatBytes(system?.process_rss_bytes)} · ${system?.process_cpu_percent == null ? '—' : `${formatNumber(system.process_cpu_percent, 1)} %`}`}
+          <SettingRow label={t('settings.rustNVRProgramAlone')} help={t('settings.withoutTheFFmpegAllCores')}>
+            {`${formatBytes(system?.process_rss_bytes)} · ${ofAllCores(system?.process_cpu_percent, system?.cores)}`}
+          </SettingRow>
+          <SettingRow label={t('settings.network')} help={t('settings.networkHelp')}>
+            {system?.network ? `${system.network.interface} · ↓ ${formatBitrate(system.network.rx_kbps)} ↑ ${formatBitrate(system.network.tx_kbps)}` : '—'}
           </SettingRow>
           <SettingRow label={t('settings.machine')} help={t('settings.theWholeMachineUnderDocker')}>
             {`CPU ${formatPercent(system?.cpu_percent)} · RAM ${formatBytes(system?.memory_used_bytes)} / ${formatBytes(system?.memory_total_bytes)}`}
@@ -522,49 +509,10 @@ function scopeHelp(scope: SystemInfo['service_scope']): string {
   }
 }
 
-type AiTab = 'recognition' | 'mcp'
-
-/** Paramètres → Intelligence artificielle: object recognition, and the MCP server (`?tab=mcp`). */
-function AiSection({ cap }: { cap: (key: keyof Capabilities) => boolean | null }) {
-  const query = useLocation().query
-  const tab: AiTab = query.get('tab') === 'mcp' ? 'mcp' : 'recognition'
-  const choose = (next: AiTab) => {
-    const q = new URLSearchParams(query)
-    q.set('section', 'ai')
-    if (next === 'mcp') q.set('tab', 'mcp')
-    else q.delete('tab')
-    navigate(`/settings?${q.toString()}`, { replace: true })
-  }
-  return (
-    <div className="space-y-3">
-      <Tabs
-        tabs={[
-          { key: 'recognition' as const, label: t('settings.aiTabRecognition') },
-          { key: 'mcp' as const, label: t('settings.aiTabMcp') },
-        ]}
-        active={tab}
-        onChange={choose}
-      />
-      {tab === 'recognition' ? (
-        <SettingsSection
-          title={t('settings.artificialIntelligence')}
-          description={t('settings.optionalRecognizesObjectsPeopleVehicles')}
-          available={cap('settings_write')}
-        >
-          <AiSettings />
-        </SettingsSection>
-      ) : (
-        <SettingsSection title={t('settings.mcpServer')} description={t('settings.mcpServerDescription')} available={cap('mcp_available') === false ? false : cap('mcp')}>
-          <McpSettings />
-        </SettingsSection>
-      )}
-    </div>
-  )
-}
-
 export function SettingsPage() {
   const requested = useLocation().query.get('section')
-  const groups = useIsViewer() ? VIEWER_GROUPS : GROUPS
+  const viewer = useIsViewer()
+  const groups = viewer ? VIEWER_GROUPS : GROUPS
   const keys = groups.flatMap((g) => g.items.map((i) => i.key))
   const known = (name: string | null): Category | undefined => {
     const key = name ? (MOVED[name] ?? name) : undefined
@@ -581,9 +529,9 @@ export function SettingsPage() {
   const group = groups.find((g) => g.items.some((i) => i.key === category))
   return (
     <>
-      <PageHeader title={t('settings.settings')} />
+      <PageHeader title={t('settings.settings')} description={t('settings.pageIntro')} />
       <div className="grid gap-4 lg:grid-cols-[240px_minmax(0,1fr)]">
-        <GroupedNav groups={groups} current={category} onPick={(next) => leave(() => setCategory(next))} label={t('settings.settingsCategories')} storageKey="rustnvr.settingsClosedGroups" />
+        <GroupedNav groups={groups} current={category} onPick={(next) => leave(() => setCategory(next))} label={t('settings.settingsCategories')} storageKey="rustnvr.settingsClosedGroups" links={viewer ? [] : LINKS} />
         <div className="min-w-0 space-y-2">
           {group && <p className="hidden text-xs text-muted lg:block">{group.title} › {group.items.find((i) => i.key === category)?.label}</p>}
           <Section category={category} />
@@ -591,4 +539,10 @@ export function SettingsPage() {
       </div>
     </>
   )
+}
+
+/** A processor figure in % of one core, shown as a share of all the cores (100 % = the whole processor). */
+function ofAllCores(percentOfOne: number | null | undefined, cores: number | undefined): string {
+  if (percentOfOne == null) return '—'
+  return `${formatNumber(cores ? percentOfOne / cores : percentOfOne, 1)} %`
 }

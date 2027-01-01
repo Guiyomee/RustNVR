@@ -121,7 +121,7 @@ de passe changé, compte supprimé, caméra retirée au compte.
 **Consommation au fil du temps** (`capabilities.usage`, avec la base de
 données). Toutes les 2 s, RustNVR relève le serveur (processeur et mémoire de
 RustNVR et de ses FFmpeg, puce graphique, processeur et mémoire de la
-machine, débit reçu des caméras) et chaque caméra (ses FFmpeg — détection,
+machine, débit reçu des caméras, trafic de la carte réseau) et chaque caméra (ses FFmpeg — détection,
 conversion du direct, webcam USB — et son fil d'enregistrement, son débit,
 ses analyses d'IA) ; chaque minute, la moyenne et le pic de chaque mesure
 vont dans `usage_minutes`, gardés 7 jours. La réception RTSP tourne dans le
@@ -135,7 +135,8 @@ fond commun de RustNVR et reste dans les chiffres du serveur. `GET
   "series": [
     { "camera": null, "points": [{ "t": 1764300000000, "cpu": [38.2, 95.0], "mem": [6.1e8, 6.4e8],
         "gpu": [4.0, 22.0], "host_cpu": [21.0, 48.5], "host_mem": [1.3e9, 1.4e9],
-        "kbps": [9800, 12500], "ai_count": 12, "ai_ms": 2160 }] },
+        "kbps": [9800, 12500], "net_rx": [10400, 14800], "net_tx": [900, 41000],
+        "ai_count": 12, "ai_ms": 2160 }] },
     { "camera": "garage", "points": [{ "t": 1764300000000, "cpu": [3.1, 7.9], "mem": [5.2e7, 5.3e7],
         "kbps": [2100, 2900], "ai_count": 4, "ai_ms": 720 }] } ] }
 ```
@@ -143,8 +144,11 @@ fond commun de RustNVR et reste dans les chiffres du serveur. `GET
 Chaque mesure est `[moyenne, pic]` sur le point (moyenne des minutes, pic le
 plus haut) ; absente quand elle n'est pas mesurée (`gpu`, `host_*` : serveur
 seulement ; une caméra sans processus a `cpu` et `mem` à 0). `cpu` est en %
-d'un cœur, `host_cpu` en % de tous les cœurs, `mem` et `host_mem` en octets,
-`kbps` en kbit/s. Un lecteur limité à certaines caméras ne reçoit que les
+d'un cœur (l'interface le divise par `cores`), `host_cpu` en % de tous les
+cœurs, `mem` et `host_mem` en octets, `kbps` en kbit/s. `net_rx` et `net_tx`
+(serveur seulement, kbit/s) : reçu et envoyé par la carte de la route par
+défaut (voir `network` de `/system`) ; absents des minutes d'avant la version
+qui les mesure. Un lecteur limité à certaines caméras ne reçoit que les
 siennes (et le serveur). 400 pour une autre période, 503 sans base.
 
 **Journal d'activité** (`capabilities.audit`, avec la base de données). Une
@@ -294,8 +298,15 @@ détection de mouvement est possible (base de données et FFmpeg).
              "busy_percent": 12.5 }],
   "hwaccel": { "mode": "auto", "state": "active", "card": "Intel HD Graphics 530",
                "device": "/dev/dri/renderD128", "driver": "i965", "constant_qp": false,
-               "detail": null } }
+               "detail": null },
+  "network": { "interface": "eth0", "rx_kbps": 10420.5, "tx_kbps": 880.2 } }
 ```
+
+`network` : débit de la carte réseau de la route par défaut (`/proc/net/route`,
+la plus petite métrique ; compteurs de `/proc/net/dev`) sur les 2 dernières
+secondes, en kbit/s — toute la machine, ou le conteneur sous Docker. `null`
+sans route par défaut, au premier relevé, ou quand un compteur recule (carte
+changée ou redémarrée).
 
 `hwaccel` : conversions H.264 (direct, relecture, exports) sur la carte
 graphique, réglage `live.hwaccel`. Avec `auto`, des essais (une seconde de
