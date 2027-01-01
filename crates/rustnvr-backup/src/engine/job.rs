@@ -68,6 +68,251 @@ enum Command {
     RunNow,
     Confirm,
     Verify,
+    /// The live sender could not reach the target: a retry pass is due.
+    LiveFailed,
+}
+
+/// Remote paths being sent: the live sender and a pass never send the same
+/// segment at once.
+type InFlight = Arc<std::sync::Mutex<HashSet<String>>>;
+
+/// A remote path taken in [`InFlight`] until dropped.
+struct Claim {
+    set: InFlight,
+    path: String,
+}
+
+impl Claim {
+    /// `None`: someone else is sending it.
+    fn take(set: &InFlight, path: &str) -> Option<Self> {
+        let fresh = set
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(path.to_owned());
+        fresh.then(|| Self {
+            set: set.clone(),
+            path: path.to_owned(),
+        })
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.set
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.path);
+    }
+}
+
+/// How a file of `kind` is encoded for the target.
+fn encoding_of(spec: &JobSpec, target: &dyn Target, kind: Kind) -> Encoding {
+    let c = &spec.config;
+    // A receiving RustNVR reads the recordings, pictures and events as
+    // they are (HTTPS protects them on the way); the configuration and
+    // the database stay encrypted with the master key.
+    if target.media_in_clear() && kind != Kind::Database {
+        return Encoding {
+            compress: false,
+            key: None,
+        };
+    }
+    Encoding {
+        compress: match c.compression {
+            Compression::Off => false,
+            Compression::Auto => matches!(kind, Kind::Database | Kind::Events),
+            Compression::Strong => true,
+        },
+        key: if c.encrypt { spec.key.clone() } else { None },
+    }
+}
+
+/// Sends one finished segment: shared by the passes and the live sender.
+struct Shipper {
+    spec: JobSpec,
+    target: Arc<dyn Target>,
+    ledger: Arc<dyn Ledger>,
+    sources: Arc<dyn Sources>,
+    activity: Arc<Activity>,
+    in_flight: InFlight,
+}
+
+impl Shipper {
+    /// `Some(bytes)` when written, `None` when there was nothing to send
+    /// (outside the events, already there, deleted meanwhile, being sent
+    /// by the other sender).
+    async fn send(
+        &self,
+        worker: &Worker,
+        src: &CameraSource,
+        day: &str,
+        seg: &LocalSegment,
+    ) -> Result<Option<u64>, TargetError> {
+        if self.spec.config.only_events
+            && !self
+                .sources
+                .events_overlap(&src.camera, seg.start_ms, seg.end_ms)
+                .await
+        {
+            return Ok(None);
+        }
+        let enc = encoding_of(&self.spec, self.target.as_ref(), Kind::Video);
+        let remote = with_origin(
+            &self.spec.origin,
+            &video_path(&src.camera, day, &seg.file, &enc),
+        );
+        let Some(_claim) = Claim::take(&self.in_flight, &remote) else {
+            return Ok(None);
+        };
+        let local = src.root.join(&src.camera).join(day).join(&seg.file);
+        match send_file(
+            self.target.as_ref(),
+            self.ledger.as_ref(),
+            worker,
+            &local,
+            &remote,
+            &enc,
+            Some(seg.start_ms),
+            &self.activity,
+            Item::new("video", Some(&src.camera), format!("{day}/{}", seg.file)),
+        )
+        .await
+        {
+            Ok(SendOutcome::Sent(n)) => Ok(Some(n)),
+            Ok(SendOutcome::AlreadyThere) => Ok(None),
+            // Deleted meanwhile (retention).
+            Err(e) if e.kind == TargetErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// Sends the segments as they finish (instant mode), on its own task:
+/// whatever a pass is doing (pictures, database, deletions, a check), the
+/// recordings keep going.
+struct Live {
+    ship: Arc<Shipper>,
+    worker: Worker,
+    status: watch::Sender<JobStatus>,
+    /// Set when a segment is left to the next full pass.
+    missed: Arc<AtomicBool>,
+    /// The queue overflowed (told once); cleared when it drains.
+    overflow: Arc<AtomicBool>,
+    /// The target failed: the segments wait for the pass of the retry.
+    blocked: Arc<AtomicBool>,
+    /// The first pass checked the target and wrote its manifest.
+    ready: watch::Receiver<bool>,
+    commands: mpsc::Sender<Command>,
+    failures_in_row: u32,
+}
+
+impl Live {
+    async fn run(
+        mut self,
+        mut segments: mpsc::Receiver<(String, PathBuf)>,
+        cancel: CancellationToken,
+    ) {
+        loop {
+            let (camera, path) = tokio::select! {
+                () = cancel.cancelled() => return,
+                s = segments.recv() => match s {
+                    Some(s) => s,
+                    None => return,
+                },
+            };
+            tokio::select! {
+                () = cancel.cancelled() => return,
+                r = self.ready.wait_for(|r| *r) => if r.is_err() { return },
+            }
+            if self.blocked.load(Ordering::Relaxed) {
+                self.missed.store(true, Ordering::Relaxed);
+                continue;
+            }
+            let sent = tokio::select! {
+                () = cancel.cancelled() => return,
+                r = self.send(&camera, &path) => r,
+            };
+            match sent {
+                Ok(()) => {
+                    self.failures_in_row = 0;
+                    if segments.len() < SEGMENT_QUEUE / 2 {
+                        self.overflow.store(false, Ordering::Relaxed);
+                    }
+                }
+                Err(e) => {
+                    self.failures_in_row += 1;
+                    let down = e.kind == TargetErrorKind::Unavailable
+                        || self.failures_in_row >= MAX_FAILURES_IN_ROW;
+                    tracing::warn!(job = %self.ship.spec.id, %camera, error = %e.message, "backup: segment not sent");
+                    if down {
+                        // The pass of the retry takes this one and the next.
+                        self.blocked.store(true, Ordering::Relaxed);
+                        self.missed.store(true, Ordering::Relaxed);
+                        let message = e.message.clone();
+                        self.status.send_modify(|s| s.last_error = Some(message));
+                        let _ = self.commands.try_send(Command::LiveFailed);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A segment just finished; `Ok` also when it is not to be sent.
+    async fn send(&self, camera: &str, path: &Path) -> Result<(), TargetError> {
+        let c = &self.ship.spec.config;
+        if !c.contents.videos
+            || c.cameras
+                .as_ref()
+                .is_some_and(|l| !l.iter().any(|x| x == camera))
+        {
+            return Ok(());
+        }
+        if c.encrypt && self.ship.spec.key.is_none() {
+            // The passes report it; never sent in clear.
+            return Ok(());
+        }
+        let Some(src) = self
+            .ship
+            .sources
+            .cameras()
+            .await
+            .into_iter()
+            .find(|s| s.camera == camera)
+        else {
+            return Ok(());
+        };
+        if src.problem.is_some() || !path.starts_with(src.root.join(camera)) {
+            tracing::debug!(job = %self.ship.spec.id, %camera, "backup: segment outside its source, left to the full pass");
+            return Ok(());
+        }
+        let (Some(file), Some(day)) = (
+            path.file_name().and_then(|f| f.to_str()).map(str::to_owned),
+            path.parent()
+                .and_then(Path::file_name)
+                .and_then(|d| d.to_str())
+                .map(str::to_owned),
+        ) else {
+            return Ok(());
+        };
+        let Some(start_ms) = segment_start_ms(&file) else {
+            return Ok(());
+        };
+        let bytes = tokio::fs::metadata(path).await.map_or(0, |m| m.len());
+        let seg = LocalSegment {
+            file,
+            start_ms,
+            end_ms: now_ms(),
+            bytes,
+        };
+        if let Some(n) = self.ship.send(&self.worker, &src, &day, &seg).await? {
+            self.status.send_modify(|s| {
+                s.sent_files += 1;
+                s.sent_bytes += n;
+                s.last_error = None;
+            });
+        }
+        Ok(())
+    }
 }
 
 /// Files read back by a check.
@@ -82,11 +327,17 @@ struct VerifyRecord {
 
 /// A running job.
 pub struct JobHandle {
+    id: String,
     cancel: CancellationToken,
-    task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The task of the passes, and the live sender.
+    tasks: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
     segments: mpsc::Sender<(String, PathBuf)>,
     commands: mpsc::Sender<Command>,
+    /// Scheduled mode: no live sending, the passes take everything.
+    scheduled: bool,
     missed: Arc<AtomicBool>,
+    /// The queue of the live sender overflowed (told once).
+    overflow: Arc<AtomicBool>,
     /// The next full pass compares the ledger with the disk (deletions of
     /// the retention may have been missed).
     reconcile: Arc<AtomicBool>,
@@ -320,6 +571,13 @@ struct Job {
     failures_in_row: u32,
     /// What it is doing, for the interface.
     activity: Arc<Activity>,
+    /// Sends the segments (shared with the live sender).
+    ship: Arc<Shipper>,
+    /// Set once the manifest is written: the live sender may go.
+    ready: watch::Sender<bool>,
+    /// The live sender stopped on a failure of the target; cleared by a
+    /// successful pass.
+    live_blocked: Arc<AtomicBool>,
 }
 
 impl JobHandle {
@@ -334,18 +592,47 @@ impl JobHandle {
         let rate = Arc::new(RateLimit::new(
             spec.config.max_kbps.map(|k| u64::from(k) * 1_000),
         ));
-        let worker = Worker::spawn(&spec.id, rate)?;
+        // Both share the rate: the highest rate holds for the whole job.
+        let worker = Worker::spawn(&spec.id, rate.clone())?;
+        let live_worker = Worker::spawn(&format!("{}-live", spec.id), rate)?;
         let (seg_tx, seg_rx) = mpsc::channel(SEGMENT_QUEUE);
         let (cmd_tx, cmd_rx) = mpsc::channel(COMMAND_QUEUE);
         let (status_tx, status_rx) = watch::channel(JobStatus::default());
+        let (ready_tx, ready_rx) = watch::channel(false);
         let missed = Arc::new(AtomicBool::new(false));
+        let overflow = Arc::new(AtomicBool::new(false));
+        let live_blocked = Arc::new(AtomicBool::new(false));
         let reconcile = Arc::new(AtomicBool::new(false));
         let follows =
             spec.config.retention == BackupRetention::Follow && spec.config.contents.videos;
         let origin = spec.origin.clone();
+        let id = spec.id.clone();
+        let scheduled = spec.config.mode == BackupMode::Scheduled;
         let (handle_ledger, handle_sources) = (ledger.clone(), sources.clone());
         let activity = Arc::new(Activity::default());
+        let ship = Arc::new(Shipper {
+            spec: spec.clone(),
+            target: target.clone(),
+            ledger: ledger.clone(),
+            sources: sources.clone(),
+            activity: activity.clone(),
+            in_flight: InFlight::default(),
+        });
+        let live = Live {
+            ship: ship.clone(),
+            worker: live_worker,
+            status: status_tx.clone(),
+            missed: missed.clone(),
+            overflow: overflow.clone(),
+            blocked: live_blocked.clone(),
+            ready: ready_rx,
+            commands: cmd_tx.clone(),
+            failures_in_row: 0,
+        };
         let job = Job {
+            ship,
+            ready: ready_tx,
+            live_blocked,
             spec,
             target,
             ledger,
@@ -363,13 +650,19 @@ impl JobHandle {
             activity: activity.clone(),
         };
         let cancel = cancel.child_token();
-        let task = tokio::spawn(job.run(seg_rx, cmd_rx, cancel.clone()));
+        let mut tasks = vec![tokio::spawn(job.run(cmd_rx, cancel.clone()))];
+        if !scheduled {
+            tasks.push(tokio::spawn(live.run(seg_rx, cancel.clone())));
+        }
         Ok(Self {
+            id,
             cancel,
-            task: std::sync::Mutex::new(Some(task)),
+            tasks: std::sync::Mutex::new(tasks),
             segments: seg_tx,
             commands: cmd_tx,
+            scheduled,
             missed,
+            overflow,
             reconcile,
             status: status_rx,
             follows,
@@ -381,13 +674,38 @@ impl JobHandle {
     }
 
     /// A segment of `camera` was finished at `path` (instant mode: sent
-    /// at once). `false`: the queue is full, the next full pass takes it.
+    /// at once). `false`: not queued (scheduled mode, or the queue is
+    /// full: the next full pass takes it, and it is told once).
     pub fn offer_segment(&self, camera: &str, path: PathBuf) -> bool {
-        let queued = self.segments.try_send((camera.to_owned(), path)).is_ok();
-        if !queued {
-            self.missed.store(true, Ordering::Relaxed);
+        if self.scheduled {
+            return false;
         }
-        queued
+        let Err(e) = self.segments.try_send((camera.to_owned(), path)) else {
+            return true;
+        };
+        self.missed.store(true, Ordering::Relaxed);
+        if let mpsc::error::TrySendError::Full((camera, path)) = e
+            && !self.overflow.swap(true, Ordering::Relaxed)
+        {
+            tracing::warn!(job = %self.id, %camera, "backup: too many segments waiting, the next ones go with the next full pass");
+            let name = path
+                .parent()
+                .and_then(Path::file_name)
+                .zip(path.file_name())
+                .map(|(d, f)| format!("{}/{}", d.to_string_lossy(), f.to_string_lossy()))
+                .unwrap_or_default();
+            self.activity.push(
+                EntryKind::Failed,
+                Some(Item::new("video", Some(&camera), name)),
+                0,
+                Duration::ZERO,
+                Some(
+                    "trop de vidéos en attente : celle-ci et les suivantes partent avec la prochaine passe complète"
+                        .to_owned(),
+                ),
+            );
+        }
+        false
     }
 
     /// The retention of `destination` deleted `paths`: recorded at once in
@@ -416,8 +734,8 @@ impl JobHandle {
     /// Stops the job and waits for its task to end.
     pub async fn stop(&self) {
         self.cancel.cancel();
-        let task = self.task.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(task) = task {
+        let tasks = std::mem::take(&mut *self.tasks.lock().unwrap_or_else(|e| e.into_inner()));
+        for task in tasks {
             let _ = task.await;
         }
     }
@@ -471,28 +789,7 @@ impl Job {
     }
 
     fn encoding(&self, kind: Kind) -> Encoding {
-        let c = self.config();
-        // A receiving RustNVR reads the recordings, pictures and events as
-        // they are (HTTPS protects them on the way); the configuration and
-        // the database stay encrypted with the master key.
-        if self.target.media_in_clear() && kind != Kind::Database {
-            return Encoding {
-                compress: false,
-                key: None,
-            };
-        }
-        Encoding {
-            compress: match c.compression {
-                Compression::Off => false,
-                Compression::Auto => matches!(kind, Kind::Database | Kind::Events),
-                Compression::Strong => true,
-            },
-            key: if c.encrypt {
-                self.spec.key.clone()
-            } else {
-                None
-            },
-        }
+        encoding_of(&self.spec, self.target.as_ref(), kind)
     }
 
     fn update(&self, f: impl FnOnce(&mut JobStatus)) {
@@ -516,12 +813,7 @@ impl Job {
             .is_some_and(|s| in_window(s, &jiff::ZonedDateTime::now()))
     }
 
-    async fn run(
-        mut self,
-        mut segments: mpsc::Receiver<(String, PathBuf)>,
-        mut commands: mpsc::Receiver<Command>,
-        cancel: CancellationToken,
-    ) {
+    async fn run(mut self, mut commands: mpsc::Receiver<Command>, cancel: CancellationToken) {
         let scheduled = self.scheduled();
         let mut next_full = (!scheduled).then(Instant::now);
         let mut next_light = Instant::now() + LIGHT_EVERY;
@@ -543,17 +835,12 @@ impl Job {
             });
             let pass: Option<(bool, bool)> = tokio::select! {
                 () = cancel.cancelled() => return,
-                Some((camera, path)) = segments.recv(), if !scheduled => {
-                    if retry.is_some() {
-                        // The target failed: the pass of the retry takes it.
-                        self.missed.store(true, Ordering::Relaxed);
-                    } else if let Err(e) = self.send_offered(&camera, path).await {
-                        self.fail(&e);
-                        retry.get_or_insert((Instant::now() + FIRST_RETRY, FIRST_RETRY));
-                    }
-                    None
-                }
                 Some(cmd) = commands.recv() => match cmd {
+                    Command::LiveFailed => {
+                        // The pass of the retry takes the segments left.
+                        retry.get_or_insert((Instant::now() + FIRST_RETRY, FIRST_RETRY));
+                        None
+                    }
                     Command::RunNow => Some((true, true)),
                     Command::Confirm => {
                         self.confirmed = true;
@@ -593,13 +880,20 @@ impl Job {
             // A job stopped (settings changed, removed) stops at once, even
             // in the middle of a pass.
             let result = tokio::select! {
-                r = self.pass(full, forced, &mut segments) => r,
+                r = self.pass(full, forced) => r,
                 () = cancel.cancelled() => return,
             };
             match result {
                 Ok(complete) => {
                     retry = None;
-                    next_light = Instant::now() + LIGHT_EVERY;
+                    self.live_blocked.store(false, Ordering::Relaxed);
+                    // Segments left to a full pass (queue full, target
+                    // down meanwhile): taken soon, not in ten minutes.
+                    next_light = if self.missed.load(Ordering::Relaxed) {
+                        Instant::now() + FIRST_RETRY
+                    } else {
+                        Instant::now() + LIGHT_EVERY
+                    };
                     if full && !scheduled {
                         next_full = Some(Instant::now() + FULL_EVERY);
                     }
@@ -673,12 +967,7 @@ impl Job {
 
     /// One pass: `full` compares every recording. Returns whether it went
     /// to its end (a scheduled pass stops with its window).
-    async fn pass(
-        &mut self,
-        full: bool,
-        forced: bool,
-        offered: &mut mpsc::Receiver<(String, PathBuf)>,
-    ) -> Result<bool, TargetError> {
+    async fn pass(&mut self, full: bool, forced: bool) -> Result<bool, TargetError> {
         self.update(|s| s.running = true);
         self.activity
             .push(EntryKind::PassStart, None, 0, Duration::ZERO, None);
@@ -687,7 +976,7 @@ impl Job {
         self.first_file_error = None;
         self.failures_in_row = 0;
         let started = Instant::now();
-        let result = self.pass_steps(full, forced, offered).await;
+        let result = self.pass_steps(full, forced).await;
         let totals = self
             .ledger
             .totals(&self.origin_prefix())
@@ -738,12 +1027,7 @@ impl Job {
         result
     }
 
-    async fn pass_steps(
-        &mut self,
-        full: bool,
-        forced: bool,
-        offered: &mut mpsc::Receiver<(String, PathBuf)>,
-    ) -> Result<bool, TargetError> {
+    async fn pass_steps(&mut self, full: bool, forced: bool) -> Result<bool, TargetError> {
         let c = self.config().clone();
         if c.encrypt && self.spec.key.is_none() {
             return Err(TargetError::other(
@@ -761,6 +1045,12 @@ impl Job {
             // Files sent before whose recording is gone: deleted too.
             self.reconcile.store(true, Ordering::Relaxed);
         }
+        if full {
+            // The live sender may go: the target is this installation's,
+            // and an empty ledger was rebuilt from it (a segment recorded
+            // before would skip that, and everything would go again).
+            self.ready.send_replace(true);
+        }
         if c.contents.config {
             self.config_step().await?;
         }
@@ -768,11 +1058,11 @@ impl Job {
             self.database_step().await?;
         }
         if c.contents.videos && self.still_in_window(forced) {
-            self.events_step(full, forced, offered).await?;
+            self.events_step(full, forced).await?;
         }
         let mut complete = true;
         if full && c.contents.videos {
-            complete = self.videos_step(forced, offered).await?;
+            complete = self.videos_step(forced).await?;
         }
         if c.contents.images && self.still_in_window(forced) {
             self.images_step().await?;
@@ -941,12 +1231,7 @@ impl Job {
     /// at each pass (they still change), the older days of the recordings
     /// at a full pass when the ledger does not have them. A receiving
     /// RustNVR shows them with the received recordings.
-    async fn events_step(
-        &mut self,
-        full: bool,
-        forced: bool,
-        offered: &mut mpsc::Receiver<(String, PathBuf)>,
-    ) -> Result<(), TargetError> {
+    async fn events_step(&mut self, full: bool, forced: bool) -> Result<(), TargetError> {
         let sources: Vec<CameraSource> = self
             .sources
             .cameras()
@@ -1022,12 +1307,6 @@ impl Job {
                     Ok(SendOutcome::AlreadyThere) => {}
                     Err(e) if e.kind == TargetErrorKind::NotFound => {}
                     Err(e) => self.file_failed(&remote, e)?,
-                }
-                // Segments just finished go in between.
-                if !self.scheduled() {
-                    while let Ok((camera, path)) = offered.try_recv() {
-                        self.send_offered(&camera, path).await?;
-                    }
                 }
             }
         }
@@ -1452,14 +1731,6 @@ impl Job {
         Ok(())
     }
 
-    async fn source_of(&self, camera: &str) -> Option<CameraSource> {
-        self.sources
-            .cameras()
-            .await
-            .into_iter()
-            .find(|s| s.camera == camera)
-    }
-
     /// Whether a local segment is too old for a job keeping N days.
     fn beyond_days(&self, start_ms: i64) -> bool {
         match self.config().retention {
@@ -1474,31 +1745,8 @@ impl Job {
         day: &str,
         seg: &LocalSegment,
     ) -> Result<(), TargetError> {
-        if self.config().only_events
-            && !self
-                .sources
-                .events_overlap(&src.camera, seg.start_ms, seg.end_ms)
-                .await
-        {
-            return Ok(());
-        }
-        let enc = self.encoding(Kind::Video);
-        let remote = self.remote(&video_path(&src.camera, day, &seg.file, &enc));
-        let local = src.root.join(&src.camera).join(day).join(&seg.file);
-        match send_file(
-            self.target.as_ref(),
-            self.ledger.as_ref(),
-            &self.worker,
-            &local,
-            &remote,
-            &enc,
-            Some(seg.start_ms),
-            &self.activity,
-            Item::new("video", Some(&src.camera), format!("{day}/{}", seg.file)),
-        )
-        .await
-        {
-            Ok(SendOutcome::Sent(n)) => {
+        match self.ship.send(&self.worker, src, day, seg).await {
+            Ok(Some(n)) => {
                 self.pass_bytes += n;
                 self.file_sent();
                 self.update(|s| {
@@ -1507,49 +1755,11 @@ impl Job {
                 });
                 Ok(())
             }
-            Ok(SendOutcome::AlreadyThere) => Ok(()),
-            // Deleted meanwhile (retention).
-            Err(e) if e.kind == TargetErrorKind::NotFound => Ok(()),
+            Ok(None) => Ok(()),
             // Too big for the target, unreadable here…: skipped, the
             // others still go.
-            Err(e) => self.file_failed(&remote, e),
+            Err(e) => self.file_failed(&format!("{}/{day}/{}", src.camera, seg.file), e),
         }
-    }
-
-    /// A segment just finished (instant mode).
-    async fn send_offered(&mut self, camera: &str, path: PathBuf) -> Result<(), TargetError> {
-        if !self.config().contents.videos || !self.wanted_camera(camera) {
-            return Ok(());
-        }
-        let Some(src) = self.source_of(camera).await else {
-            return Ok(());
-        };
-        if src.problem.is_some() || !path.starts_with(src.root.join(camera)) {
-            return Ok(());
-        }
-        let (Some(file), Some(day)) = (
-            path.file_name().and_then(|f| f.to_str()).map(str::to_owned),
-            path.parent()
-                .and_then(Path::file_name)
-                .and_then(|d| d.to_str())
-                .map(str::to_owned),
-        ) else {
-            return Ok(());
-        };
-        let Some(start_ms) = segment_start_ms(&file) else {
-            return Ok(());
-        };
-        let bytes = tokio::fs::metadata(&path).await.map_or(0, |m| m.len());
-        self.manifest().await?;
-        let seg = LocalSegment {
-            file,
-            start_ms,
-            end_ms: now_ms(),
-            bytes,
-        };
-        self.send_segment(&src, &day, &seg).await?;
-        self.update(|s| s.last_error = None);
-        Ok(())
     }
 
     /// The segments of `day` of `src` not sent yet (the ledger compared by
@@ -1622,12 +1832,8 @@ impl Job {
     }
 
     /// Every recording compared with the ledger, day by day from the
-    /// newest, every camera together; segments just finished go in between.
-    async fn videos_step(
-        &mut self,
-        forced: bool,
-        offered: &mut mpsc::Receiver<(String, PathBuf)>,
-    ) -> Result<bool, TargetError> {
+    /// newest, every camera together (the live sender sends the new ones meanwhile).
+    async fn videos_step(&mut self, forced: bool) -> Result<bool, TargetError> {
         let sources: Vec<CameraSource> = self
             .sources
             .cameras()
@@ -1665,7 +1871,6 @@ impl Job {
             s.pending_bytes = bytes;
             s.oldest_pending_ms = oldest;
         });
-        let scheduled = self.scheduled();
         for (day, cams) in days.iter().rev() {
             let mut todo: Vec<(usize, LocalSegment)> = Vec::new();
             for &i in cams {
@@ -1680,11 +1885,6 @@ impl Job {
             for (i, seg) in todo {
                 if !self.still_in_window(forced) {
                     return Ok(false);
-                }
-                if !scheduled {
-                    while let Ok((camera, path)) = offered.try_recv() {
-                        self.send_offered(&camera, path).await?;
-                    }
                 }
                 self.send_segment(&sources[i], day, &seg).await?;
                 self.update(|s| {
@@ -3236,6 +3436,118 @@ mod tests {
             .position(|p| p.ends_with("20261231T235900.000Z.mp4"))
             .expect("sent");
         assert!(at < 299, "sent among the catch-up, not after it: {at}");
+    }
+
+    /// Remote writes of paths ending with `end`.
+    fn puts_of(s: &Setup, end: &str) -> Vec<usize> {
+        s.target
+            .order
+            .lock()
+            .expect("lock")
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.ends_with(end))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn offered_segments_go_while_the_pictures_are_sent() {
+        let s = setup();
+        let thumbs = s.rec.parent().expect("dir").join("thumbs");
+        std::fs::create_dir_all(thumbs.join("jardin")).expect("mkdir");
+        for n in 0..200 {
+            std::fs::write(thumbs.join(format!("jardin/{n}.jpg")), b"jpeg").expect("write");
+        }
+        *s.sources.images.lock().expect("lock") = vec![("thumbnails".to_owned(), thumbs)];
+        s.target
+            .delay_ms
+            .store(10, std::sync::atomic::Ordering::Relaxed);
+        let both = BackupContents {
+            images: true,
+            ..VIDEOS
+        };
+        let (h, _c) = start(&s, job(BackupMode::Instant, both, BackupRetention::Follow));
+        // The pass is sending the pictures (the catch-up had nothing).
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while s
+                .target
+                .order
+                .lock()
+                .expect("lock")
+                .iter()
+                .filter(|p| p.contains("/thumbnails/"))
+                .count()
+                < 2
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("sending the pictures");
+        let fresh = segment(&s.rec, "2026-12-31", "20261231T235900.000Z.mp4");
+        assert!(h.offer_segment("jardin", fresh));
+        passes(&h, 1).await;
+        let order = s.target.order.lock().expect("lock").clone();
+        let at = order
+            .iter()
+            .position(|p| p.ends_with("20261231T235900.000Z.mp4"))
+            .expect("sent");
+        let last_picture = order
+            .iter()
+            .rposition(|p| p.contains("/thumbnails/"))
+            .expect("pictures");
+        assert!(
+            at < last_picture,
+            "sent while the pictures go, not after them: {at} / {last_picture}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_segment_is_never_sent_twice_at_once() {
+        let s = setup();
+        let seg = segment(&s.rec, "2026-12-31", "20261231T101500.000Z.mp4");
+        s.target
+            .delay_ms
+            .store(300, std::sync::atomic::Ordering::Relaxed);
+        let (h, _c) = start(
+            &s,
+            job(BackupMode::Instant, VIDEOS, BackupRetention::Follow),
+        );
+        // Offered while the catch-up of the first pass takes it too.
+        assert!(h.offer_segment("jardin", seg));
+        passes(&h, 1).await;
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert_eq!(puts_of(&s, "20261231T101500.000Z.mp4").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_full_queue_is_told() {
+        let s = setup();
+        let h = JobHandle::spawn(
+            spec(job(BackupMode::Instant, VIDEOS, BackupRetention::Follow)),
+            Arc::new(Hanging),
+            s.ledger.clone(),
+            s.sources.clone(),
+            CancellationToken::new(),
+        )
+        .expect("spawn");
+        let mut refused = 0;
+        for n in 0..SEGMENT_QUEUE + 10 {
+            let name = format!("20261231T10{:02}{:02}.000Z.mp4", n / 60, n % 60);
+            let p = segment(&s.rec, "2026-12-31", &name);
+            if !h.offer_segment("jardin", p) {
+                refused += 1;
+            }
+        }
+        assert!(refused > 0);
+        let entries = h.activity().snapshot(0).entries;
+        let told: Vec<_> = entries
+            .iter()
+            .filter(|e| e.kind == EntryKind::Failed)
+            .collect();
+        assert_eq!(told.len(), 1, "told once, not per segment: {entries:?}");
+        h.stop().await;
     }
 
     /// The beginning of an MP4 file, enough for the checks.
