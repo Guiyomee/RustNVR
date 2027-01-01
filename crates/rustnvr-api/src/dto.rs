@@ -140,6 +140,21 @@ pub struct SystemDto {
     pub gpus: Vec<GpuDto>,
     /// H.264 conversions on the graphics card (`live.hwaccel`).
     pub hwaccel: HwAccelDto,
+    /// Traffic of the network interface of the default route; `None`
+    /// without one, or before the second sample.
+    pub network: Option<NetworkDto>,
+}
+
+/// Bit rates of the network interface of the default route (the whole
+/// machine, or the container under Docker), over the last 2 s.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct NetworkDto {
+    /// Interface name (`eth0`, `ens18`…).
+    pub interface: String,
+    /// Received, kbit/s.
+    pub rx_kbps: f64,
+    /// Sent, kbit/s.
+    pub tx_kbps: f64,
 }
 
 /// State of the H.264 conversions on the graphics card.

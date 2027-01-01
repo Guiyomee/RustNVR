@@ -3,19 +3,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { describeError } from '../../api/client'
 import { getUsage } from '../../api/endpoints'
 import { useIsDemo, useLive } from '../../data/DataContext'
-import { formatBitrate, formatBytes, formatDateTime, formatNumber, formatPercent, formatTime } from '../../lib/format'
+import { formatBitrate, formatBytes, formatNumber, formatPercent } from '../../lib/format'
 import { t } from '../../lib/i18n'
 import type { MeanPeak, UsagePoint, UsageView } from '../../types/api'
+import { UsageChart, when, type ChartSeries } from '../charts/UsageChart'
 import { Button } from '../ui/Button'
 import { Segmented } from '../ui/Tabs'
 import { LoadingState } from '../ui/States'
 
 type Period = UsageView['period']
-type Measure = 'cpu' | 'host_cpu' | 'mem' | 'host_mem' | 'gpu' | 'kbps'
+type Measure = 'cpu' | 'host_cpu' | 'mem' | 'host_mem' | 'gpu' | 'kbps' | 'net'
+type Single = Exclude<Measure, 'net'>
 
 /** How each measure of the server is named and written. */
-const MEASURES: { key: Measure; label: string; unit: (v: number) => string; help: string }[] = [
-  { key: 'cpu', label: t('usageStats.rustNVRProcessor'), unit: (v) => `${formatPercent(v)}`, help: t('usageStats.rustNVRAndItsFFmpegIn') },
+const MEASURES: { key: Single; label: string; unit: (v: number) => string; help: string }[] = [
+  { key: 'cpu', label: t('usageStats.rustNVRProcessor'), unit: (v) => `${formatPercent(v)}`, help: t('usageStats.rustNVRAndItsFFmpegAllCores') },
   { key: 'host_cpu', label: t('usageStats.machineProcessor'), unit: (v) => `${formatPercent(v)}`, help: t('usageStats.theWholeMachineOrContainer') },
   { key: 'mem', label: t('usageStats.rustNVRMemory'), unit: (v) => formatBytes(v), help: t('usageStats.rustNVRAndItsFFmpeg') },
   { key: 'host_mem', label: t('usageStats.machineMemory'), unit: (v) => formatBytes(v), help: t('usageStats.memoryInUseOnThe') },
@@ -23,8 +25,21 @@ const MEASURES: { key: Measure; label: string; unit: (v: number) => string; help
   { key: 'kbps', label: t('usageStats.cameraBitRate'), unit: (v) => formatBitrate(v), help: t('usageStats.whatTheCamerasSendAll') },
 ]
 
+/** The two ways of the network interface, drawn in the same chart. */
+const NET: (ChartSeries & { key: 'net_rx' | 'net_tx'; arrow: string })[] = [
+  { key: 'net_rx', label: t('usageStats.networkReceived'), arrow: '↓', pick: (p) => p.net_rx, color: 'var(--color-info)' },
+  { key: 'net_tx', label: t('usageStats.networkSent'), arrow: '↑', pick: (p) => p.net_tx, color: 'var(--color-accent)' },
+]
+
+/** The processor of RustNVR and of the cameras, measured in % of one core, as a share of all the cores. */
+function ofAllCores(view: UsageView): UsageView {
+  const cores = Math.max(1, view.cores || 1)
+  const scale = (v: MeanPeak | undefined): MeanPeak | undefined => (v ? [v[0] / cores, v[1] / cores] : v)
+  return { ...view, series: view.series.map((s) => ({ ...s, points: s.points.map((p) => ({ ...p, cpu: scale(p.cpu) })) })) }
+}
+
 /** Mean over the period and highest peak, with its time. */
-function summarize(points: UsagePoint[], key: Measure): { mean: number; peak: number; at: number } | null {
+function summarize(points: UsagePoint[], key: Single | 'net_rx' | 'net_tx'): { mean: number; peak: number; at: number } | null {
   let sum = 0
   let n = 0
   let peak = -Infinity
@@ -50,6 +65,7 @@ export function UsageStats() {
   const [view, setView] = useState<UsageView | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [measure, setMeasure] = useState<Measure>('cpu')
+  const [netShown, setNetShown] = useState({ net_rx: true, net_tx: true })
   // Only the answer for the period shown counts: one asked for before a
   // change of period may come back after it.
   const latest = useRef(0)
@@ -59,7 +75,7 @@ export function UsageStats() {
     const ask = ++latest.current
     getUsage(period)
       .then((v) => {
-        if (ask === latest.current) setView(v)
+        if (ask === latest.current) setView(ofAllCores(v))
       })
       .catch((e: unknown) => {
         if (ask === latest.current) setError(describeError(e))
@@ -72,8 +88,25 @@ export function UsageStats() {
   }, [load])
 
   const server = view?.series.find((s) => s.camera === null)?.points ?? []
-  const name = (id: string) => cameras.find((c) => c.id === id)?.name ?? id
+  const name = useCallback((id: string) => cameras.find((c) => c.id === id)?.name ?? id, [cameras])
   const cameraSeries = useMemo(() => (view?.series ?? []).filter((s) => s.camera !== null), [view])
+  const [flowOff, setFlowOff] = useState<Set<string>>(() => new Set())
+  // The total, then one curve per camera; a camera's points are found by
+  // their time, the server having one wherever a camera has one.
+  const flows = useMemo<ChartSeries[]>(() => {
+    const total: ChartSeries = { key: ' total', label: t('usageStats.allCameras'), pick: (p) => p.kbps, color: 'var(--color-accent)', meanColor: 'var(--color-fg)' }
+    const each = cameraSeries
+      .map((s) => ({ id: s.camera ?? '', byT: new Map(s.points.flatMap((p) => (p.kbps ? [[p.t, p.kbps] as const] : []))) }))
+      .filter((c) => c.byT.size > 0)
+      .map((c, i): ChartSeries => ({ key: c.id, label: name(c.id), pick: (p) => c.byT.get(p.t), color: PALETTE[i % PALETTE.length] ?? 'var(--color-info)' }))
+    return [total, ...each]
+  }, [cameraSeries, name])
+  // Curves hidden that are no longer there (camera gone, period without
+  // its measures) do not count; with none left, the total shows.
+  const flowShown = useMemo(() => {
+    const on = flows.filter((f) => !flowOff.has(f.key))
+    return on.length ? on : flows.slice(0, 1)
+  }, [flows, flowOff])
 
   if (demo) return <p className="text-sm text-muted">{t('usageStats.noStatisticsInTheDemo')}</p>
   return (
@@ -105,7 +138,7 @@ export function UsageStats() {
       {view && server.length === 0 && <p className="text-sm text-muted">{t('usageStats.noMeasuresYetTheFirst')}</p>}
       {view && server.length > 0 && (
         <>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
             {MEASURES.map((m) => {
               const s = summarize(server, m.key)
               const on = measure === m.key
@@ -127,15 +160,47 @@ export function UsageStats() {
                 </button>
               )
             })}
+            <NetTile points={server} on={measure === 'net'} onPick={() => setMeasure('net')} />
           </div>
-          <Chart
-            points={server}
-            pick={(p) => p[measure]}
-            view={view}
-            unit={MEASURES.find((m) => m.key === measure)?.unit ?? String}
-            ceiling={measure === 'host_mem' ? (view.memory_total_bytes ?? undefined) : measure === 'host_cpu' || measure === 'gpu' ? 100 : undefined}
-            label={MEASURES.find((m) => m.key === measure)?.label ?? ''}
-          />
+          {measure === 'net' ? (
+            <div className="space-y-2">
+              <Toggles
+                items={NET.map((n) => ({ key: n.key, label: `${n.arrow} ${n.label}`, color: n.color }))}
+                shown={(k) => netShown[k as 'net_rx' | 'net_tx']}
+                onToggle={(k) => setNetShown((v) => ({ ...v, [k]: !v[k as 'net_rx' | 'net_tx'] }))}
+                label={t('usageStats.networkCard')}
+                help={t('usageStats.networkCardHelp')}
+              />
+              <UsageChart points={server} series={NET.filter((n) => netShown[n.key])} view={view} unit={formatBitrate} label={t('usageStats.networkCard')} />
+            </div>
+          ) : measure === 'kbps' ? (
+            <div className="space-y-2">
+              <Toggles
+                items={flows}
+                shown={(k) => flowShown.some((f) => f.key === k)}
+                onToggle={(k) =>
+                  setFlowOff(() => {
+                    // From what is shown now, so a fallback total stays coherent.
+                    const n = new Set(flows.filter((f) => !flowShown.includes(f)).map((f) => f.key))
+                    if (!n.delete(k)) n.add(k)
+                    return n
+                  })
+                }
+                label={t('usageStats.cameraBitRate')}
+                help={t('usageStats.clickACameraToShow')}
+              />
+              <UsageChart points={server} series={flowShown} view={view} unit={formatBitrate} label={t('usageStats.cameraBitRate')} />
+            </div>
+          ) : (
+            <UsageChart
+              points={server}
+              series={[{ key: measure, label: MEASURES.find((m) => m.key === measure)?.label ?? '', pick: (p) => p[measure], color: 'var(--color-accent)', meanColor: 'var(--color-fg)' }]}
+              view={view}
+              unit={MEASURES.find((m) => m.key === measure)?.unit ?? String}
+              ceiling={measure === 'host_mem' ? (view.memory_total_bytes ?? undefined) : measure === 'host_cpu' || measure === 'gpu' || measure === 'cpu' ? 100 : undefined}
+              label={MEASURES.find((m) => m.key === measure)?.label ?? ''}
+            />
+          )}
           <CameraTable view={view} server={server} series={cameraSeries} name={name} />
         </>
       )}
@@ -143,86 +208,59 @@ export function UsageStats() {
   )
 }
 
-/** Time of a peak: the hour today, the day too over 7 days. */
-function when(ms: number, period: Period): string {
-  return period === '7d' ? formatDateTime(ms) : formatTime(ms)
+/** Colours of the cameras' curves, in order (the total is in the accent colour). */
+const PALETTE = ['var(--color-info)', 'var(--color-ok)', 'var(--color-warn)', 'var(--color-motion)', 'var(--color-err)', 'var(--color-muted)']
+
+/** Buttons that show or hide each curve of a chart; the last one shown stays. */
+function Toggles({ items, shown, onToggle, label, help }: { items: { key: string; label: string; color: string }[]; shown: (key: string) => boolean; onToggle: (key: string) => void; label: string; help: string }) {
+  const count = items.filter((i) => shown(i.key)).length
+  return (
+    <div className="flex flex-wrap items-center gap-2" role="group" aria-label={label}>
+      {items.map((n) => {
+        const on = shown(n.key)
+        const last = on && count === 1
+        return (
+          <button
+            key={n.key}
+            type="button"
+            aria-pressed={on}
+            disabled={last}
+            title={last ? t('usageStats.oneCurveStays') : undefined}
+            onClick={() => onToggle(n.key)}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs disabled:cursor-not-allowed ${on ? 'border-line bg-bg-2 text-fg' : 'border-line text-muted line-through'}`}
+          >
+            <span className="size-2.5 rounded-full" style={{ background: on ? n.color : 'var(--color-line)' }} aria-hidden />
+            {n.label}
+          </button>
+        )
+      })}
+      <span className="text-xs text-muted">{help}</span>
+    </div>
+  )
 }
 
-const W = 720
-const H = 180
-const PAD = { left: 56, right: 8, top: 10, bottom: 22 }
-
-/** Mean (line) and peak (shaded) of one measure over the period. */
-function Chart({ points, pick, view, unit, ceiling, label }: { points: UsagePoint[]; pick: (p: UsagePoint) => MeanPeak | undefined; view: UsageView; unit: (v: number) => string; ceiling?: number; label: string }) {
-  const [hover, setHover] = useState<UsagePoint | null>(null)
-  const values = points.map((p) => ({ t: p.t, v: pick(p) })).filter((p): p is { t: number; v: MeanPeak } => p.v !== undefined)
-  if (values.length === 0) return <p className="text-sm text-muted">{t('usageStats.noMeasureForThisChoice')}</p>
-  const top = Math.max(ceiling ?? 0, ...values.map((p) => p.v[1])) || 1
-  const x = (ms: number) => PAD.left + ((ms - view.from_ms) / Math.max(1, view.to_ms - view.from_ms)) * (W - PAD.left - PAD.right)
-  const y = (v: number) => PAD.top + (1 - v / top) * (H - PAD.top - PAD.bottom)
-  const step = view.step_ms
-  // Breaks where measures are missing (RustNVR stopped), so no line jumps the gap.
-  const runs: { t: number; v: MeanPeak }[][] = []
-  for (const p of values) {
-    const last = runs.at(-1)?.at(-1)
-    if (last && p.t - last.t <= step * 1.5) runs.at(-1)?.push(p)
-    else runs.push([p])
-  }
-  const line = (run: { t: number; v: MeanPeak }[], i: 0 | 1) => run.map((p, k) => `${k ? 'L' : 'M'}${x(p.t + step / 2).toFixed(1)},${y(p.v[i]).toFixed(1)}`).join('')
-  const area = (run: { t: number; v: MeanPeak }[]) =>
-    `${line(run, 1)}${[...run].reverse().map((p) => `L${x(p.t + step / 2).toFixed(1)},${y(p.v[0]).toFixed(1)}`).join('')}Z`
-  const ticks = 4
-  const times = Array.from({ length: ticks + 1 }, (_, i) => view.from_ms + ((view.to_ms - view.from_ms) * i) / ticks)
-  const hovered = hover ? pick(hover) : undefined
+/** Received and sent by the network interface: means, and the peaks. */
+function NetTile({ points, on, onPick }: { points: UsagePoint[]; on: boolean; onPick: () => void }) {
+  const [rx, tx] = NET.map((n) => summarize(points, n.key))
+  const measured = Boolean(rx || tx)
+  const pair = (a: string, b: string) => `↓ ${a} ↑ ${b}`
   return (
-    <figure className="rounded-md border border-line bg-bg-2 p-2">
-      <figcaption className="mb-1 flex flex-wrap items-baseline justify-between gap-2 text-xs text-muted">
-        <span>
-          {label} · <span className="text-fg">{t('usageStats.mean')}</span> {t('usageStats.lineAnd')} <span className="text-accent">{t('usageStats.peak')}</span> {t('usageStats.areaPer')} {formatNumber(step / 60_000)} min
-        </span>
-        {hover && hovered && (
-          <span className="text-fg">
-            {when(hover.t, view.period)} · {t('usageStats.mean2')} {unit(hovered[0])} · {t('usageStats.peak')} {unit(hovered[1])}
-          </span>
-        )}
-      </figcaption>
-      <svg
-        viewBox={`0 0 ${W} ${H}`}
-        className="h-auto w-full"
-        role="img"
-        aria-label={label}
-        onMouseLeave={() => setHover(null)}
-        onMouseMove={(e) => {
-          const box = e.currentTarget.getBoundingClientRect()
-          const at = view.from_ms + ((((e.clientX - box.left) / box.width) * W - PAD.left) / (W - PAD.left - PAD.right)) * (view.to_ms - view.from_ms)
-          let best: UsagePoint | null = null
-          for (const p of points) if (pick(p) && (!best || Math.abs(p.t - at) < Math.abs(best.t - at))) best = p
-          setHover(best)
-        }}
-      >
-        {[0, 0.5, 1].map((f) => (
-          <g key={f}>
-            <line x1={PAD.left} x2={W - PAD.right} y1={y(top * f)} y2={y(top * f)} stroke="var(--color-line)" strokeWidth={1} />
-            <text x={PAD.left - 6} y={y(top * f) + 4} textAnchor="end" fontSize={11} fill="var(--color-muted)">
-              {unit(top * f)}
-            </text>
-          </g>
-        ))}
-        {times.map((ms) => (
-          <text key={ms} x={x(ms)} y={H - 6} textAnchor="middle" fontSize={11} fill="var(--color-muted)">
-            {view.period === '7d' ? new Date(ms).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' }) : formatTime(ms)}
-          </text>
-        ))}
-        {runs.map((run, i) => (
-          <g key={run[0]?.t ?? i}>
-            <path d={area(run)} fill="var(--color-accent)" opacity={0.25} />
-            <path d={line(run, 1)} fill="none" stroke="var(--color-accent)" strokeWidth={1} opacity={0.7} />
-            <path d={line(run, 0)} fill="none" stroke="var(--color-fg)" strokeWidth={1.5} />
-          </g>
-        ))}
-        {hover && <line x1={x(hover.t + step / 2)} x2={x(hover.t + step / 2)} y1={PAD.top} y2={H - PAD.bottom} stroke="var(--color-muted)" strokeDasharray="3 3" />}
-      </svg>
-    </figure>
+    <button
+      type="button"
+      aria-pressed={on}
+      title={t('usageStats.networkCardHelp')}
+      disabled={!measured}
+      onClick={onPick}
+      className={`rounded-md border p-2 text-left text-xs disabled:opacity-50 ${on ? 'border-accent bg-accent/10' : 'border-line bg-bg-2 hover:border-muted'}`}
+    >
+      <span className="block text-muted">{t('usageStats.networkCard')}</span>
+      <span className="block text-base font-medium text-fg">{measured ? pair(rx ? formatBitrate(rx.mean) : '—', tx ? formatBitrate(tx.mean) : '—') : '—'}</span>
+      <span className="block text-muted">
+        {measured
+          ? t('usageStats.peakM', { m: pair(rx ? formatBitrate(rx.peak) : '—', tx ? formatBitrate(tx.peak) : '—') })
+          : t('usageStats.notMeasured')}
+      </span>
+    </button>
   )
 }
 
@@ -314,7 +352,7 @@ function CameraTable({ view, server, series, name }: { view: UsageView; server: 
         </table>
       </div>
       <p className="text-xs text-muted">
-        {t('usageStats.processorInOfOneCore')}
+        {t('usageStats.processorOfAllCores')}
       </p>
     </div>
   )

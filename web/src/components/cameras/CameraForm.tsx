@@ -562,7 +562,7 @@ export function CameraForm({ open, onClose, camera, existingIds, preset = null, 
     // existingIds is read when opening only: a new list must not reset what is typed.
   }, [open, camera, editing, preset, copyOf])
 
-  // New camera: start from the default destination (Settings → Stockage).
+  // New camera: start from the default destination (page Stockage).
   const canReadSettings = useCapability('settings_write') === true
   useEffect(() => {
     // A copy keeps the places of its source.

@@ -83,7 +83,7 @@ export function OwnTwoStep() {
         <div className="space-y-2">
           <p className="text-xs text-muted">{t('accountSecurity.recoveryCodesLeftRecoveryCodes', { recovery_codes_left: status.data.recovery_codes_left })}</p>
           <div className="flex max-w-lg flex-wrap items-end gap-2">
-            <label className="min-w-48 flex-1 text-xs font-medium text-muted">
+            <label className="min-w-[min(12rem,100%)] flex-1 text-xs font-medium text-muted">
               {t('accountSecurity.passwordToTurnItOff')}
               <input className={inputCls} type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
             </label>
@@ -108,7 +108,7 @@ export function OwnTwoStep() {
         <div className="flex flex-wrap items-start gap-4 rounded-md border border-line p-3">
           {/* The QR code comes from this server (an SVG it made). */}
           <div className="size-48 shrink-0 rounded bg-white p-1 [&_svg]:size-full" dangerouslySetInnerHTML={{ __html: setup.qr_svg }} />
-          <div className="min-w-56 flex-1 space-y-2 text-sm">
+          <div className="min-w-[min(14rem,100%)] flex-1 space-y-2 text-sm">
             <p>{t('accountSecurity.t1ScanThisQRCode')}</p>
             <p className="text-xs text-muted">
               {t('accountSecurity.orTypeThisSecret')}
@@ -204,7 +204,7 @@ export function OwnTokens() {
         </ul>
       )}
       <div className="flex max-w-2xl flex-wrap items-end gap-3 rounded-md border border-line p-3">
-        <label className="min-w-48 flex-1 text-xs font-medium text-muted">
+        <label className="min-w-[min(12rem,100%)] flex-1 text-xs font-medium text-muted">
           {t('accountSecurity.nameTheDeviceOrScript')}
           <input className={inputCls} value={name} maxLength={60} onChange={(e) => setName(e.target.value)} />
         </label>

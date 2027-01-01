@@ -9,7 +9,7 @@ import { t } from './i18n'
 
 /** Pages every account can open (no administrator page). */
 export const HOME_PAGES = [
-  { to: '/', label: t('common.overview') },
+  { to: '/', label: t('nav.controlCenter') },
   { to: '/mur', label: t('home.videoWall') },
   { to: '/events', label: t('common.events') },
   { to: '/images', label: t('common.pictures') },

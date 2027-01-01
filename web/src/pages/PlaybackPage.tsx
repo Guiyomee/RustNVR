@@ -5,6 +5,7 @@ import { ExportDialog } from '../components/playback/ExportDialog'
 import { ProtectDialog, ProtectedList } from '../components/playback/ProtectDialog'
 import { RecordingPlayer } from '../components/playback/RecordingPlayer'
 import { CameraPlayer } from '../components/cameras/CameraPlayer'
+import { ControlTabs } from '../components/layout/ControlTabs'
 import { EVENT_KIND_LABEL } from '../components/events/EventCard'
 import { Timeline } from '../components/timeline/Timeline'
 import { recordingPicture, useTimelineData } from '../components/timeline/useTimelineData'
@@ -213,8 +214,10 @@ export function PlaybackPage() {
 
   return (
     <>
+      <div className="mb-3">
+        <ControlTabs current="playback" camera={selected.length === 1 ? selected[0] : null} />
+      </div>
       <header className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-3">
-        <h1 className="text-xl font-semibold tracking-tight">{t('common.playback')}</h1>
         <input
           type="date"
           aria-label={t('common.day')}
@@ -289,7 +292,7 @@ export function PlaybackPage() {
       ) : (
         <div className="space-y-4">
           <div className="flex flex-wrap gap-4">
-            <div className={`grid min-w-0 flex-[999_1_640px] content-start gap-2 ${selected.length > 1 ? 'grid-cols-2' : ''}`}>
+            <div className={`grid min-w-0 flex-[999_1_640px] content-start gap-2 ${selected.length > 1 ? 'grid-cols-1 sm:grid-cols-2' : ''}`}>
               {selected.map((id) => live ? (
                 <LiveFrame key={id} camera={cameras.find((c) => c.id === id)} name={nameOf(id)} large={selected.length === 1} />
               ) : (

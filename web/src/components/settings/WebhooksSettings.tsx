@@ -166,7 +166,7 @@ function MessagesEditor({ hook, kind, onChange, disabled }: { hook: Webhook; kin
               </label>
               <div className="flex flex-wrap items-end gap-4">
                 {kind === 'ntfy' && (
-                  <label className="w-56 text-xs text-muted">
+                  <label className="max-w-full w-56 text-xs text-muted">
                     {t('webhooksSettings.ntfyPriority')}
                     <select className={inputCls} value={m.priority ? String(m.priority) : ''} disabled={disabled} onChange={(ev) => setMessage(e.key, { priority: ev.target.value ? Number(ev.target.value) : null })}>
                       {PRIORITIES.map((p) => (
@@ -260,17 +260,17 @@ function HookEditor({ hook, onChange, onRemove, disabled }: { hook: Webhook; onC
       <div className="flex flex-wrap items-end gap-3">
         {kind === 'telegram' ? (
           <>
-            <label className="min-w-72 flex-1 text-sm">
+            <label className="min-w-[min(18rem,100%)] flex-1 text-sm">
               {t('webhooksSettings.botToken')}
               <input className={inputCls} type="password" autoComplete="off" value={hook.token ?? ''} disabled={disabled} placeholder="123456789:AAH…" onChange={(e) => set('token', e.target.value)} />
             </label>
-            <label className="w-56 text-sm">
+            <label className="max-w-full w-56 text-sm">
               {t('webhooksSettings.chatIdentifier')}
               <input className={inputCls} value={hook.chat_id ?? ''} disabled={disabled} placeholder="123456789" onChange={(e) => set('chat_id', e.target.value)} />
             </label>
           </>
         ) : (
-          <label className="min-w-72 flex-1 text-sm">
+          <label className="min-w-[min(18rem,100%)] flex-1 text-sm">
             {kind === 'ntfy' ? t('webhooksSettings.topicAddress') : kind === 'discord' ? t('webhooksSettings.discordWebhookAddress') : t('webhooksSettings.addressCalledPOST')}
             <input
               className={inputCls}
@@ -283,7 +283,7 @@ function HookEditor({ hook, onChange, onRemove, disabled }: { hook: Webhook; onC
           </label>
         )}
         {kind === 'ntfy' && (
-          <label className="w-64 text-sm">
+          <label className="max-w-full w-64 text-sm">
             {t('webhooksSettings.accessTokenOptional')}
             <input className={inputCls} type="password" autoComplete="off" value={hook.token ?? ''} disabled={disabled} placeholder="tk_…" onChange={(e) => set('token', e.target.value || null)} />
           </label>

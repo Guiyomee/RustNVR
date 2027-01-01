@@ -4,21 +4,29 @@ import { ApiError, UnavailableError, describeError } from '../../api/client'
 import { Button } from './Button'
 import { t } from '../../lib/i18n'
 
+/** The one spinner of the interface, with what is loading. */
 export function LoadingState({ label = t('common.loading'), compact = false }: { label?: string; compact?: boolean }) {
   return (
-    <div role="status" className={`flex items-center justify-center gap-2 text-muted ${compact ? 'py-4' : 'py-12'}`}>
-      <LoaderCircle className="size-4 animate-spin" aria-hidden />
+    <div role="status" aria-live="polite" className={`flex items-center justify-center gap-2 text-sm text-muted ${compact ? 'py-4' : 'py-12'}`}>
+      <LoaderCircle className="size-4 animate-spin text-accent" aria-hidden />
       <span>{label}</span>
     </div>
   )
 }
 
-export function EmptyState({ title, children, icon }: { title: string; children?: ReactNode; icon?: ReactNode }) {
+/** Grey blocks the size of what is coming, for lists and cards (no jump when it arrives). */
+export function Skeleton({ className = 'h-4 w-full' }: { className?: string }) {
+  return <div className={`skeleton ${className}`} aria-hidden />
+}
+
+/** A list or a page with nothing yet: an icon, one sentence and, when there is one, the action that fills it. */
+export function EmptyState({ title, children, icon, action }: { title: string; children?: ReactNode; icon?: ReactNode; action?: ReactNode }) {
   return (
     <div className="flex flex-col items-center justify-center gap-2 px-4 py-10 text-center">
-      <div className="text-muted">{icon ?? <Inbox className="size-7" aria-hidden />}</div>
+      <div className="mb-1 flex size-12 items-center justify-center rounded-full bg-line/60 text-muted [&_svg]:size-6">{icon ?? <Inbox aria-hidden />}</div>
       <p className="font-medium">{title}</p>
       {children && <div className="max-w-md text-sm text-muted">{children}</div>}
+      {action && <div className="mt-2 flex flex-wrap justify-center gap-2">{action}</div>}
     </div>
   )
 }
@@ -41,6 +49,9 @@ export function Unavailable({ title, children, route, compact = false }: { title
     </div>
   )
 }
+
+/** Retry of what only a new start of the page brings back (the live connection of the server). */
+export const reloadPage = () => window.location.reload()
 
 export function ErrorState({ error, onRetry, compact = false }: { error: unknown; onRetry?: () => void; compact?: boolean }) {
   if (error instanceof UnavailableError) {

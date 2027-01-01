@@ -6,8 +6,8 @@ import { EmptyState, LoadingState } from './components/ui/States'
 import { AuthGate, useIsViewer } from './auth/AuthGate'
 import { adminPage } from './components/layout/nav'
 import { DataProvider } from './data/DataContext'
-import { Link, matchPath, useLocation } from './lib/router'
-import { OverviewPage } from './pages/OverviewPage'
+import { Link, matchPath, navigate, useLocation } from './lib/router'
+import { ControlPage } from './pages/ControlPage'
 import { t } from './lib/i18n'
 import { DEMO_SITE } from './lib/build'
 import { WindowPage } from './components/desktop/WindowPage'
@@ -88,6 +88,7 @@ const VideosPage = lazyPage(() => import('./pages/VideosPage').then((m) => m.Vid
 const TimelapsesPage = lazyPage(() => import('./pages/TimelapsesPage').then((m) => m.TimelapsesPage))
 const PlaybackPage = lazyPage(() => import('./pages/PlaybackPage').then((m) => m.PlaybackPage))
 const StoragePage = lazyPage(() => import('./pages/StoragePage').then((m) => m.StoragePage))
+const AiPage = lazyPage(() => import('./pages/AiPage').then((m) => m.AiPage))
 const SettingsPage = lazyPage(() => import('./pages/SettingsPage').then((m) => m.SettingsPage))
 const AboutPage = lazyPage(() => import('./pages/AboutPage').then((m) => m.AboutPage))
 const WallPage = lazyPage(() => import('./pages/WallPage').then((m) => m.WallPage))
@@ -119,11 +120,22 @@ function Shell({ mode }: { mode: string }) {
 }
 
 function Routes() {
-  const { path } = useLocation()
+  const { path, query } = useLocation()
   const viewer = useIsViewer()
   let page: ReactNode
+  // Paramètres → IA became its own menu: old links still land there.
+  const oldAi = path === '/settings' && query.get('section') === 'ai'
+  const ai = path === '/ai' || oldAi
+  const aiTarget = query.get('tab') === 'mcp' ? '/ai?tab=mcp' : '/ai'
+  // And Paramètres → Stockage, now part of the storage page.
+  const oldStorage = path === '/settings' && query.get('section') === 'storage'
+  // The address becomes /ai or /storage (menu, window of the desktop), in place of the old one.
+  useEffect(() => {
+    if (oldAi) navigate(aiTarget, { replace: true })
+    else if (oldStorage) navigate('/storage', { replace: true })
+  }, [oldAi, aiTarget, oldStorage])
   const detail = matchPath('/cameras/:id', path)
-  if (viewer && adminPage(path))
+  if (viewer && adminPage(ai ? '/ai' : oldStorage ? '/storage' : path))
     page = (
       <Card>
         <EmptyState title={t('app.pageForAdministratorsOnly')}>
@@ -133,7 +145,7 @@ function Routes() {
         </EmptyState>
       </Card>
     )
-  else if (path === '/') page = <OverviewPage />
+  else if (path === '/') page = <ControlPage />
   else if (path === '/cameras') page = <CamerasPage />
   else if (detail) page = <CameraDetailPage key={detail.id} id={detail.id ?? ''} />
   else if (path === '/events') page = <EventsPage />
@@ -142,7 +154,8 @@ function Routes() {
   else if (path === '/videos') page = <VideosPage />
   else if (path === '/timelapses') page = <TimelapsesPage />
   else if (path === '/playback') page = <PlaybackPage />
-  else if (path === '/storage') page = <StoragePage />
+  else if (path === '/storage' || oldStorage) page = <StoragePage />
+  else if (ai) page = <AiPage />
   else if (path === '/settings') page = <SettingsPage />
   else if (path === '/about') page = <AboutPage />
   else

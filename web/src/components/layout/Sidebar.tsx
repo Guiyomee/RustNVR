@@ -5,7 +5,7 @@ import { Badge } from '../ui/Card'
 import { IconButton } from '../ui/Button'
 import { Logo } from './Logo'
 import { useIsViewer } from '../../auth/AuthGate'
-import { isActive, navItems } from './nav'
+import { isActive, NAV_GROUPS, navItems } from './nav'
 import { t } from '../../lib/i18n'
 
 interface Props {
@@ -25,9 +25,22 @@ export function Sidebar({ collapsed, onToggleCollapsed, mobileOpen, onCloseMobil
   const nav = (compact: boolean, onNavigate?: () => void) => {
     const item = (i: (typeof all)[number]) => <NavLink key={i.to} item={i} path={path} compact={compact} onNavigate={onNavigate} />
     return (
-      <nav aria-label={t('sidebar.mainNavigation')} className="flex h-full flex-col gap-1.5 px-3">
-        {all.filter((i) => !bottom.has(i.to)).map(item)}
-        <div className="flex-1" />
+      <nav aria-label={t('sidebar.mainNavigation')} className="flex h-full flex-col gap-1 px-3">
+        {NAV_GROUPS.map((g, n) => {
+          const items = all.filter((i) => i.group === g.key && !bottom.has(i.to))
+          if (items.length === 0) return null
+          return (
+            <div key={g.key} role="group" aria-label={g.label} className="flex flex-col gap-1">
+              {compact ? (
+                n > 0 && <div className="mx-auto my-2 h-px w-8 bg-line" aria-hidden />
+              ) : (
+                <p className={`px-3 pb-1 text-[11px] font-semibold tracking-wider text-muted/80 uppercase ${n > 0 ? 'pt-4' : 'pt-1'}`}>{g.label}</p>
+              )}
+              {items.map(item)}
+            </div>
+          )
+        })}
+        <div className="min-h-4 flex-1" />
         {all.filter((i) => bottom.has(i.to)).map(item)}
       </nav>
     )
@@ -90,8 +103,10 @@ function NavLink({ item, path, compact, onNavigate }: { item: ReturnType<typeof 
       title={compact ? label : undefined}
       className={`flex items-center gap-3 rounded-xl text-sm font-medium transition-colors ${
         active ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-card hover:text-fg'
-      } ${compact ? 'mx-auto size-12 justify-center' : 'h-11 px-3'}`}
+      } ${compact ? 'mx-auto size-12 justify-center' : 'h-10 px-3'} relative`}
     >
+      {/* The active page also gets a bar on the edge: not only a color. */}
+      {active && <span className="absolute top-1/2 -left-3 h-5 w-[3px] -translate-y-1/2 rounded-full bg-accent" aria-hidden />}
       <Icon className="size-[22px] shrink-0" strokeWidth={1.8} aria-hidden />
       {!compact && <span className="truncate">{label}</span>}
     </Link>

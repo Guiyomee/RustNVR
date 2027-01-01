@@ -115,7 +115,7 @@ Then open `https://<server>:8080/`, account `admin`. The interface is in English
 | | |
 |---|---|
 | 🎥 **Recording** | Continuous or motion-triggered (with the seconds before), H.264 and H.265, AAC and G.711 sound; safe writes and automatic repair after a power cut |
-| 📺 **Viewing** | Live view in the browser (≈ 0.5 s behind), video wall, playback with a timeline and several cameras in sync, MP4 exports |
+| 📺 **Viewing** | Control center: every camera live with its own sound and a digital zoom, one click for a large view with PTZ, talk and its events; live view in the browser (≈ 0.5 s behind), video wall, playback with a timeline and several cameras in sync, MP4 exports |
 | 🧠 **Detection** | Motion with zones; optional object recognition: built-in YOLOX on the processor, an Intel graphics chip or a Google Coral, or DeepStack / CodeProject.AI; stricter at night if you wish |
 | 🕹️ **Cameras** | PTZ (ONVIF), USB webcams, conversions on the graphics card (VAAPI, NVENC) for browsers without H.265 |
 | 🔐 **Administration** | Administrator / viewer accounts, built-in HTTPS, webhooks, REST API, new version check |

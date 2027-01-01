@@ -104,7 +104,7 @@ export function JourneySettingsForm() {
         <ul className="space-y-2">
           {links.map((l, i) => (
             <li key={i} className="flex flex-wrap items-center gap-2 rounded-md border border-line p-2">
-              <div className="flex min-w-[260px] flex-1 items-center gap-2">
+              <div className="flex min-w-[min(260px,100%)] flex-1 items-center gap-2">
                 {cameraSelect(l.from, (from) => edit(i, { from }), t('common.from'))}
                 <ArrowRight className="size-4 shrink-0 text-muted" aria-hidden />
                 {cameraSelect(l.to, (to) => edit(i, { to }), t('journeySettings.to'))}

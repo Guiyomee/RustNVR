@@ -297,7 +297,7 @@ export function VideosPage() {
                     )}
                     {it.events > 0 && <span className="absolute right-2 bottom-2 rounded bg-motion px-1.5 py-0.5 text-[11px] font-bold text-[#1a1407]">{t('videos.eventsEv', { events: it.events })}</span>}
                   </div>
-                  <div className="flex items-center justify-between px-2 py-1.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 px-2 py-1.5 text-xs">
                     <span className="font-mono">
                       {formatTime(it.rec.start_ms)} → {formatTime(it.rec.end_ms)}
                     </span>

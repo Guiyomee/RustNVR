@@ -48,7 +48,7 @@ Ordre de recherche de la bibliothèque : `RUSTNVR_ORT_LIB` (un chemin, ou
 `off`), `../lib/rustnvr/libonnxruntime.so` à côté du programme,
 `/usr/local/lib/rustnvr/`, `/usr/lib/rustnvr/`. Le moteur utilisé est écrit
 dans le journal (« object recognition model loaded … engine=ONNX Runtime
-threads=4 ») et affiché dans Paramètres → IA (« Calcul : CPU · ONNX
+threads=4 ») et affiché dans le menu IA (« Calcul : CPU · ONNX
 Runtime »).
 
 ONNX Runtime répartit une image sur **tous les cœurs que RustNVR a le droit
@@ -62,7 +62,7 @@ images, ses fils ne tournent pas à vide (réglage par défaut d'ONNX Runtime
 coupé : il consomme du processeur pour rien sur une machine partagée).
 
 Aucun modèle n'est fourni avec le programme. Le plus simple :
-Paramètres → Intelligence artificielle → « Intégrée » → **Télécharger**
+Menu IA → « Intégrée » → **Télécharger**
 (YOLOX-nano, 3,7 Mo, licence Apache-2.0) : le serveur le récupère depuis la
 publication officielle, vérifie son empreinte SHA-256
 (`c789161e…a0b7d`) et l'enregistre dans `<data_dir>/models/` ; cliquez
@@ -153,11 +153,11 @@ RustNVR l'utilise directement, comme Frigate, sans CodeProject.AI ni Python :
 - le **modèle** SSDLite MobileDet COCO compilé pour l'Edge TPU (5,4 Mo,
   Apache-2.0, celui de Frigate, publié par Google dans
   [google-coral/test_data](https://github.com/google-coral/test_data)),
-  téléchargé depuis Paramètres → IA, empreinte vérifiée.
+  téléchargé depuis le menu IA, empreinte vérifiée.
 
 Les deux bibliothèques sont chargées au démarrage, rien n'est lié à la
 compilation : sans elles (ou sans Coral), seul ce fournisseur est
-indisponible, avec la raison dans le journal et dans Paramètres → IA. Ordre de
+indisponible, avec la raison dans le journal et dans le menu IA. Ordre de
 recherche : `RUSTNVR_TFLITE_LIB` / `RUSTNVR_EDGETPU_LIB` (un chemin),
 `../lib/rustnvr/` à côté du programme, `/usr/local/lib/rustnvr/`,
 `/usr/lib/rustnvr/`, puis les dossiers du système (paquet `libedgetpu1-std`
@@ -165,7 +165,7 @@ ou `-max` installé à la main).
 
 ### Activer
 
-Paramètres → Intelligence artificielle → **Google Coral (Edge TPU)** : le
+Menu IA → **Google Coral (Edge TPU)** : le
 cadre indique les bibliothèques trouvées, les Coral branchés et si RustNVR a
 le droit de les ouvrir. **Télécharger** le modèle, choisir le Coral (le
 premier trouvé, USB, PCIe), puis « Enregistrer et appliquer ». « Calcul :
@@ -267,7 +267,7 @@ doit déclarer l'accès USB pour voir un Coral ; à faire dans ce dépôt.
 
 ### Vérifier, dépanner
 
-- Paramètres → IA, cadre « Google Coral » : « Bibliothèques absentes » donne
+- Menu IA, cadre « Google Coral » : « Bibliothèques absentes » donne
   la raison (fichier introuvable, version). Après une mise à jour depuis une
   version sans le Coral, « libtensorflowlite_c.so not found » : relancez
   `rustnvr-update` une fois (la première mise à jour s'est faite avec
@@ -301,7 +301,7 @@ lointains, à comparer sur ses propres images avec le rejeu (ci-dessous).
 
 1. La détection de mouvement doit fonctionner (FFmpeg) et être activée sur
    les caméras concernées.
-2. **Paramètres → Intelligence artificielle** : choisissez le fournisseur
+2. **Menu IA** : choisissez le fournisseur
    (« Intégrée » avec le chemin du modèle, « Google Coral » avec son modèle,
    ou « CodeProject.AI / DeepStack » avec l'adresse du serveur), la confiance minimale et les **objets à
    reconnaître**, puis « Enregistrer et appliquer ». C'est appliqué aussitôt,
@@ -406,7 +406,7 @@ quand le fournisseur est arrêté.
 
 ## Lire les plaques d'immatriculation
 
-Paramètres → Intelligence artificielle → « Lire les plaques
+Menu IA → « Lire les plaques
 d'immatriculation » (`[ai] plates = true`), avec deux petits modèles à
 télécharger depuis la même page (`<data_dir>/models/`, empreinte SHA-256
 vérifiée) :
@@ -514,7 +514,7 @@ faute d'ONNX prêt à l'emploi sur un jeu « propre » (voir CONCEPTION_VISAGES.
 
 ## Rejouer l'IA sur de vraies images
 
-Paramètres → Intelligence artificielle → « Garder les images analysées » :
+Menu IA → « Garder les images analysées » :
 chaque image envoyée à l'IA (événements, passages de ligne vérifiés) est
 gardée avec ce qu'elle y a trouvé, **même rien**, dans la destination par
 défaut (dossier `.captures`, supprimé avec les vidéos au bout du même nombre
@@ -685,7 +685,7 @@ fournisseur `edgetpu` plus haut sont les bons choix.
 
 ### Cartes graphiques vues par RustNVR
 
-Paramètres → Intelligence artificielle → **Cartes graphiques** liste les
+Menu IA → **Cartes graphiques** liste les
 cartes que voit RustNVR, avec leur état :
 
 | État | Signification | Que faire |
@@ -728,7 +728,7 @@ modèle de langage qui voit les images (VLM). Il en revient :
   n'est pas annoncé pour elle. Le capteur « Personne » attend alors la
   réponse (1 à quelques secondes selon le service).
 
-Coupé par défaut ; réglage dans Paramètres → Intelligence artificielle →
+Coupé par défaut ; réglage dans le menu IA →
 Modèle de vision, ou dans `config.toml`. Trois sortes de services, au choix
 de chacun :
 
@@ -810,7 +810,7 @@ Context Protocol) permet à un assistant IA — Claude Desktop, Claude Code,
 Home Assistant, n8n, l'inspecteur MCP — de consulter et piloter RustNVR.
 Désactivé par défaut ; il faut des comptes (donc la base de données).
 
-**Activer** : Paramètres → Intelligence artificielle → onglet **MCP**,
+**Activer** : Menu IA → onglet **MCP**,
 interrupteur, puis le **niveau maximal** :
 
 | Niveau | L'assistant peut |

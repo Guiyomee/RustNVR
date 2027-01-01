@@ -4,7 +4,7 @@
 
 import { LiveStore } from '../../state/liveStore'
 import type { Capabilities, NvrEvent, Recording, Storage, SystemInfo } from '../../types/api'
-import { totalKbps, type DataSource, type EventQuery } from '../source'
+import type { DataSource, EventQuery } from '../source'
 import { DEMO_CAMERAS, demoCamera, demoSpec } from './fixtures'
 
 const SEGMENT_MS = 60_000
@@ -206,6 +206,7 @@ export function createDemoSource(): DataSource {
       restart_needed: false,
       update_available: null,
       gpus: [{ id: 'card0', name: 'Intel UHD Graphics (démo)', vendor: 'intel', driver: 'i915', device: '/dev/dri/renderD128', status: 'usable', busy_percent: 12 }],
+      network: { interface: 'eth0', rx_kbps: 7600 + cpuRand() * 900, tx_kbps: 450 + cpuRand() * 300 },
     }
     store.set({ system, connection: 'open', error: null })
     store.setCameras(cameras)
@@ -221,7 +222,6 @@ export function createDemoSource(): DataSource {
       return () => window.clearInterval(timer)
     },
     capabilities: () => Promise.resolve(DEMO_CAPABILITIES),
-    receivedKbps: () => Promise.resolve(totalKbps(store.getState().cameras)),
     recordings: (camera, from, to) => Promise.resolve(demoRecordings(camera, from, to)),
     storage: () => Promise.resolve(demoStorage()),
     events: (q) => Promise.resolve(demoEvents(q)),

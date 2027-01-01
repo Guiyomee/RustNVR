@@ -35,11 +35,11 @@ function Picture({ camera }: { camera: Camera }) {
 }
 
 /**
- * Small tile of a camera. Live from its H.264 sub stream: the server only
+ * Small tile of a camera (phone grid, Cameras page). Live from its H.264 sub stream: the server only
  * passes it on, while each still picture makes it decode the stream with a
  * new FFmpeg. Anything else (H.265, no sub stream) stays a still picture.
  */
-function Tile({ camera }: { camera: Camera }) {
+export function CameraPreview({ camera }: { camera: Camera }) {
   const demo = useIsDemo()
   const live = useCapability('live_video') === true
   const [ref, visible] = useInView<HTMLSpanElement>()
@@ -56,21 +56,21 @@ function Tile({ camera }: { camera: Camera }) {
  * under it; touching one puts it large. Without a choice, the
  * large one is the first camera in motion, else the first online.
  */
-export function PhoneCameras({ cameras }: { cameras: Camera[] }) {
+export function PhoneCameras({ cameras, heard = [], onToggleSound }: { cameras: Camera[]; heard?: string[]; onToggleSound?: (id: string) => void }) {
   const [picked, setPicked] = useState<string | null>(null)
   const large = cameras.find((c) => c.id === picked) ?? cameras.find((c) => c.motion.active) ?? cameras.find((c) => c.status === 'online') ?? cameras[0]
   if (!large) return null
   const others = cameras.filter((c) => c.id !== large.id)
   return (
     <div className="flex flex-col gap-3">
-      <CameraCard camera={large} />
+      <CameraCard camera={large} heard={heard.includes(large.id)} onToggleSound={onToggleSound} />
       {others.length > 0 && (
         <ul className="grid grid-cols-3 gap-2">
           {others.map((c) => (
             <li key={c.id}>
               <button type="button" onClick={() => setPicked(c.id)} aria-label={t('phoneCameras.showNameLarge', { name: c.name })} className="flex w-full flex-col gap-1 text-left">
                 <span className={`relative block aspect-video w-full overflow-hidden rounded-lg bg-black ${c.motion.active ? 'ring-2 ring-motion' : ''}`}>
-                  <Tile camera={c} />
+                  <CameraPreview camera={c} />
                   {c.status !== 'online' && <span className="absolute inset-0 flex items-center justify-center bg-black/60 text-[10px] text-white/80">{c.status === 'paused' ? t('common.paused') : c.status === 'connecting' ? t('common.connecting') : t('phoneCameras.offline')}</span>}
                 </span>
                 <span className="truncate text-xs">{c.name}</span>
