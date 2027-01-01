@@ -129,6 +129,18 @@ impl Waiting {
         });
     }
 
+    /// The catch-up could not send one file of `bytes`, finished at
+    /// `end_ms`: it stays late, for the next full pass.
+    pub(crate) fn catchup_failed(&self, bytes: u64, end_ms: i64) {
+        self.change(|s, _| {
+            s.catchup.0 = s.catchup.0.saturating_sub(1);
+            s.catchup.1 = s.catchup.1.saturating_sub(bytes);
+            s.late.0 += 1;
+            s.late.1 += bytes;
+            s.late_since = Some(s.late_since.map_or(end_ms, |l| l.min(end_ms)));
+        });
+    }
+
     /// The catch-up went to its end: what it took over is on the target
     /// (or counted as failed by the pass).
     pub(crate) fn catchup_done(&self) {
@@ -188,5 +200,19 @@ mod tests {
         w.catchup_done();
         let s = status(&w);
         assert_eq!((s.pending_files, s.videos_late_since_ms), (0, None));
+    }
+
+    #[test]
+    fn a_file_the_catch_up_could_not_send_stays_late() {
+        let (tx, _rx) = watch::channel(JobStatus::default());
+        let w = Waiting::new(tx);
+        w.catchup_begin();
+        w.catchup_found(2, 20);
+        w.catchup_one(10);
+        w.catchup_failed(10, 1_000);
+        w.catchup_done();
+        let s = status(&w);
+        assert_eq!((s.pending_files, s.pending_bytes), (1, 10));
+        assert_eq!(s.videos_late_since_ms, Some(1_000));
     }
 }
