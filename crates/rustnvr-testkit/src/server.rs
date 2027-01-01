@@ -60,6 +60,14 @@ pub struct MockServerConfig {
     /// With `pcmu_audio`, leave the audio track out of the first this many
     /// connections (cameras that offer it only once awake).
     pub audio_after_connections: u64,
+    /// Leave the parameter sets (`sprop-parameter-sets` / `sprop-sps` …) out
+    /// of the SDP, like LIVE555 servers such as the Aqara G100: they still
+    /// reach the receiver in the stream, before the first key frame.
+    pub omit_sdp_parameter_sets: bool,
+    /// Index in the fixture of the first frame sent on each connection. When
+    /// it is not a key frame, it imitates a camera joined in the middle of its
+    /// stream (the next key frame then carries the parameters).
+    pub first_frame: usize,
 }
 
 impl MockServerConfig {
@@ -77,6 +85,8 @@ impl MockServerConfig {
             marker: true,
             pcmu_audio: false,
             audio_after_connections: 0,
+            omit_sdp_parameter_sets: false,
+            first_frame: 0,
         }
     }
 }
@@ -326,7 +336,7 @@ impl<'a> Connection<'a> {
             audio_samples: 0,
             seq: 1000,
             timestamp: 0,
-            next_frame: 0,
+            next_frame: config.first_frame,
             sent: 0,
         }
     }
@@ -406,7 +416,8 @@ impl<'a> Connection<'a> {
         self.timestamp = self.timestamp.wrapping_add(fixture.ticks_per_frame());
         if let Some(channel) = self.audio_channel {
             // The sound of this frame's duration, in 20 ms packets.
-            let target = self.next_frame as u64 * 8_000 / u64::from(fixture.fps.max(1));
+            let target = (self.next_frame - self.config.first_frame) as u64 * 8_000
+                / u64::from(fixture.fps.max(1));
             while self.audio_samples + PCMU_PACKET as u64 <= target {
                 let payload: Vec<u8> = (0..PCMU_PACKET as u64)
                     .map(|i| mulaw(tone(self.audio_samples + i)))
@@ -525,7 +536,15 @@ impl<'a> Connection<'a> {
 
     fn sdp(&self) -> String {
         let f = &self.config.fixture;
+        let bare = self.config.omit_sdp_parameter_sets;
         let (rtpmap, fmtp) = match f.codec {
+            Codec::H264 if bare => (
+                "H264/90000".to_owned(),
+                format!(
+                    "packetization-mode=1;profile-level-id={:02X}{:02X}{:02X}",
+                    f.sps[1], f.sps[2], f.sps[3]
+                ),
+            ),
             Codec::H264 => (
                 "H264/90000".to_owned(),
                 format!(
@@ -537,6 +556,8 @@ impl<'a> Connection<'a> {
                     B64.encode(&f.pps)
                 ),
             ),
+            // No parameter sets at all in the SDP: the Aqara G100 case.
+            Codec::H265 if bare => ("H265/90000".to_owned(), String::new()),
             Codec::H265 => (
                 "H265/90000".to_owned(),
                 format!(
@@ -547,10 +568,16 @@ impl<'a> Connection<'a> {
                 ),
             ),
         };
+        // An empty fmtp line is dropped: a bare H.265 offer carries none.
+        let fmtp_line = if fmtp.is_empty() {
+            String::new()
+        } else {
+            format!("a=fmtp:{PAYLOAD_TYPE} {fmtp}\r\n")
+        };
         format!(
             "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=rustnvr-testkit\r\nt=0 0\r\n\
              m=video 0 RTP/AVP {PAYLOAD_TYPE}\r\nc=IN IP4 0.0.0.0\r\n\
-             a=rtpmap:{PAYLOAD_TYPE} {rtpmap}\r\na=fmtp:{PAYLOAD_TYPE} {fmtp}\r\n\
+             a=rtpmap:{PAYLOAD_TYPE} {rtpmap}\r\n{fmtp_line}\
              a=framerate:{}\r\na=control:trackID=0\r\n{}",
             f.fps,
             if self.audio {

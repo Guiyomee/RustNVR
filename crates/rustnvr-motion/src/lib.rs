@@ -126,6 +126,16 @@ pub enum MotionUpdate {
         /// What is wrong; `None`: right again.
         problem: Option<PictureProblem>,
     },
+    /// The camera looks moved (the whole view changed in structure and stayed
+    /// that way, not a lighting change), or looks settled again. A state, like
+    /// [`MotionUpdate::Picture`], told apart from frozen/covered by its own
+    /// channel so the two never overwrite each other.
+    Moved {
+        /// Camera.
+        camera: CameraId,
+        /// `true` once moved, `false` once settled back.
+        moved: bool,
+    },
 }
 
 /// State of the detection of one camera.
@@ -453,6 +463,23 @@ impl Runner {
                         }
                         self.status.send_modify(|s| s.picture = problem);
                         let _ = self.sink.send(MotionUpdate::Picture { camera: self.camera.clone(), problem }).await;
+                    }
+                    if let Some(moved) = analysis.moved {
+                        if moved {
+                            tracing::warn!(camera = %self.camera, "the camera looks moved (the whole view changed)");
+                        } else {
+                            tracing::info!(camera = %self.camera, "the camera view settled again");
+                        }
+                        // Show it as the camera's picture state (the badge),
+                        // without disturbing a frozen/covered state if one is on.
+                        self.status.send_modify(|s| {
+                            if moved {
+                                s.picture = Some(PictureProblem::Moved);
+                            } else if s.picture == Some(PictureProblem::Moved) {
+                                s.picture = None;
+                            }
+                        });
+                        let _ = self.sink.send(MotionUpdate::Moved { camera: self.camera.clone(), moved }).await;
                     }
                     if analysis.area.is_some() {
                         self.area.send_replace(analysis.area);

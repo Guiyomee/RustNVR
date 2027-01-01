@@ -15,8 +15,13 @@ use base64::Engine as _;
 use serde::Deserialize;
 use std::sync::Arc;
 
-/// Largest backup accepted (they weigh a few kilobytes).
-const MAX_BACKUP: usize = 1024 * 1024;
+/// Largest backup made and accepted. The settings weigh a few kilobytes, but
+/// each reference face of the people enrolled adds about ten (embedding and
+/// thumbnail): this leaves room for a few thousand of them.
+pub const MAX_BACKUP_BYTES: usize = 32 * 1024 * 1024;
+
+/// Largest request carrying a backup: base64, with the rest of the JSON.
+pub(crate) const MAX_BACKUP_BODY: usize = MAX_BACKUP_BYTES / 3 * 4 + 65_536;
 
 type Admin = Option<axum::Extension<crate::auth::Principal>>;
 
@@ -74,7 +79,7 @@ pub(crate) struct InspectRequest {
 }
 
 fn decode(data: &str) -> Result<Vec<u8>, ApiError> {
-    if data.len() > MAX_BACKUP * 4 / 3 + 4 {
+    if data.len() > MAX_BACKUP_BYTES / 3 * 4 + 8 {
         return Err(ApiError::bad_request(
             "fichier trop gros pour une sauvegarde",
         ));

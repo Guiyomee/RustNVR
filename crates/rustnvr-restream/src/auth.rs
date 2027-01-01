@@ -134,6 +134,20 @@ pub fn authorized(header: &str, method: &str, credentials: &Credentials, nonce: 
         )
 }
 
+/// Result of [`FailureGuard::check`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Right password: the address starts again from zero.
+    Right,
+    /// Wrong password, counted; `refused`: the address is refused from now on.
+    Wrong {
+        /// Too many wrong passwords from this address, this one included.
+        refused: bool,
+    },
+    /// Not checked: the address already sent too many wrong passwords.
+    Refused,
+}
+
 /// Wrong passwords, by client address.
 #[derive(Default)]
 pub struct FailureGuard {
@@ -147,14 +161,35 @@ impl FailureGuard {
 
     /// Whether `address` sent too many wrong passwords lately.
     pub fn blocked(&self, address: IpAddr) -> bool {
-        let mut map = self.lock();
+        Self::refused(&mut self.lock(), address)
+    }
+
+    /// Forgets the old failures, then [`Self::blocked`].
+    fn refused(map: &mut HashMap<IpAddr, (u32, Instant)>, address: IpAddr) -> bool {
         map.retain(|_, (_, since)| since.elapsed() < FAILURE_WINDOW);
         map.get(&address).is_some_and(|(n, _)| *n >= MAX_FAILURES)
     }
 
-    /// Counts a wrong password; true when the address is now refused.
-    pub fn failed(&self, address: IpAddr) -> bool {
+    /// Runs `right` (a quick check of a password sent by `address`) unless
+    /// the address is refused, and counts its answer in the same step: the
+    /// connections an address opened before being refused get no more guesses
+    /// than the others.
+    pub fn check(&self, address: IpAddr, right: impl FnOnce() -> bool) -> Verdict {
         let mut map = self.lock();
+        if Self::refused(&mut map, address) {
+            return Verdict::Refused;
+        }
+        if right() {
+            map.remove(&address);
+            return Verdict::Right;
+        }
+        Verdict::Wrong {
+            refused: Self::count(&mut map, address),
+        }
+    }
+
+    /// Counts a wrong password; true when the address is now refused.
+    fn count(map: &mut HashMap<IpAddr, (u32, Instant)>, address: IpAddr) -> bool {
         if map.len() >= MAX_TRACKED && !map.contains_key(&address) {
             map.retain(|_, (_, since)| since.elapsed() < FAILURE_WINDOW);
             if map.len() >= MAX_TRACKED {
@@ -168,11 +203,6 @@ impl FailureGuard {
         let entry = map.entry(address).or_insert((0, Instant::now()));
         entry.0 += 1;
         entry.0 >= MAX_FAILURES
-    }
-
-    /// A right password: the address starts again from zero.
-    pub fn succeeded(&self, address: IpAddr) {
-        self.lock().remove(&address);
     }
 }
 
@@ -276,16 +306,32 @@ mod tests {
             ("10.0.0.9".parse().unwrap(), "10.0.0.2".parse().unwrap());
         for i in 1..=MAX_FAILURES {
             assert!(!guard.blocked(bad));
-            assert_eq!(guard.failed(bad), i == MAX_FAILURES);
+            assert_eq!(
+                guard.check(bad, || false),
+                Verdict::Wrong {
+                    refused: i == MAX_FAILURES
+                }
+            );
         }
         assert!(guard.blocked(bad));
+        // The right password is not even looked at any more.
+        assert_eq!(
+            guard.check(bad, || panic!("password checked")),
+            Verdict::Refused
+        );
         assert!(!guard.blocked(good));
-        guard.failed(good);
-        guard.succeeded(good);
-        assert!(!guard.blocked(good));
+        for _ in 1..MAX_FAILURES {
+            guard.check(good, || false);
+        }
+        assert_eq!(guard.check(good, || true), Verdict::Right);
+        guard.check(good, || false);
+        assert!(!guard.blocked(good), "started again from zero");
         // The table stays bounded.
         for i in 0..(MAX_TRACKED as u32 + 100) {
-            guard.failed(IpAddr::from(std::net::Ipv4Addr::from(0x0b00_0000 + i)));
+            guard.check(
+                IpAddr::from(std::net::Ipv4Addr::from(0x0b00_0000 + i)),
+                || false,
+            );
         }
         assert!(guard.lock().len() <= MAX_TRACKED);
     }

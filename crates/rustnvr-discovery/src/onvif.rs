@@ -36,6 +36,11 @@ pub enum OnvifError {
     /// ONVIF answers, but announces no event service (or no `PullPoint`).
     #[error("la caméra n'annonce pas d'événements ONVIF")]
     NoEvents,
+    /// The camera answers with a redirect (its HTTP status), not followed.
+    #[error(
+        "la caméra redirige vers une autre adresse (réponse {0}), que RustNVR ne suit pas : vérifiez l'adresse et le port ONVIF"
+    )]
+    Redirected(u16),
     /// Anything else.
     #[error("{0}")]
     Other(String),
@@ -115,6 +120,10 @@ impl Client {
         let http = reqwest::Client::builder()
             .timeout(timeout)
             .connect_timeout(timeout.min(Duration::from_secs(3)))
+            // Requests carry the user of the camera and a digest of the
+            // password: they go to the camera only.
+            .redirect(reqwest::redirect::Policy::none())
+            .referer(false)
             .build()
             .map_err(|e| OnvifError::Other(e.without_url().to_string()))?;
         Ok(Self {
@@ -214,6 +223,9 @@ impl Client {
             }
         })?;
         let status = response.status();
+        if status.is_redirection() {
+            return Err(OnvifError::Redirected(status.as_u16()));
+        }
         let (body, cut) = read_capped(response, MAX_SOAP)
             .await
             .map_err(|e| OnvifError::Other(e.without_url().to_string()))?;
@@ -535,6 +547,12 @@ impl Client {
         if status.as_u16() == 401 || status.as_u16() == 403 {
             return Err(OnvifError::Unauthorized);
         }
+        if status.is_redirection() {
+            return Err(OnvifError::Other(format!(
+                "la caméra redirige la demande de photo vers une autre adresse (réponse {}), que RustNVR ne suit pas",
+                status.as_u16()
+            )));
+        }
         if !status.is_success() {
             return Err(OnvifError::Other(format!("photo : réponse HTTP {status}")));
         }
@@ -610,6 +628,7 @@ pub async fn read_camera(
             .collect(),
     };
     let mut url = None;
+    let mut missing = OnvifError::NotOnvif;
     for c in candidates {
         match client.sync_clock(&c).await {
             Ok(()) => {
@@ -617,6 +636,9 @@ pub async fn read_camera(
                 break;
             }
             Err(OnvifError::NotOnvif) => continue,
+            // Often the web page of the camera, moved to https: ONVIF may
+            // still be on another port.
+            Err(e @ OnvifError::Redirected(_)) => missing = e,
             // Answered, but differently (auth on everything): ONVIF is there.
             Err(_) => {
                 url = Some(c);
@@ -624,7 +646,7 @@ pub async fn read_camera(
             }
         }
     }
-    let url = url.ok_or(OnvifError::NotOnvif)?;
+    let url = url.ok_or(missing)?;
     let info = client.device_information(&url).await?;
     let media = client.media_url(&url).await?;
     let streams = client.streams(&media).await?;
@@ -657,6 +679,44 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn redirects_are_not_followed() {
+        // The server a redirect leads to: it must never be called.
+        let other = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let target = other.local_addr().expect("addr");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                if read_request(&mut s).await.is_none() {
+                    continue;
+                }
+                let answer = format!(
+                    "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{target}/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = s.write_all(answer.as_bytes()).await;
+            }
+        });
+        let creds = Some(("admin".to_owned(), Secret::new("pw".to_owned())));
+        let client = Client::new(creds.clone(), Duration::from_secs(5)).expect("client");
+        assert_eq!(
+            client.device_information(&base).await,
+            Err(OnvifError::Redirected(307))
+        );
+        match client.photo(&format!("{base}/snap.jpg")).await {
+            Err(OnvifError::Other(m)) => assert!(m.contains("307"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            read_camera("127.0.0.1", Some(&base), creds, Duration::from_secs(5))
+                .await
+                .map(|_| ()),
+            Err(OnvifError::Redirected(307))
+        );
+        let called = tokio::time::timeout(Duration::from_millis(300), other.accept()).await;
+        assert!(called.is_err(), "the other server was called");
+    }
 
     #[test]
     fn digest_and_credentials() {

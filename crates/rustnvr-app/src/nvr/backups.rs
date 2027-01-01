@@ -2,12 +2,76 @@
 //! checks are in [`crate::backup`]).
 
 use super::Shared;
-use crate::backup::{self, FileState};
+use crate::backup::{self, BackupFace, BackupPerson, FileState};
+use base64::Engine as _;
 use rustnvr_api::{BackupCamera, BackupFile, BackupPreview, BackupRestored, ControlError};
 use rustnvr_core::{CameraId, MotionSettings};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use tracing::{info, warn};
+
+/// Length of an SFace face embedding (128 floats). A restored face whose
+/// embedding is not this long is refused — matches `rustnvr_ai::faces`.
+const FACE_EMBEDDING_LEN: usize = 128;
+
+/// The enrolled people with their reference faces and thumbnails, for a
+/// backup; `None` when there is no database. Reads the thumbnail files, so it
+/// runs off the request path (called before the blocking seal).
+async fn collect_people(shared: &Shared) -> Result<Option<Vec<BackupPerson>>, ControlError> {
+    let Some(db) = &shared.database else {
+        return Ok(None);
+    };
+    let root = {
+        shared
+            .captures_root
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(root, _)| root.clone())
+    };
+    let people = db
+        .people()
+        .await
+        .map_err(|e| ControlError::Internal(format!("personnes : {e}")))?;
+    let mut out = Vec::with_capacity(people.len());
+    for p in people {
+        let faces = db
+            .person_faces(p.id)
+            .await
+            .map_err(|e| ControlError::Internal(format!("visages : {e}")))?;
+        let mut backed = Vec::with_capacity(faces.len());
+        for f in faces {
+            // The thumbnail bytes, when the file is still there.
+            let thumbnail_b64 = root
+                .as_ref()
+                .and_then(|r| crate::faces_store::read(r, &f.thumbnail).ok())
+                .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
+                .unwrap_or_default();
+            backed.push(BackupFace {
+                embedding: f.embedding,
+                thumbnail_b64,
+                camera: f.camera,
+                day: f.day,
+                file: f.file,
+                at_ms: f.at_ms,
+            });
+        }
+        out.push(BackupPerson {
+            name: p.name,
+            created_ms: p.created_ms,
+            faces: backed,
+        });
+    }
+    Ok(Some(out))
+}
+
+/// Decodes a backup thumbnail (base64); `None` when empty or invalid.
+fn decode_thumb(b64: &str) -> Option<Vec<u8>> {
+    if b64.is_empty() {
+        return None;
+    }
+    base64::engine::general_purpose::STANDARD.decode(b64).ok()
+}
 
 fn config_file(shared: &Shared) -> Result<PathBuf, ControlError> {
     shared.config_file.clone().ok_or_else(|| {
@@ -49,12 +113,14 @@ pub(super) async fn make(shared: &Shared, passphrase: String) -> Result<Vec<u8>,
         ),
         None => (None, None),
     };
+    let people = collect_people(shared).await?;
     let now = jiff::Timestamp::now().as_millisecond();
     let sealed = tokio::task::spawn_blocking(move || {
         let mut b = backup::collect(&config, motion, now)
             .map_err(|e| ControlError::Internal(format!("lecture de la configuration : {e}")))?;
         b.wall = wall;
         b.journeys = journeys;
+        b.people = people;
         let files = b.files.len();
         let cameras = b.motion.len();
         backup::seal(&b, &passphrase)
@@ -63,6 +129,14 @@ pub(super) async fn make(shared: &Shared, passphrase: String) -> Result<Vec<u8>,
     })
     .await
     .map_err(blocking_failed)??;
+    // Said now, not on the day it is needed: it could not be restored.
+    if sealed.0.len() > rustnvr_api::MAX_BACKUP_BYTES {
+        return Err(ControlError::Invalid(format!(
+            "sauvegarde trop grosse pour être restaurée ({} Mio, {} au plus) : retirez des visages de référence",
+            sealed.0.len().div_ceil(1024 * 1024),
+            rustnvr_api::MAX_BACKUP_BYTES / (1024 * 1024)
+        )));
+    }
     info!(
         files = sealed.1,
         detection_settings = sealed.2,
@@ -151,11 +225,13 @@ pub(super) async fn restore(
         motion: settings,
         wall,
         journeys,
+        people,
         ..
     } = settings;
     let mut restored = 0;
     let mut wall_restored = false;
     let mut journeys_restored = 0;
+    let mut people_restored = 0;
     if motion && let Some(db) = &shared.database {
         if let Some(json) = wall.filter(|j| serde_json::from_str::<serde_json::Value>(j).is_ok()) {
             db.set_wall_settings(&json)
@@ -190,11 +266,72 @@ pub(super) async fn restore(
             restored += 1;
         }
     }
+    // Enrolled people: recreate those whose name is not already enrolled
+    // (additive and idempotent, so restoring twice does not duplicate them).
+    if motion && let (Some(people), Some(db)) = (people, &shared.database) {
+        let root = {
+            shared
+                .captures_root
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .map(|(root, _)| root.clone())
+        };
+        let existing: std::collections::HashSet<String> = db
+            .people()
+            .await
+            .map_err(|e| ControlError::Internal(format!("personnes : {e}")))?
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        for person in people {
+            if existing.contains(&person.name) {
+                continue;
+            }
+            let created = db
+                .create_person(&person.name, person.created_ms)
+                .await
+                .map_err(|e| ControlError::Internal(format!("personne : {e}")))?;
+            for face in person.faces {
+                // An SFace embedding is 128 floats: skip anything else, so a
+                // tampered or truncated backup cannot plant a bad reference.
+                if face.embedding.len() != FACE_EMBEDDING_LEN {
+                    warn!(
+                        person = %person.name,
+                        len = face.embedding.len(),
+                        "backup restore: skipping a face with an unexpected embedding length"
+                    );
+                    continue;
+                }
+                // Write the thumbnail back, if we have both a root and bytes.
+                let thumbnail = match (&root, decode_thumb(&face.thumbnail_b64)) {
+                    (Some(r), Some(bytes)) => crate::faces_store::write(r, &bytes, face.at_ms)
+                        .unwrap_or_else(|_| String::new()),
+                    _ => String::new(),
+                };
+                let _ = db
+                    .add_face(
+                        created.id,
+                        &face.embedding,
+                        &thumbnail,
+                        &face.camera,
+                        &face.day,
+                        &face.file,
+                        face.at_ms,
+                        created.created_ms,
+                    )
+                    .await
+                    .map_err(|e| ControlError::Internal(format!("visage : {e}")))?;
+            }
+            people_restored += 1;
+        }
+    }
     warn!(
         files = ?written,
         detection_settings = restored,
         wall = wall_restored,
         journey_links = journeys_restored,
+        people = people_restored,
         "configuration backup restored: restart RustNVR to use it"
     );
     Ok(BackupRestored {

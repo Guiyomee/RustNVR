@@ -513,6 +513,8 @@ mod tests {
             objects: Vec::new(),
             journey: None,
             description: None,
+            person: None,
+            person_score: None,
         }
     }
 

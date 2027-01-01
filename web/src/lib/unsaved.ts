@@ -35,6 +35,9 @@ export function useUnsaved(isDirty: boolean): void {
   }, [id, isDirty])
 }
 
+/** Whether a form holds unsaved changes. */
+export const hasUnsaved = (): boolean => dirty.size > 0
+
 /**
  * Runs `proceed` (leaving the page or the category) at once when nothing is
  * unsaved, else once the person chose to leave without saving.

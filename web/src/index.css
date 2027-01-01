@@ -93,6 +93,14 @@
   }
 }
 
+/* A window of the desktop follows the pointer: pages and text must not take it. */
+.desktop-dragging {
+  user-select: none;
+}
+.desktop-dragging iframe {
+  pointer-events: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

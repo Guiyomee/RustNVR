@@ -157,6 +157,7 @@ mod tests {
             zones: zones.to_vec(),
             centre: None,
             area: None,
+            moved: None,
         }
     }
 

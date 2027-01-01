@@ -93,14 +93,18 @@ pub enum PictureProblem {
     /// The picture became uniform at once (black, white, one colour): lens
     /// covered, camera masked or light switched off.
     Covered,
+    /// The whole view changed in structure and stayed that way: the camera
+    /// looks moved (not a lighting change). Cleared when the view settles.
+    Moved,
 }
 
 impl PictureProblem {
-    /// Name in the API and the webhooks (`frozen`, `covered`).
+    /// Name in the API and the webhooks (`frozen`, `covered`, `moved`).
     pub fn as_str(self) -> &'static str {
         match self {
             PictureProblem::Frozen => "frozen",
             PictureProblem::Covered => "covered",
+            PictureProblem::Moved => "moved",
         }
     }
 }
@@ -221,6 +225,26 @@ pub enum NvrEvent {
         /// The picture sent to the model (JPEG).
         picture: Bytes,
     },
+    /// A face was recognized during an event (live face recognition, issue
+    /// #47): a known person, or an unknown face. Published when the event
+    /// concludes, once per event, with the best match seen.
+    Face {
+        /// Camera.
+        camera: CameraId,
+        /// The event it belongs to.
+        event_id: i64,
+        /// The recognized person's id, or `None` for an unknown face.
+        person: Option<i64>,
+        /// The recognized person's name, or `None` for an unknown face.
+        name: Option<String>,
+        /// The best cosine similarity (0..=1) of the match.
+        score: f32,
+        /// When (milliseconds since the Unix epoch).
+        at_ms: i64,
+    },
+    /// The enrolled people changed (added, renamed or removed): MQTT must
+    /// re-announce or remove the per-person face sensors.
+    FacesChanged,
 }
 
 /// A video of a time-lapse rule, or of the daily time-lapse (empty `rule`),

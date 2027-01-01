@@ -212,6 +212,81 @@ impl OnnxDetector {
             })
             .collect())
     }
+
+    /// Runs the YuNet face detector on a `1×3×size×size` BGR planar `input`
+    /// and returns its twelve outputs in the model's declared order
+    /// (`cls_8/16/32`, `obj_*`, `bbox_*`, `kps_*`). Blocking. Used by
+    /// [`crate::faces`].
+    pub(crate) fn run_face_detect(
+        &self,
+        input: Vec<f32>,
+        size: usize,
+    ) -> Result<Vec<Vec<f32>>, AiError> {
+        const NAMES: [&str; 12] = [
+            "cls_8", "cls_16", "cls_32", "obj_8", "obj_16", "obj_32", "bbox_8", "bbox_16",
+            "bbox_32", "kps_8", "kps_16", "kps_32",
+        ];
+        match &self.engine {
+            Engine::Ort(session, ..) => {
+                let mut session = session.lock().unwrap_or_else(|e| e.into_inner());
+                crate::ort_engine::run_named(&mut session, [1, 3, size, size], input, &NAMES)
+                    .map_err(AiError::Provider)
+            }
+            Engine::Tract(plan) => {
+                let tensor: Tensor =
+                    tract_ndarray::Array4::from_shape_vec((1, 3, size, size), input)
+                        .map_err(|e| AiError::Provider(e.to_string()))?
+                        .into();
+                let outputs = plan
+                    .run(tvec!(tensor.into()))
+                    .map_err(|e| AiError::Provider(format!("inference: {e}")))?;
+                // tract returns outputs in the model's declared order, which is
+                // the NAMES order above.
+                NAMES
+                    .iter()
+                    .enumerate()
+                    .map(|(i, _)| {
+                        outputs
+                            .get(i)
+                            .ok_or_else(|| AiError::Provider("missing face output".to_owned()))?
+                            .to_plain_array_view::<f32>()
+                            .map_err(|e| AiError::Provider(e.to_string()))?
+                            .as_slice()
+                            .ok_or_else(|| AiError::Provider("unexpected output layout".to_owned()))
+                            .map(<[f32]>::to_vec)
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    /// Runs the SFace recognizer on a `1×3×112×112` BGR planar `aligned` face
+    /// and returns its 128-D embedding (not yet normalized). Blocking. Used by
+    /// [`crate::faces`].
+    pub(crate) fn run_face_embed(&self, aligned: Vec<f32>) -> Result<Vec<f32>, AiError> {
+        match &self.engine {
+            Engine::Ort(session, ..) => {
+                let mut session = session.lock().unwrap_or_else(|e| e.into_inner());
+                crate::ort_engine::run_input(&mut session, [1, 3, 112, 112], aligned, None)
+                    .map_err(AiError::Provider)
+            }
+            Engine::Tract(plan) => {
+                let tensor: Tensor =
+                    tract_ndarray::Array4::from_shape_vec((1, 3, 112, 112), aligned)
+                        .map_err(|e| AiError::Provider(e.to_string()))?
+                        .into();
+                let outputs = plan
+                    .run(tvec!(tensor.into()))
+                    .map_err(|e| AiError::Provider(format!("inference: {e}")))?;
+                let view = outputs[0]
+                    .to_plain_array_view::<f32>()
+                    .map_err(|e| AiError::Provider(e.to_string()))?;
+                view.as_slice()
+                    .ok_or_else(|| AiError::Provider("unexpected output layout".to_owned()))
+                    .map(<[f32]>::to_vec)
+            }
+        }
+    }
 }
 
 /// Runs every analysis on one dedicated thread, one at a time

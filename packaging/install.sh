@@ -75,6 +75,21 @@ done
 # reads but cannot write.
 REQUEST=/var/lib/rustnvr/update-request
 STATE_DIR=/var/lib/rustnvr-update
+# Whether version $1 is older than $2, by their three numbers (`v` and the
+# suffix of a pre-release left out). True too when one of them is not a
+# version: what cannot be compared is refused.
+older_version() {
+    local a=${1#v} b=${2#v} i
+    a=${a%%[-+]*} b=${b%%[-+]*}
+    [[ $a =~ ^[0-9]{1,6}(\.[0-9]{1,6}){2}$ && $b =~ ^[0-9]{1,6}(\.[0-9]{1,6}){2}$ ]] || return 0
+    local -a x y
+    IFS=. read -r -a x <<<"$a"
+    IFS=. read -r -a y <<<"$b"
+    for i in 0 1 2; do
+        ((10#${x[i]} == 10#${y[i]})) || { ((10#${x[i]} < 10#${y[i]})); return; }
+    done
+    return 1
+}
 write_state() {
     install -d -m 0755 "$STATE_DIR"
     printf 'state=%s\nversion=%s\nat=%s\n' "$1" "${2:-}" "$(date +%s)" > "$STATE_DIR/status.new"
@@ -99,6 +114,16 @@ if [ "$FROM_REQUEST" = 1 ]; then
     if [ -z "$WANTED" ] || [ -n "$(printf '%s' "${WANTED#v}" | tr -d '0-9.')" ]; then
         write_state failed
         echo "demande refusée : ce n'est pas un numéro de version" > "$STATE_DIR/log"
+        exit 1
+    fi
+    # Never back to an older version: its install.sh would run as root with
+    # the holes fixed since. The rustnvr account writes the request, but not
+    # the program asked here. Going back is for root, in a terminal
+    # (rustnvr-update --version).
+    INSTALLED=$(/usr/local/bin/rustnvr --version 2>/dev/null | awk '{print $2}' || true)
+    if older_version "$WANTED" "$INSTALLED"; then
+        write_state failed "$WANTED"
+        echo "demande refusée : $WANTED est plus ancienne que la version installée (${INSTALLED:-inconnue}). Pour revenir en arrière : rustnvr-update --version $WANTED, en root dans un terminal" > "$STATE_DIR/log"
         exit 1
     fi
     # This file is replaced during the update: run from a copy.

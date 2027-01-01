@@ -722,8 +722,10 @@ macro_rules! content_security_policy {
     };
 }
 const CONTENT_SECURITY_POLICY: &str = content_security_policy!("'none'");
-/// The same under Home Assistant ingress, shown in a frame of its own origin.
-pub(crate) const CONTENT_SECURITY_POLICY_INGRESS: &str = content_security_policy!("'self'");
+/// The same for what may be shown in a frame of its own origin: the interface
+/// page (windows of the desktop mode), and everything under Home Assistant
+/// ingress.
+pub(crate) const CONTENT_SECURITY_POLICY_SAME_ORIGIN: &str = content_security_policy!("'self'");
 
 /// Builds the application: `/api/v1/*`, then the static interface with a
 /// fallback to `index.html` for client-side routes. Everything requires
@@ -808,6 +810,7 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
         )
         .route("/events/{id}/thumbnail", get(detection::thumbnail))
         .route("/events/{id}/describe", post(detection::describe_event))
+        .route("/events/{id}/person", post(detection::set_event_person))
         .route("/cameras/{id}/snapshot", get(detection::snapshot))
         .route("/cameras/{id}/events", post(detection::create_manual_event))
         .route(
@@ -885,6 +888,22 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
             get(crate::replay::picture).delete(crate::replay::delete_picture),
         )
         .route("/ai/replay", post(crate::replay::replay))
+        .route("/ai/faces/scan", post(crate::replay::scan_faces))
+        .route(
+            "/ai/faces/people",
+            get(crate::replay::people).post(crate::replay::enroll),
+        )
+        .route(
+            "/ai/faces/people/{id}",
+            get(crate::replay::person_faces)
+                .put(crate::replay::rename_person)
+                .delete(crate::replay::delete_person),
+        )
+        .route(
+            "/ai/faces/faces/{id}",
+            axum::routing::delete(crate::replay::delete_face),
+        )
+        .route("/ai/faces/thumb/{id}", get(crate::replay::face_thumbnail))
         .route(
             "/updates",
             get(detection::updates).put(detection::set_updates),
@@ -921,8 +940,18 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
         )
         .route("/webhooks/test", post(detection::test_webhook))
         .route("/backup", post(crate::backup::create))
-        .route("/backup/inspect", post(crate::backup::inspect))
-        .route("/backup/restore", post(crate::backup::restore))
+        .route(
+            "/backup/inspect",
+            post(crate::backup::inspect).layer(axum::extract::DefaultBodyLimit::max(
+                crate::backup::MAX_BACKUP_BODY,
+            )),
+        )
+        .route(
+            "/backup/restore",
+            post(crate::backup::restore).layer(axum::extract::DefaultBodyLimit::max(
+                crate::backup::MAX_BACKUP_BODY,
+            )),
+        )
         .route(
             "/backup/auto",
             get(crate::backup::auto).put(crate::backup::set_auto),

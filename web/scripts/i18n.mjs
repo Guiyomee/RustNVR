@@ -19,9 +19,10 @@
 //     does not have, HTML). Prints how much of each language is translated.
 //
 // Keys homeAssistant.* are the names RustNVR gives Home Assistant, in its own
-// language: written as "homeAssistant.name" in crates/rustnvr-mqtt/src, which
-// counts as their use. When that folder is not there (the interface built
-// alone, in Docker), they are kept as they are.
+// language, and notifications.* the messages it sends (Discord, ntfy,
+// Telegram): written as "homeAssistant.name" in crates/rustnvr-mqtt/src or
+// crates/rustnvr-app/src, which counts as their use. When those folders are
+// not there (the interface built alone, in Docker), they are kept as they are.
 
 import { parseAst } from 'rolldown/parseAst'
 import fs from 'node:fs'
@@ -38,13 +39,13 @@ const KEY = /^[a-z][A-Za-z0-9]*(\.[a-z][A-Za-z0-9]*)+$/
 const PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g
 /** Keys read outside t() calls: the name of each language, for the settings. */
 const ALWAYS_USED = ['language.name']
-/** Texts the server sends (Home Assistant names), and where its code names them. */
-const SERVER_PREFIX = 'homeAssistant.'
-const SERVER_SOURCES = path.resolve(WEB, '..', 'crates', 'rustnvr-mqtt', 'src')
+/** Texts the server sends (Home Assistant names, notifications), and where its code names them. */
+const SERVER_TEXT = /^(homeAssistant|notifications)\./
+const SERVER_SOURCES = ['rustnvr-mqtt', 'rustnvr-app'].map((c) => path.resolve(WEB, '..', 'crates', c, 'src'))
 
-/** The homeAssistant.* keys the server uses: key → where; null without its code. */
+/** The homeAssistant.* and notifications.* keys the server uses: key → where; null without its code. */
 function serverKeys() {
-  if (!fs.existsSync(SERVER_SOURCES)) return null
+  if (!SERVER_SOURCES.every((dir) => fs.existsSync(dir))) return null
   const found = new Map()
   const visit = (dir) => {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -52,20 +53,20 @@ function serverKeys() {
       if (e.isDirectory()) visit(p)
       else if (e.name.endsWith('.rs')) {
         const src = fs.readFileSync(p, 'utf8')
-        for (const m of src.matchAll(/"(homeAssistant\.[A-Za-z0-9]+)"/g)) {
+        for (const m of src.matchAll(/"((?:homeAssistant|notifications)\.[A-Za-z0-9]+)"/g)) {
           if (!found.has(m[1])) found.set(m[1], `${path.relative(WEB, p).replace(/\\/g, '/')}:${src.slice(0, m.index).split('\n').length}`)
         }
       }
     }
   }
-  visit(SERVER_SOURCES)
+  SERVER_SOURCES.forEach(visit)
   return found
 }
 
 /** Keys used outside the t() calls of the interface. */
 function otherKeys(en) {
   const server = serverKeys()
-  return [...ALWAYS_USED, ...(server ? server.keys() : Object.keys(en).filter((k) => k.startsWith(SERVER_PREFIX)))]
+  return [...ALWAYS_USED, ...(server ? server.keys() : Object.keys(en).filter((k) => SERVER_TEXT.test(k)))]
 }
 
 const placeholders = (s) => new Set([...s.matchAll(PLACEHOLDER)].map((m) => m[1]))

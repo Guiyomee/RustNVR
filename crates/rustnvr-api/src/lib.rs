@@ -50,14 +50,16 @@ mod usage;
 pub mod whats_new;
 mod ws;
 
+pub use backup::MAX_BACKUP_BYTES;
 pub use control::{
     AiModelView, AiProbeInput, AiProbeResult, AiTestObject, AiTestResult, AiView, AutoBackupFile,
     AutoBackupInput, AutoBackupRun, AutoBackupView, BackupCamera, BackupFile, BackupPreview,
     BackupRestored, CameraInput, CaptureDay, CapturePicture, CaptureSelection, CapturesSelected,
-    ControlError, CoralView, DestinationInput, IntelChipView, MqttInput, MqttView, NvidiaCardView,
-    NvrControl, ReplayPicture, ReplayResult, RestreamInput, RestreamView, SettingsInput,
-    SettingsView, SpeechStatus, StreamInput, VisionModelsInput, VisionModelsView,
-    WebhookTestResult,
+    ControlError, CoralView, DestinationInput, EnrollRequest, Enrolled, FaceGroup, FaceRemoval,
+    FaceScanRequest, FaceScanResult, IntelChipView, MqttInput, MqttView, NvidiaCardView,
+    NvrControl, Person, PersonFace, RenamePerson, ReplayPicture, ReplayResult, RestreamInput,
+    RestreamView, ScannedFace, SettingsInput, SettingsView, SpeechStatus, StreamInput,
+    VisionModelsInput, VisionModelsView, WebhookTestResult,
 };
 pub use event_clips::EVENT_CLIPS_DIR;
 pub use routes::router;

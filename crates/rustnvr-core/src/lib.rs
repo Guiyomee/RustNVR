@@ -43,20 +43,18 @@ pub fn release_version() -> &'static str {
     &VERSION
 }
 
-/// `2026.11.3` → `2026.11.03` (also with a pre-release suffix); other
-/// versions unchanged.
+/// `2026.11.3` → `2026.11.03`, `2027.1.1` → `2027.01.01` (also with a
+/// pre-release suffix); other versions unchanged. Cargo forbids a leading
+/// zero, so the month and the release number are each padded to two digits.
 fn release_name(version: &str) -> String {
     let (numbers, suffix) = match version.find(['-', '+']) {
         Some(i) => version.split_at(i),
         None => (version, ""),
     };
+    let two = |s: &str| s.len() <= 2 && !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     match numbers.split('.').collect::<Vec<_>>().as_slice() {
-        [year, month, number]
-            if year.len() == 4
-                && number.len() == 1
-                && number.bytes().all(|b| b.is_ascii_digit()) =>
-        {
-            format!("{year}.{month}.0{number}{suffix}")
+        [year, month, number] if year.len() == 4 && two(month) && two(number) => {
+            format!("{year}.{month:0>2}.{number:0>2}{suffix}")
         }
         _ => version.to_owned(),
     }
@@ -71,6 +69,9 @@ mod tests {
         assert_eq!(release_name("2026.11.3"), "2026.11.03");
         assert_eq!(release_name("2026.11.12"), "2026.11.12");
         assert_eq!(release_name("2026.11.4-rc1"), "2026.11.04-rc1");
+        // A month with one digit (January…) is padded too.
+        assert_eq!(release_name("2027.1.1"), "2027.01.01");
+        assert_eq!(release_name("2027.1.12-rc2"), "2027.01.12-rc2");
         assert_eq!(release_name("0.2.1"), "0.2.1");
         assert!(release_version().starts_with("20"));
         assert!(!config::is_newer_version(

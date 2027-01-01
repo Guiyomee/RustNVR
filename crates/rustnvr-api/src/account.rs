@@ -2,7 +2,9 @@
 //! API tokens. Every account, viewers too, manages its own; API tokens
 //! cannot reach these routes (see `auth::require_auth`).
 
-use crate::auth::{API_TOKEN_PREFIX, Principal, check_password, new_token, token_hash};
+use crate::auth::{
+    API_TOKEN_PREFIX, OwnCheck, Principal, check_own_password, new_token, signed_in, token_hash,
+};
 use crate::routes::ApiError;
 use crate::state::{ApiState, unix_ms};
 use axum::Json;
@@ -33,9 +35,7 @@ fn database(state: &ApiState) -> Result<&Database, ApiError> {
 
 /// The name of the signed-in account (not open access).
 fn account(principal: Option<axum::Extension<Principal>>) -> Result<String, ApiError> {
-    principal
-        .and_then(|p| p.0.username)
-        .ok_or_else(|| ApiError::bad_request("aucun compte connecté"))
+    signed_in(principal).map(|(_, username)| username)
 }
 
 /// `GET /auth/totp`.
@@ -130,7 +130,7 @@ pub(crate) async fn totp_enable(
     Json(input): Json<CodeInput>,
 ) -> Result<Json<TotpEnabled>, ApiError> {
     let db = database(&state)?;
-    let username = account(principal)?;
+    let (principal, username) = signed_in(principal)?;
     let secret = state
         .totp_pending
         .lock()
@@ -141,10 +141,12 @@ pub(crate) async fn totp_enable(
         .ok_or_else(|| {
             ApiError::bad_request("aucune activation en cours : recommencez depuis le début")
         })?;
+    state.own_attempt(&principal, OwnCheck::Code)?;
     let now = unix_ms(SystemTime::now()) / 1000;
     let step = crate::totp::matching_step(&secret, &input.code, now).ok_or_else(|| {
         ApiError::bad_request("code incorrect : vérifiez l'heure du téléphone et réessayez")
     })?;
+    state.own_success(&principal, OwnCheck::Code);
     let codes = crate::totp::new_recovery_codes().map_err(unavailable)?;
     let hashes: Vec<String> = codes
         .iter()
@@ -184,13 +186,8 @@ pub(crate) async fn totp_disable(
     Json(input): Json<PasswordCheck>,
 ) -> Result<StatusCode, ApiError> {
     let db = database(&state)?;
-    let username = account(principal)?;
-    let (hash, _) = db
-        .user_secret(&username)
-        .await
-        .map_err(unavailable)?
-        .ok_or_else(|| ApiError::bad_request("ce compte n'existe pas dans la base"))?;
-    if !check_password(hash, input.password).await {
+    let (principal, username) = signed_in(principal)?;
+    if !check_own_password(&state, db, &principal, &username, input.password).await? {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "forbidden",

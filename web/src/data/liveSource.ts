@@ -5,7 +5,7 @@ import { getCameras, getCapabilities, getEvents, getRecordings, getStorage, getS
 import { LiveSocket } from '../api/ws'
 import { LiveStore } from '../state/liveStore'
 import type { EventKind } from '../types/api'
-import type { DataSource } from './source'
+import { totalKbps, type DataSource } from './source'
 import { t } from '../lib/i18n'
 import { objectLabel } from '../lib/objects'
 
@@ -124,6 +124,8 @@ export function createLiveSource(): DataSource {
       }
     },
     capabilities: getCapabilities,
+    // Asked for: the WebSocket sends a camera when its state changes, not its bit rate.
+    receivedKbps: async () => totalKbps(await getCameras()),
     recordings: getRecordings,
     storage: getStorage,
     events: async (q) => {
@@ -135,7 +137,7 @@ export function createLiveSource(): DataSource {
         // Objects and zones are searched by the server: a whole month fits.
         const kinds = q.kinds
         const objects = !kinds || kinds.includes('motion') ? null : kinds.flatMap((k) => OBJECT_KINDS[k] ?? [])
-        return await getEvents({ camera: q.camera, fromMs: q.fromMs, toMs: q.toMs, limit: 1000, objects, zones: q.zones ?? null, plate: q.plate ?? null })
+        return await getEvents({ camera: q.camera, fromMs: q.fromMs, toMs: q.toMs, limit: 1000, objects, zones: q.zones ?? null, plate: q.plate ?? null, person: q.person ?? null })
       } catch (e) {
         if (e instanceof ApiError && e.status === 503) {
           throw new UnavailableError('GET /api/v1/events', t('liveSource.thisServerDoesNotRecord'))

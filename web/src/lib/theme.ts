@@ -26,6 +26,8 @@ export function applyTheme(choice: ThemeChoice = storedTheme()) {
 export function initTheme() {
   applyTheme()
   media().addEventListener('change', () => storedTheme() === 'system' && applyTheme())
+  // Changed in another tab, or in a window of the desktop.
+  window.addEventListener('storage', (e) => (e.key === KEY || e.key === 'rustnvr.accent') && applyTheme())
 }
 
 /** The theme choice, saved and applied when changed. */

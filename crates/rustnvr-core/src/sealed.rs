@@ -1,6 +1,7 @@
 //! Passwords encrypted in the files written by the interface (`*.ui.toml`):
 //! with a key given by the environment ([`KEY_ENV`] or [`KEY_FILE_ENV`]),
-//! every secret value of these files (keys in [`SECRET_KEYS`]) is written as
+//! every secret value of these files (keys in [`SECRET_KEYS`], and those of
+//! [`SECRET_KEYS_IN`] in their table only) is written as
 //! `enc:v1:<base64>` (ChaCha20-Poly1305, a random nonce each time, the name
 //! of the key as associated data) and read back in clear. A copy of the
 //! configuration folder then holds no password in clear; the key itself must
@@ -28,6 +29,11 @@ pub const SECRET_KEYS: [&str; 6] = [
     "passphrase",
     "api_key",
 ];
+/// Values encrypted only directly in the table (or the tables of the array)
+/// of that name: (table, key). The address of a webhook often is its secret
+/// (Discord, Slack, a private ntfy topic, `?token=…`), while the `url` of a
+/// camera stream holds none and stays readable.
+pub const SECRET_KEYS_IN: [(&str, &str); 1] = [("webhooks", "url")];
 /// Start of an encrypted value.
 pub const PREFIX: &str = "enc:v1:";
 /// Shortest key accepted.
@@ -140,28 +146,34 @@ pub fn current() -> Option<&'static Key> {
 /// or `None` to leave it.
 type Change<'a> = dyn FnMut(&str, &str) -> Result<Option<String>, String> + 'a;
 
+/// Whether the value `name` of the table `table` is encrypted.
+fn is_secret(table: &str, name: &str) -> bool {
+    SECRET_KEYS.contains(&name) || SECRET_KEYS_IN.contains(&(table, name))
+}
+
 /// Applies `f` to every secret string of `value`, at any depth; how many
-/// were changed.
-fn walk(value: &mut toml::Value, f: &mut Change<'_>) -> Result<usize, String> {
+/// were changed. `table` is the name `value` has in its parent (that of the
+/// array for its items; empty for the whole file).
+fn walk(value: &mut toml::Value, table: &str, f: &mut Change<'_>) -> Result<usize, String> {
     let mut n = 0;
     match value {
         toml::Value::Table(t) => {
             for (name, v) in t.iter_mut() {
                 if let toml::Value::String(s) = v
-                    && SECRET_KEYS.contains(&name.as_str())
+                    && is_secret(table, name)
                 {
                     if let Some(new) = f(name, s)? {
                         *s = new;
                         n += 1;
                     }
                 } else {
-                    n += walk(v, f)?;
+                    n += walk(v, name, f)?;
                 }
             }
         }
         toml::Value::Array(a) => {
             for v in a {
-                n += walk(v, f)?;
+                n += walk(v, table, f)?;
             }
         }
         _ => {}
@@ -173,7 +185,7 @@ fn walk(value: &mut toml::Value, f: &mut Change<'_>) -> Result<usize, String> {
 /// were. Values already encrypted, and empty ones, are left alone.
 pub fn seal_text(text: &str, key: &Key) -> Result<(String, usize), String> {
     let mut doc: toml::Value = toml::from_str(text).map_err(|e| e.message().to_owned())?;
-    let n = walk(&mut doc, &mut |name, s| {
+    let n = walk(&mut doc, "", &mut |name, s| {
         if s.is_empty() || s.starts_with(PREFIX) {
             return Ok(None);
         }
@@ -193,7 +205,7 @@ pub fn open_text(text: &str, key: Option<&Key>) -> Result<String, String> {
         return Ok(text.to_owned());
     }
     let mut doc: toml::Value = toml::from_str(text).map_err(|e| e.message().to_owned())?;
-    let n = walk(&mut doc, &mut |name, s| {
+    let n = walk(&mut doc, "", &mut |name, s| {
         if !s.starts_with(PREFIX) {
             return Ok(None);
         }
@@ -267,6 +279,48 @@ token = "abc"
         assert!(key.open("token", &k).is_err());
         // A file without encrypted values is read as it is.
         assert_eq!(open_text(FILE, None).expect("plain"), FILE);
+    }
+
+    #[test]
+    fn seals_the_address_of_webhooks_only() {
+        let key = Key::from_text("une clé assez longue pour l'essai").expect("key");
+        // As written before addresses were encrypted: the token sealed, the
+        // address in clear.
+        let token = key.seal("token", "tk_1").expect("seal");
+        let hooks = format!(
+            "[[webhooks]]\nname = \"a\"\nurl = \"https://discord.com/api/webhooks/1/abc\"\n\n\
+             [[webhooks]]\nname = \"b\"\nurl = \"https://ntfy.sh/topic\"\ntoken = \"{token}\"\n\n\
+             [[webhooks]]\nname = \"c\"\nurl = \"\"\n"
+        );
+        // Still read, then sealed.
+        assert!(
+            open_text(&hooks, Some(&key))
+                .expect("legacy")
+                .contains("https://ntfy.sh/topic")
+        );
+        let (sealed, n) = seal_text(&hooks, &key).expect("seal");
+        assert_eq!(n, 2, "{sealed}");
+        assert!(!sealed.contains("://"), "{sealed}");
+        assert_eq!(seal_text(&sealed, &key).expect("again").1, 0);
+        let open: toml::Value =
+            toml::from_str(&open_text(&sealed, Some(&key)).expect("open")).expect("toml");
+        let expected: toml::Value = toml::from_str(&hooks.replace(&token, "tk_1")).expect("toml");
+        assert_eq!(open, expected);
+        let error = open_text(&sealed, None).expect_err("no key");
+        assert!(
+            error.contains("« url »") && error.contains(KEY_ENV),
+            "{error}"
+        );
+        // The addresses of the other files are left as they are.
+        for other in [
+            "[[cameras]]\nid = \"rue\"\nmain = { url = \"rtsp://10.0.0.2/live\" }\n",
+            "[[destinations]]\nid = \"nas\"\nurl = \"https://nas.local/dav\"\n",
+            "url = \"https://example.org\"\n",
+        ] {
+            assert_eq!(seal_text(other, &key).expect("seal"), (other.to_owned(), 0));
+        }
+        // Without the key of the program, nothing is encrypted.
+        assert_eq!(seal_current(hooks.clone()).expect("clear"), hooks);
     }
 
     #[test]

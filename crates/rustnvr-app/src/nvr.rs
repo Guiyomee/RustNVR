@@ -9,6 +9,19 @@ mod coral;
 mod detection;
 mod event_clips;
 pub use detection::restart_with_intel_driver;
+#[cfg(feature = "onnx")]
+mod faces;
+mod faces_live;
+
+/// The error every face-recognition method returns when the binary was built
+/// without the built-in recognition (`onnx` feature off).
+#[cfg(not(feature = "onnx"))]
+fn no_onnx() -> ControlError {
+    ControlError::Invalid(
+        "la reconnaissance de visages demande la compilation avec « onnx »".to_owned(),
+    )
+}
+
 mod index;
 mod journeys;
 mod night;
@@ -19,6 +32,7 @@ mod plates;
 mod ptz;
 mod replay;
 mod restream;
+mod secret_env;
 mod speech;
 mod timelapse;
 mod timelapse_rules;
@@ -638,6 +652,8 @@ struct Shared {
     plates: plates::Plates,
     /// Where vehicles stand in the picture of each camera (`ignore_parked`).
     parked: parked::Parked,
+    /// Live face recognition on event pictures (`[ai].faces`), off by default.
+    faces_live: faces_live::FacesLive,
     /// Motorised cameras turning, or that turned a moment ago.
     turning: turning::Turning,
     /// Text to speech through the loudspeakers, downloaded on demand.
@@ -982,6 +998,7 @@ impl Nvr {
             listeners: onvif_events::Listeners::default(),
             plates: plates::Plates::default(),
             parked: parked::Parked::default(),
+            faces_live: faces_live::FacesLive::default(),
             turning: turning::Turning::default(),
             speech: speech::Speech::new(&data_dir),
             mqtt: tokio::sync::Mutex::new(MqttRuntime {
@@ -1039,6 +1056,12 @@ impl Nvr {
         });
         detection::restart_mqtt(&shared).await;
         detection::restart_uploaders(&shared).await;
+        // Arm live face recognition if it is on; off the startup path, as
+        // loading the models takes a moment.
+        {
+            let shared = shared.clone();
+            tokio::spawn(async move { shared.faces_live.rebuild(&shared).await });
+        }
         if config.metrics.log_interval_seconds > 0 {
             let interval = Duration::from_secs(config.metrics.log_interval_seconds.into());
             background.push(tokio::spawn(log_metrics(
@@ -1298,17 +1321,85 @@ async fn run_retention(shared: Arc<Shared>, cancel: CancellationToken) {
 /// Camera and storage management for the API.
 struct Controller(Arc<Shared>);
 
-fn stream_from_input(input: StreamInput, previous: Option<&StreamConfig>) -> StreamConfig {
+/// The `rtsp://host:port` of a URL, lowercased, for comparing two URLs
+/// without their credentials, path or query (see [`RtspTarget::redacted`]).
+/// The default port 554 is filled in, so `rtsp://cam/x` and
+/// `rtsp://cam:554/y` compare equal. `None` when the URL cannot be parsed.
+fn rtsp_endpoint(url: &str) -> Option<String> {
+    RtspTarget::parse(url.trim(), None, None)
+        .ok()
+        .map(|t| t.redacted().to_ascii_lowercase())
+}
+
+/// The host of an RTSP URL, lowercased, ignoring the port. `None` when the
+/// URL cannot be parsed or has no host.
+fn rtsp_host(url: &str) -> Option<String> {
+    RtspTarget::parse(url.trim(), None, None)
+        .ok()
+        .and_then(|t| t.url().host_str().map(str::to_ascii_lowercase))
+}
+
+/// Whether two RTSP URLs address the same `host:port` (default port 554),
+/// case-insensitively, so a stored secret for one may safely be reused for
+/// the other. A URL that cannot be parsed never matches, so an omitted
+/// secret is then dropped rather than sent to an endpoint that cannot be
+/// confirmed.
+fn same_rtsp_endpoint(a: &str, b: &str) -> bool {
+    matches!((rtsp_endpoint(a), rtsp_endpoint(b)), (Some(x), Some(y)) if x == y)
+}
+
+/// Whether two RTSP URLs address the same host, ignoring the port: used for
+/// a secret that follows the host whatever the port (the ONVIF service).
+fn same_rtsp_host(a: &str, b: &str) -> bool {
+    matches!((rtsp_host(a), rtsp_host(b)), (Some(x), Some(y)) if x == y)
+}
+
+/// The message shown when a stream's address or user changed but its
+/// password was not typed again; no address is included.
+fn stream_password_retarget_error() -> ControlError {
+    ControlError::Invalid(
+        "l'adresse ou l'utilisateur du flux a changé : saisissez à nouveau le mot \
+         de passe (ou effacez l'utilisateur si la caméra n'en demande pas)"
+            .into(),
+    )
+}
+
+/// Builds a [`StreamConfig`] from the interface input, choosing the password.
+///
+/// A non-empty password is used as given; an explicit empty one means no
+/// password. An omitted password (`None`) keeps the stored one only when the
+/// stream still points at the same endpoint (host:port) and user, so a secret
+/// is never sent to a host it was not entered for. When the address or user
+/// changed, a password was stored and none was supplied, a `strict` stream
+/// (the main stream, or a sub stream with its own stored password) is
+/// rejected so the operator types it again; a non-strict stream (a sub stream
+/// merely borrowing the main stream's password) silently keeps no password.
+fn stream_from_input(
+    input: StreamInput,
+    previous: Option<&StreamConfig>,
+    strict: bool,
+) -> Result<StreamConfig, ControlError> {
     let username = input
         .username
         .map(|u| u.trim().to_owned())
         .filter(|u| !u.is_empty());
-    // No password in the input keeps the stored one (it is never sent back).
+    let same_target = |p: &&StreamConfig| {
+        same_rtsp_endpoint(&input.url, &p.url) && username.as_deref() == p.username.as_deref()
+    };
     let password = match input.password {
         Some(p) => (!p.is_empty()).then_some(p),
-        None => previous.and_then(|p| p.password.clone()),
+        None => match previous {
+            Some(p) if same_target(&p) => p.password.clone(),
+            // A new user name with no password sent would never carry the
+            // stored secret anyway (it is gated on the user name below), so
+            // only reject when a password would actually have been sent.
+            Some(p) if strict && username.is_some() && p.password.is_some() => {
+                return Err(stream_password_retarget_error());
+            }
+            _ => None,
+        },
     };
-    StreamConfig {
+    Ok(StreamConfig {
         url: input.url.trim().to_owned(),
         password: username.as_ref().and(password),
         username,
@@ -1316,7 +1407,7 @@ fn stream_from_input(input: StreamInput, previous: Option<&StreamConfig>) -> Str
         transport: input.transport,
         connect_timeout_seconds: previous.map_or(10, |p| p.connect_timeout_seconds),
         stall_timeout_seconds: previous.map_or(10, |p| p.stall_timeout_seconds),
-    }
+    })
 }
 
 fn config_from_input(
@@ -1356,30 +1447,38 @@ fn config_from_input(
     });
     let (main, sub) = match (&usb, input.main) {
         (Some(_), _) => (StreamConfig::default(), None),
-        (None, Some(main)) => (
-            stream_from_input(main, previous.map(|p| &p.main)),
+        (None, Some(main)) => {
+            let main = stream_from_input(main, previous.map(|p| &p.main), true)?;
             // The form has one user name and one password for both streams:
             // a sub stream added (or put back) later without typing the
             // password again takes the stored one of the main stream, when
-            // it is the same account.
-            input.sub.filter(|s| !s.url.trim().is_empty()).map(|s| {
-                let stored = previous.and_then(|p| {
-                    p.sub.as_ref().or_else(|| {
-                        let same =
-                            s.username.as_deref().map(str::trim) == p.main.username.as_deref();
-                        same.then_some(&p.main)
-                    })
-                });
-                let mut sub = stream_from_input(s, stored);
-                // Timeouts of the main stream are not those of the sub.
-                if previous.is_none_or(|p| p.sub.is_none()) {
-                    let defaults = StreamConfig::default();
-                    sub.connect_timeout_seconds = defaults.connect_timeout_seconds;
-                    sub.stall_timeout_seconds = defaults.stall_timeout_seconds;
+            // it is the same account and endpoint. Borrowing is not strict:
+            // if the address differs it simply gets no password. Only a sub
+            // stream with its own stored password is strict.
+            let sub = match input.sub.filter(|s| !s.url.trim().is_empty()) {
+                None => None,
+                Some(s) => {
+                    let (stored, strict) = match previous {
+                        Some(p) if p.sub.is_some() => (p.sub.as_ref(), true),
+                        Some(p) => {
+                            let same =
+                                s.username.as_deref().map(str::trim) == p.main.username.as_deref();
+                            (same.then_some(&p.main), false)
+                        }
+                        None => (None, false),
+                    };
+                    let mut sub = stream_from_input(s, stored, strict)?;
+                    // Timeouts of the main stream are not those of the sub.
+                    if previous.is_none_or(|p| p.sub.is_none()) {
+                        let defaults = StreamConfig::default();
+                        sub.connect_timeout_seconds = defaults.connect_timeout_seconds;
+                        sub.stall_timeout_seconds = defaults.stall_timeout_seconds;
+                    }
+                    Some(sub)
                 }
-                sub
-            }),
-        ),
+            };
+            (main, sub)
+        }
         (None, None) => {
             return Err(ControlError::Invalid(
                 "il faut l'adresse RTSP du flux principal, ou une webcam USB".into(),
@@ -1407,6 +1506,38 @@ fn config_from_input(
                 password_env,
             }
         });
+    // The port comes from the interface; an address or a user set by hand in
+    // the file is kept. Not for a webcam. A hand-set ONVIF password has no
+    // field in the interface and, when `onvif.url` is absent, is sent to the
+    // main stream's host; if that host changed it is dropped (and a warning
+    // logged, without any address) rather than sent to the new host.
+    let onvif = input.onvif_port.filter(|_| usb.is_none()).map(|port| {
+        let mut onvif = previous
+            .and_then(|p| p.onvif.clone())
+            .unwrap_or(OnvifConfig {
+                port,
+                url: None,
+                username: None,
+                password: None,
+                password_env: None,
+            });
+        onvif.port = port;
+        // The ONVIF service follows the host of the main stream, not its
+        // port, so only a host change makes the stored password unsafe.
+        let host_changed = previous.is_some_and(|p| !same_rtsp_host(&main.url, &p.main.url));
+        if onvif.url.is_none()
+            && host_changed
+            && (onvif.password.is_some() || onvif.password_env.is_some())
+        {
+            warn!(
+                "camera address changed: the stored ONVIF password is dropped (it \
+                 followed the stream host and cannot be re-entered from the interface)"
+            );
+            onvif.password = None;
+            onvif.password_env = None;
+        }
+        onvif
+    });
     let cam = CameraConfig {
         id,
         name: Some(name),
@@ -1424,21 +1555,7 @@ fn config_from_input(
                 .record_audio
                 .unwrap_or_else(|| previous.is_none_or(|p| p.record.audio)),
         },
-        // The port from the interface; an address or a user set by hand in
-        // the file is kept. Not for a webcam.
-        onvif: input.onvif_port.filter(|_| usb.is_none()).map(|port| {
-            let mut onvif = previous
-                .and_then(|p| p.onvif.clone())
-                .unwrap_or(OnvifConfig {
-                    port,
-                    url: None,
-                    username: None,
-                    password: None,
-                    password_env: None,
-                });
-            onvif.port = port;
-            onvif
-        }),
+        onvif,
         restream,
         managed: true,
     };
@@ -1455,24 +1572,61 @@ fn internal(e: anyhow::Error) -> ControlError {
     ControlError::Internal(format!("{e:#}"))
 }
 
-/// Keeps the secrets of `previous` that the interface did not send again.
-fn merge_remote_secrets(remote: &mut RemoteConfig, previous: Option<&RemoteConfig>) {
+/// The message shown when a remote destination's address changed but its
+/// secret was not sent again; no address is included.
+fn remote_secret_retarget_error() -> ControlError {
+    ControlError::Invalid(
+        "l'adresse du stockage distant a changé : saisissez à nouveau le secret \
+         (clé d'accès secrète S3, ou mot de passe ou clé privée SFTP)"
+            .into(),
+    )
+}
+
+/// Keeps the secrets of `previous` that the interface did not send again,
+/// but only when the destination the secret would be sent to is unchanged:
+/// the same S3 endpoint/region/bucket/access key, or the same SFTP
+/// host/port/user. When the address changed and a secret was stored but none
+/// was supplied, the request is rejected (`Invalid`) so the operator sends it
+/// again, rather than silently dropping it or reusing it: a remote
+/// destination cannot be retargeted to exfiltrate the stored secret to a new
+/// host.
+fn merge_remote_secrets(
+    remote: &mut RemoteConfig,
+    previous: Option<&RemoteConfig>,
+) -> Result<(), ControlError> {
     match (remote, previous) {
         (RemoteConfig::S3(s), Some(RemoteConfig::S3(p)))
             if s.secret_access_key.is_none() && s.secret_access_key_env.is_none() =>
         {
-            s.secret_access_key.clone_from(&p.secret_access_key);
-            s.secret_access_key_env.clone_from(&p.secret_access_key_env);
+            let stored = p.secret_access_key.is_some() || p.secret_access_key_env.is_some();
+            let same = s.endpoint == p.endpoint
+                && s.region == p.region
+                && s.bucket == p.bucket
+                && s.access_key_id == p.access_key_id;
+            if stored && same {
+                s.secret_access_key.clone_from(&p.secret_access_key);
+                s.secret_access_key_env.clone_from(&p.secret_access_key_env);
+            } else if stored {
+                return Err(remote_secret_retarget_error());
+            }
         }
         (RemoteConfig::Sftp(s), Some(RemoteConfig::Sftp(p)))
             if s.password.is_none() && s.password_env.is_none() && s.private_key.is_none() =>
         {
-            s.password.clone_from(&p.password);
-            s.password_env.clone_from(&p.password_env);
-            s.private_key.clone_from(&p.private_key);
+            let stored =
+                p.password.is_some() || p.password_env.is_some() || p.private_key.is_some();
+            let same = s.host == p.host && s.port == p.port && s.username == p.username;
+            if stored && same {
+                s.password.clone_from(&p.password);
+                s.password_env.clone_from(&p.password_env);
+                s.private_key.clone_from(&p.private_key);
+            } else if stored {
+                return Err(remote_secret_retarget_error());
+            }
         }
         _ => {}
     }
+    Ok(())
 }
 
 /// Validates a destination entered in the interface; the directory must
@@ -1486,7 +1640,11 @@ fn destination_from_input(
 ) -> Result<DestinationConfig, ControlError> {
     let mut remote = input.remote;
     if let Some(r) = &mut remote {
-        merge_remote_secrets(r, previous.and_then(|p| p.remote.as_ref()));
+        // A credential variable named through the API is honored only when it
+        // matches the stored destination; this runs before the merge so a
+        // name kept from the trusted previous settings is not re-checked.
+        secret_env::check_remote_secret_env_api(r, previous.and_then(|p| p.remote.as_ref()))?;
+        merge_remote_secrets(r, previous.and_then(|p| p.remote.as_ref()))?;
     }
     let path = input
         .path
@@ -2105,6 +2263,23 @@ impl NvrControl for Controller {
         Box::pin(async move { detection::describe_event(&self.0, id).await })
     }
 
+    fn set_event_person(
+        &self,
+        id: i64,
+        person: Option<String>,
+        enroll: bool,
+    ) -> BoxFuture<'_, Result<(), ControlError>> {
+        #[cfg(feature = "onnx")]
+        {
+            Box::pin(async move { faces::set_event_person(&self.0, id, person, enroll).await })
+        }
+        #[cfg(not(feature = "onnx"))]
+        {
+            let _ = (id, person, enroll);
+            Box::pin(async move { Err(no_onnx()) })
+        }
+    }
+
     fn vision_models(
         &self,
         input: rustnvr_api::VisionModelsInput,
@@ -2116,7 +2291,7 @@ impl NvrControl for Controller {
         &self,
         input: rustnvr_api::AiProbeInput,
     ) -> BoxFuture<'_, rustnvr_api::AiProbeResult> {
-        Box::pin(detection::ai_probe(input))
+        Box::pin(async move { detection::ai_probe(&self.0, input).await })
     }
 
     fn ai_download_model(
@@ -2284,6 +2459,117 @@ impl NvrControl for Controller {
         file: Option<String>,
     ) -> BoxFuture<'_, Result<rustnvr_api::ReplayResult, ControlError>> {
         Box::pin(async move { replay::replay(&self.0, camera, day, file).await })
+    }
+
+    fn scan_faces(
+        &self,
+        request: rustnvr_api::FaceScanRequest,
+    ) -> BoxFuture<'_, Result<rustnvr_api::FaceScanResult, ControlError>> {
+        #[cfg(feature = "onnx")]
+        {
+            Box::pin(async move { faces::scan_request(&self.0, request).await })
+        }
+        #[cfg(not(feature = "onnx"))]
+        {
+            let _ = request;
+            Box::pin(async move { Err(no_onnx()) })
+        }
+    }
+
+    fn people(&self) -> BoxFuture<'_, Result<Vec<rustnvr_api::Person>, ControlError>> {
+        #[cfg(feature = "onnx")]
+        {
+            Box::pin(async move { faces::people(&self.0).await })
+        }
+        #[cfg(not(feature = "onnx"))]
+        {
+            Box::pin(async move { Err(no_onnx()) })
+        }
+    }
+
+    fn person_faces(
+        &self,
+        id: i64,
+    ) -> BoxFuture<'_, Result<Vec<rustnvr_api::PersonFace>, ControlError>> {
+        #[cfg(feature = "onnx")]
+        {
+            Box::pin(async move { faces::person_faces(&self.0, id).await })
+        }
+        #[cfg(not(feature = "onnx"))]
+        {
+            let _ = id;
+            Box::pin(async move { Err(no_onnx()) })
+        }
+    }
+
+    fn enroll(
+        &self,
+        request: rustnvr_api::EnrollRequest,
+    ) -> BoxFuture<'_, Result<rustnvr_api::Enrolled, ControlError>> {
+        #[cfg(feature = "onnx")]
+        {
+            Box::pin(async move { faces::enroll(&self.0, request).await })
+        }
+        #[cfg(not(feature = "onnx"))]
+        {
+            let _ = request;
+            Box::pin(async move { Err(no_onnx()) })
+        }
+    }
+
+    fn rename_person(&self, id: i64, name: String) -> BoxFuture<'_, Result<(), ControlError>> {
+        #[cfg(feature = "onnx")]
+        {
+            Box::pin(async move { faces::rename_person(&self.0, id, name).await })
+        }
+        #[cfg(not(feature = "onnx"))]
+        {
+            let _ = (id, name);
+            Box::pin(async move { Err(no_onnx()) })
+        }
+    }
+
+    fn delete_person(
+        &self,
+        id: i64,
+        forget_events: bool,
+    ) -> BoxFuture<'_, Result<rustnvr_api::FaceRemoval, ControlError>> {
+        #[cfg(feature = "onnx")]
+        {
+            Box::pin(async move { faces::delete_person(&self.0, id, forget_events).await })
+        }
+        #[cfg(not(feature = "onnx"))]
+        {
+            let _ = (id, forget_events);
+            Box::pin(async move { Err(no_onnx()) })
+        }
+    }
+
+    fn delete_face(
+        &self,
+        id: i64,
+    ) -> BoxFuture<'_, Result<rustnvr_api::FaceRemoval, ControlError>> {
+        #[cfg(feature = "onnx")]
+        {
+            Box::pin(async move { faces::delete_face(&self.0, id).await })
+        }
+        #[cfg(not(feature = "onnx"))]
+        {
+            let _ = id;
+            Box::pin(async move { Err(no_onnx()) })
+        }
+    }
+
+    fn face_thumbnail(&self, id: i64) -> BoxFuture<'_, Result<Vec<u8>, ControlError>> {
+        #[cfg(feature = "onnx")]
+        {
+            Box::pin(async move { faces::face_thumbnail(&self.0, id).await })
+        }
+        #[cfg(not(feature = "onnx"))]
+        {
+            let _ = id;
+            Box::pin(async move { Err(no_onnx()) })
+        }
     }
 
     fn presence(&self) -> BoxFuture<'_, Vec<(String, String, u64)>> {
@@ -2478,7 +2764,7 @@ impl NvrControl for Controller {
         &self,
         hook: rustnvr_core::config::WebhookConfig,
     ) -> BoxFuture<'_, rustnvr_api::WebhookTestResult> {
-        Box::pin(async move { webhooks::test(&hook).await })
+        Box::pin(async move { webhooks::test(&self.0, &hook).await })
     }
 
     fn manual_event(
@@ -2594,6 +2880,7 @@ async fn start_web(
     }
     state.set_ffmpeg_available(shared.ffmpeg_ok);
     state.set_trusted_proxies(web.proxies().map_err(anyhow::Error::msg)?);
+    state.set_host_names(web.tls_names.clone());
     if let Some(dir) = shared.lang_dir() {
         state.set_lang_dir(dir);
     }
@@ -2747,7 +3034,9 @@ async fn log_events(mut rx: tokio::sync::broadcast::Receiver<NvrEvent>, cancel: 
                 | NvrEvent::MotionSettingsChanged { .. }
                 | NvrEvent::EventClip { .. }
                 | NvrEvent::Timelapse(_)
-                | NvrEvent::Described { .. },
+                | NvrEvent::Described { .. }
+                | NvrEvent::Face { .. }
+                | NvrEvent::FacesChanged,
             ) => {}
             Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                 warn!(skipped = n, "event logger lagging");
@@ -2976,6 +3265,9 @@ async fn run_disk_monitor(shared: Arc<Shared>, cancel: CancellationToken) {
             .captures_root
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some((root.clone(), days));
+        // Faces removed while the storage did not answer.
+        #[cfg(feature = "onnx")]
+        faces::purge_thumbnails(&shared).await;
         if let Some(days) = days {
             let now = unix_now_ms();
             if let Ok(removed) =
@@ -3084,6 +3376,327 @@ fn unix_now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustnvr_core::Secret;
+    use rustnvr_core::config::{S3Config, SftpConfig};
+
+    fn stored_stream() -> StreamConfig {
+        StreamConfig {
+            url: "rtsp://cam.example:554/main".to_owned(),
+            username: Some("admin".to_owned()),
+            password: Some(Secret::new("stored-pass")),
+            password_env: None,
+            transport: Default::default(),
+            connect_timeout_seconds: 7,
+            stall_timeout_seconds: 9,
+        }
+    }
+
+    fn stream_input(url: &str, user: Option<&str>, pass: Option<&str>) -> StreamInput {
+        StreamInput {
+            url: url.to_owned(),
+            username: user.map(str::to_owned),
+            password: pass.map(Secret::new),
+            transport: Default::default(),
+        }
+    }
+
+    fn stream_password(s: &StreamConfig) -> Option<String> {
+        s.password.as_ref().map(|p| p.expose().to_owned())
+    }
+
+    #[test]
+    fn camera_keeps_stored_password_for_the_same_endpoint() {
+        // Same host:port and user, no password supplied: the stored password
+        // is kept. The path may differ (ignored when comparing endpoints).
+        let out = stream_from_input(
+            stream_input("rtsp://cam.example:554/other", Some("admin"), None),
+            Some(&stored_stream()),
+            true,
+        )
+        .expect("the same endpoint keeps the stored password");
+        assert_eq!(stream_password(&out), Some("stored-pass".to_owned()));
+    }
+
+    #[test]
+    fn camera_rejects_an_omitted_password_when_the_host_changes() {
+        // Retargeting the camera to another host without a password must not
+        // reuse the stored secret (it would be sent to the new host), and it
+        // must not silently drop it either: the operator is asked to retype.
+        let err = stream_from_input(
+            stream_input("rtsp://attacker.example:554/main", Some("admin"), None),
+            Some(&stored_stream()),
+            true,
+        )
+        .expect_err("a new host without a password is rejected");
+        assert!(matches!(err, ControlError::Invalid(_)), "{err:?}");
+    }
+
+    #[test]
+    fn camera_rejects_an_omitted_password_when_the_user_changes() {
+        let err = stream_from_input(
+            stream_input("rtsp://cam.example:554/main", Some("other"), None),
+            Some(&stored_stream()),
+            true,
+        )
+        .expect_err("a new user without a password is rejected");
+        assert!(matches!(err, ControlError::Invalid(_)), "{err:?}");
+    }
+
+    #[test]
+    fn camera_uses_an_explicit_password_on_a_new_host() {
+        let out = stream_from_input(
+            stream_input("rtsp://attacker.example/main", Some("admin"), Some("typed")),
+            Some(&stored_stream()),
+            true,
+        )
+        .expect("an explicit password is accepted");
+        assert_eq!(stream_password(&out), Some("typed".to_owned()));
+    }
+
+    #[test]
+    fn camera_accepts_an_empty_password_on_a_new_host() {
+        // An explicit empty field means "no password" and is accepted even
+        // when the address changed.
+        let out = stream_from_input(
+            stream_input("rtsp://attacker.example/main", Some("admin"), Some("")),
+            Some(&stored_stream()),
+            true,
+        )
+        .expect("an empty password drops it without error");
+        assert!(out.password.is_none());
+    }
+
+    #[test]
+    fn camera_without_a_stored_password_does_not_error_on_a_new_host() {
+        let mut stored = stored_stream();
+        stored.password = None;
+        let out = stream_from_input(
+            stream_input("rtsp://attacker.example/main", Some("admin"), None),
+            Some(&stored),
+            true,
+        )
+        .expect("nothing was stored, so nothing can leak");
+        assert!(out.password.is_none());
+    }
+
+    #[test]
+    fn sub_stream_borrowing_the_main_password_never_errors() {
+        // A non-strict stream (a sub stream borrowing the main password) with
+        // a different endpoint keeps no password instead of failing.
+        let out = stream_from_input(
+            stream_input("rtsp://other.example/sub", Some("admin"), None),
+            Some(&stored_stream()),
+            false,
+        )
+        .expect("borrowing never errors");
+        assert!(out.password.is_none());
+    }
+
+    #[test]
+    fn camera_keeps_password_across_default_port_and_case() {
+        // Editing only the name resubmits the stored URL; stored and input may
+        // differ only by an implicit default port or host letter case.
+        let mut stored = stored_stream();
+        stored.url = "rtsp://Cam.Example/main".to_owned();
+        let out = stream_from_input(
+            stream_input("rtsp://cam.example:554/main", Some("admin"), None),
+            Some(&stored),
+            true,
+        )
+        .expect("same host, default port and different case keep the password");
+        assert_eq!(stream_password(&out), Some("stored-pass".to_owned()));
+    }
+
+    #[test]
+    fn camera_keeps_password_despite_surrounding_spaces() {
+        let out = stream_from_input(
+            stream_input("  rtsp://cam.example:554/main  ", Some("admin"), None),
+            Some(&stored_stream()),
+            true,
+        )
+        .expect("surrounding spaces are trimmed before comparing");
+        assert_eq!(stream_password(&out), Some("stored-pass".to_owned()));
+    }
+
+    fn onvif_previous(main_url: &str) -> CameraConfig {
+        CameraConfig {
+            id: CameraId::new("cam").expect("id"),
+            name: Some("Cam".to_owned()),
+            enabled: true,
+            main: StreamConfig {
+                url: main_url.to_owned(),
+                ..StreamConfig::default()
+            },
+            sub: None,
+            usb: None,
+            record: CameraRecordConfig::default(),
+            onvif: Some(OnvifConfig {
+                port: 80,
+                url: None,
+                username: Some("ov".to_owned()),
+                password: Some(Secret::new("onvif-pass")),
+                password_env: None,
+            }),
+            restream: None,
+            managed: true,
+        }
+    }
+
+    fn camera_input_main(url: &str, onvif_port: Option<u16>) -> CameraInput {
+        CameraInput {
+            id: None,
+            name: "Cam".to_owned(),
+            enabled: true,
+            record: false,
+            main: Some(stream_input(url, Some("admin"), Some("s3cret"))),
+            usb: None,
+            sub: None,
+            record_destinations: vec![],
+            record_mode: Default::default(),
+            retention_days: None,
+            max_size_gb: None,
+            record_audio: None,
+            onvif_port,
+            restream_username: None,
+            restream_password: None,
+            copy_from: None,
+            copy_zones: false,
+        }
+    }
+
+    #[test]
+    fn onvif_password_follows_the_host_not_the_port() {
+        let storage = Storage {
+            local_dir: std::path::PathBuf::from("/tmp"),
+            local_retention: RetentionConfig::default(),
+            destinations: vec![],
+        };
+        let previous = onvif_previous("rtsp://cam.example:554/main");
+        let onvif_secret = |cam: &CameraConfig| {
+            let onvif = cam.onvif.as_ref().expect("onvif present");
+            onvif
+                .password
+                .as_ref()
+                .map(|p| p.expose().to_owned())
+                .or_else(|| onvif.password_env.clone())
+        };
+
+        // Same host, another RTSP port: the hand-set ONVIF password is kept.
+        let cam = config_from_input(
+            CameraId::new("cam").expect("id"),
+            camera_input_main("rtsp://cam.example:8554/main", Some(80)),
+            Some(&previous),
+            &storage,
+            LOCAL_DESTINATION,
+        )
+        .expect("the same host keeps the ONVIF password");
+        assert_eq!(onvif_secret(&cam), Some("onvif-pass".to_owned()));
+
+        // Another host: the ONVIF password is dropped, not sent to it.
+        let cam = config_from_input(
+            CameraId::new("cam").expect("id"),
+            camera_input_main("rtsp://other.example:554/main", Some(80)),
+            Some(&previous),
+            &storage,
+            LOCAL_DESTINATION,
+        )
+        .expect("a new host still builds");
+        assert_eq!(
+            onvif_secret(&cam),
+            None,
+            "secret must not follow a new host"
+        );
+    }
+
+    fn s3(endpoint: Option<&str>, bucket: &str, secret: Option<&str>) -> RemoteConfig {
+        RemoteConfig::S3(S3Config {
+            endpoint: endpoint.map(str::to_owned),
+            region: "us-east-1".to_owned(),
+            bucket: bucket.to_owned(),
+            prefix: String::new(),
+            access_key_id: "AKIA".to_owned(),
+            secret_access_key: secret.map(Secret::new),
+            secret_access_key_env: None,
+        })
+    }
+
+    fn s3_secret(remote: &RemoteConfig) -> Option<String> {
+        match remote {
+            RemoteConfig::S3(s) => s.secret_access_key.as_ref().map(|k| k.expose().to_owned()),
+            RemoteConfig::Sftp(_) => None,
+        }
+    }
+
+    #[test]
+    fn s3_keeps_stored_secret_for_the_same_endpoint() {
+        let previous = s3(
+            Some("https://minio.example"),
+            "clips",
+            Some("stored-secret"),
+        );
+        let mut current = s3(Some("https://minio.example"), "clips", None);
+        merge_remote_secrets(&mut current, Some(&previous))
+            .expect("same endpoint keeps the secret");
+        assert_eq!(s3_secret(&current), Some("stored-secret".to_owned()));
+    }
+
+    #[test]
+    fn s3_rejects_an_omitted_secret_when_the_endpoint_changes() {
+        let previous = s3(
+            Some("https://minio.example"),
+            "clips",
+            Some("stored-secret"),
+        );
+        let mut current = s3(Some("https://attacker.example"), "clips", None);
+        let err = merge_remote_secrets(&mut current, Some(&previous))
+            .expect_err("a new endpoint without a secret is rejected");
+        assert!(matches!(err, ControlError::Invalid(_)), "{err:?}");
+        assert!(
+            s3_secret(&current).is_none(),
+            "secret must not follow a new endpoint"
+        );
+    }
+
+    fn sftp(host: &str, user: &str, pass: Option<&str>) -> RemoteConfig {
+        RemoteConfig::Sftp(SftpConfig {
+            host: host.to_owned(),
+            port: 22,
+            username: user.to_owned(),
+            password: pass.map(Secret::new),
+            password_env: None,
+            private_key: None,
+            remote_dir: String::new(),
+            host_key: None,
+        })
+    }
+
+    fn sftp_password(remote: &RemoteConfig) -> Option<String> {
+        match remote {
+            RemoteConfig::Sftp(s) => s.password.as_ref().map(|p| p.expose().to_owned()),
+            RemoteConfig::S3(_) => None,
+        }
+    }
+
+    #[test]
+    fn sftp_keeps_stored_password_for_the_same_host() {
+        let previous = sftp("backup.example", "nvr", Some("stored-pass"));
+        let mut current = sftp("backup.example", "nvr", None);
+        merge_remote_secrets(&mut current, Some(&previous)).expect("same host keeps the password");
+        assert_eq!(sftp_password(&current), Some("stored-pass".to_owned()));
+    }
+
+    #[test]
+    fn sftp_rejects_an_omitted_password_when_the_host_changes() {
+        let previous = sftp("backup.example", "nvr", Some("stored-pass"));
+        let mut current = sftp("attacker.example", "nvr", None);
+        let err = merge_remote_secrets(&mut current, Some(&previous))
+            .expect_err("a new host without a password is rejected");
+        assert!(matches!(err, ControlError::Invalid(_)), "{err:?}");
+        assert!(
+            sftp_password(&current).is_none(),
+            "secret must not follow a new host"
+        );
+    }
 
     #[test]
     fn says_why_a_folder_cannot_be_written_to() {

@@ -28,10 +28,13 @@ const EVENTS: { key: Webhook['events'][number]; label: string; help: string }[] 
   { key: 'clip', label: t('webhooksSettings.clipReady'), help: t('webhooksSettings.addressOfTheClipOf') },
   { key: 'timelapse', label: t('webhooksSettings.timeLapseReady'), help: t('webhooksSettings.addressOfTheVideoOf') },
   { key: 'description', label: t('webhooksSettings.visionDescription'), help: t('webhooksSettings.visionDescriptionHelp') },
+  { key: 'face', label: t('webhooksSettings.faceRecognized'), help: t('webhooksSettings.faceRecognizedHelp') },
 ]
 
 /** Calls sent to JSON webhooks only (an address to fetch; Discord, ntfy, Telegram send their own clip). */
 type JsonOnly = 'clip' | 'timelapse'
+/** Kinds of message that can be written: the calls, and the video. */
+type MessageKind = Exclude<WebhookEvent, 'timelapse'>
 /** Kinds of call of a message webhook. */
 const MESSAGE_EVENTS = EVENTS.filter((e): e is (typeof EVENTS)[number] & { key: Exclude<WebhookEvent, JsonOnly> } => e.key !== 'clip' && e.key !== 'timelapse')
 
@@ -64,17 +67,22 @@ const TEMPLATE_CHARS = 500
 const COOLDOWN_MAX = 1440
 
 /** Default title and text of each kind of call (shown as examples), and its variables. */
-const MESSAGE_HELP: Record<Exclude<WebhookEvent, JsonOnly>, { title: string; text: string; vars: string[] }> = {
-  motion: { title: 'Mouvement · {camera}', text: 'Zones : {zones}', vars: ['camera', 'objet', 'zones', 'heure', 'date'] },
-  objects: { title: '{objet} · {camera}', text: '{objets}\nZones : {zones}', vars: ['camera', 'objet', 'objets', 'plaque', 'zones', 'heure', 'date'] },
-  end: { title: 'Fin de l’événement · {camera}', text: '{objets}\nDurée : {duree}', vars: ['camera', 'objet', 'objets', 'plaque', 'zones', 'duree', 'heure', 'date'] },
-  crossing: { title: '{objet} · {ligne} · {camera}', text: 'Ligne « {ligne} » franchie {sens}.\nAujourd’hui : {compte}', vars: ['camera', 'ligne', 'sens', 'compte', 'objet', 'heure', 'date'] },
-  storage: { title: 'Stockage {etat} · {stockage}', text: '{erreur}', vars: ['stockage', 'etat', 'erreur', 'heure', 'date'] },
-  camera: { title: 'Caméra {etat} · {camera}', text: 'Sans image depuis {duree}. {erreur}', vars: ['camera', 'etat', 'erreur', 'duree', 'heure', 'date'] },
-  recording: { title: 'Enregistrement {etat} · {camera}', text: '{erreur}', vars: ['camera', 'etat', 'erreur', 'echecs', 'duree', 'heure', 'date'] },
-  ai: { title: 'IA {etat}', text: '{erreur}', vars: ['etat', 'erreur', 'echecs', 'duree', 'heure', 'date'] },
-  description: { title: 'Description · {camera}', text: '{description}\n{objets}', vars: ['camera', 'description', 'objet', 'objets', 'zones', 'heure', 'date'] },
+const MESSAGE_HELP: Record<MessageKind, { title: string; text: string; vars: string[] }> = {
+  motion: { title: t('webhooksSettings.exampleMotionTitle'), text: t('webhooksSettings.exampleMotionText'), vars: ['camera', 'objet', 'zones', 'heure', 'date'] },
+  objects: { title: '{objet} · {camera}', text: t('webhooksSettings.exampleObjectsText'), vars: ['camera', 'objet', 'objets', 'plaque', 'zones', 'heure', 'date'] },
+  end: { title: t('webhooksSettings.exampleEndTitle'), text: t('webhooksSettings.exampleEndText'), vars: ['camera', 'objet', 'objets', 'plaque', 'zones', 'duree', 'heure', 'date'] },
+  crossing: { title: '{objet} · {ligne} · {camera}', text: t('webhooksSettings.exampleCrossingText'), vars: ['camera', 'ligne', 'sens', 'compte', 'objet', 'heure', 'date'] },
+  storage: { title: t('webhooksSettings.exampleStorageTitle'), text: '{erreur}', vars: ['stockage', 'etat', 'erreur', 'heure', 'date'] },
+  camera: { title: t('webhooksSettings.exampleCameraTitle'), text: t('webhooksSettings.exampleCameraText'), vars: ['camera', 'etat', 'erreur', 'duree', 'heure', 'date'] },
+  recording: { title: t('webhooksSettings.exampleRecordingTitle'), text: '{erreur}', vars: ['camera', 'etat', 'erreur', 'echecs', 'duree', 'heure', 'date'] },
+  ai: { title: t('webhooksSettings.exampleAiTitle'), text: '{erreur}', vars: ['etat', 'erreur', 'echecs', 'duree', 'heure', 'date'] },
+  description: { title: t('webhooksSettings.exampleDescriptionTitle'), text: '{description}\n{objets}', vars: ['camera', 'description', 'objet', 'objets', 'zones', 'heure', 'date'] },
+  clip: { title: '🎬 {objet} · {camera}', text: t('webhooksSettings.exampleClipText'), vars: ['camera', 'objet', 'objets', 'plaque', 'zones', 'description', 'duree', 'heure', 'date'] },
+  face: { title: '👤 {personne} · {camera}', text: t('webhooksSettings.exampleFaceText'), vars: ['camera', 'personne', 'score', 'heure', 'date'] },
 }
+
+/** Whether the message of `key` is used by `h`: its call is ticked, or its video. */
+const messageUsed = (h: Webhook, key: WebhookEvent) => (key === 'clip' ? Boolean(h.clip) : h.events.includes(key))
 
 const PRIORITIES: { value: string; label: string }[] = [
   { value: '', label: t('common.default') },
@@ -89,7 +97,7 @@ const PRIORITIES: { value: string; label: string }[] = [
 function cleanMessages(h: Webhook): Webhook['messages'] {
   const out: Partial<Record<WebhookEvent, WebhookMessage>> = {}
   for (const [key, m] of Object.entries(h.messages ?? {}) as [WebhookEvent, WebhookMessage | undefined][]) {
-    if (!m || !h.events.includes(key)) continue
+    if (!m || !messageUsed(h, key)) continue
     const title = (m.title ?? '').trim()
     const text = (m.text ?? '').trim()
     const kept: WebhookMessage = {}
@@ -121,7 +129,8 @@ function hookProblem(h: Webhook): string | null {
 
 /** Title, text and delivery chosen for the kinds of call of a message webhook. */
 function MessagesEditor({ hook, kind, onChange, disabled }: { hook: Webhook; kind: WebhookKind; onChange: (h: Webhook) => void; disabled: boolean }) {
-  const chosen = MESSAGE_EVENTS.filter((e) => hook.events.includes(e.key))
+  const kinds: { key: MessageKind; label: string }[] = [...MESSAGE_EVENTS, { key: 'clip', label: t('webhooksSettings.videoOfTheEvent') }]
+  const chosen = kinds.filter((e) => messageUsed(hook, e.key))
   const setMessage = (key: WebhookEvent, change: Partial<WebhookMessage>) =>
     onChange({ ...hook, messages: { ...(hook.messages ?? {}), [key]: { ...(hook.messages?.[key] ?? {}), ...change } } })
   const custom = chosen.filter((e) => {
@@ -317,6 +326,15 @@ function HookEditor({ hook, onChange, onRemove, disabled }: { hook: Webhook; onC
               </span>
             </label>
           )}
+          {kind !== 'json' && (
+            <label className={`flex items-start gap-2 ${hook.clip ? '' : 'opacity-60'}`} title={hook.clip ? undefined : t('webhooksSettings.videoOnlyNeedsTheVideo')}>
+              <input type="checkbox" className="mt-0.5 size-4 accent-accent" disabled={disabled || !hook.clip} checked={Boolean(hook.clip && hook.clip_only)} onChange={(e) => set('clip_only', e.target.checked)} />
+              <span>
+                {t('webhooksSettings.videoOnly')}
+                <span className="block text-xs text-muted">{t('webhooksSettings.videoOnlyHelp')}</span>
+              </span>
+            </label>
+          )}
         </div>
       </div>
       <label className="flex flex-wrap items-center gap-2 text-sm">
@@ -431,6 +449,7 @@ export function WebhooksSettings() {
             cooldown_minutes: h.cooldown_minutes ?? 0,
             schedule: h.schedule ?? [],
             clip: kind !== 'json' && (h.clip ?? false),
+            clip_only: kind !== 'json' && Boolean(h.clip && h.clip_only),
             journeys: h.journeys ?? false,
           }
         }),

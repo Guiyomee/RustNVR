@@ -96,6 +96,9 @@ pub struct SystemDto {
     pub cpu_percent: Option<f32>,
     /// Last host CPU samples, oldest first, one every 2 seconds (at most 30).
     pub cpu_history: Vec<f32>,
+    /// Processor cores RustNVR may use: turns the figures in percent of one
+    /// core into a share of all of them.
+    pub cores: usize,
     /// Host RAM.
     pub memory_total_bytes: Option<u64>,
     /// Host RAM in use.
@@ -401,7 +404,8 @@ pub struct MotionDto {
     /// Last decoder failure.
     pub error: Option<String>,
     /// What is wrong with the picture while the stream flows: `frozen` (the
-    /// same picture for 5 min) or `covered` (uniform at once for 1 min).
+    /// same picture for 5 min), `covered` (uniform at once for 1 min) or
+    /// `moved` (the whole view changed in structure and stayed that way).
     pub picture: Option<&'static str>,
 }
 
@@ -430,6 +434,15 @@ pub struct EventDto {
     pub journey: Option<String>,
     /// A sentence describing the event, by the vision model (`[ai.vision]`).
     pub description: Option<String>,
+    /// Name of the person recognized during the event by the built-in face
+    /// recognition (`[ai.faces]`), when live recognition is on; `null` if
+    /// nobody was recognized.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
+    /// Cosine similarity of the recognized person's match (0..1), with
+    /// `person`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub person_score: Option<f32>,
 }
 
 impl From<&rustnvr_core::DetectionEvent> for EventDto {
@@ -455,6 +468,8 @@ impl From<&rustnvr_core::DetectionEvent> for EventDto {
             objects: e.objects.clone(),
             journey: e.journey.map(|j| j.to_string()),
             description: e.description.clone(),
+            person: e.person.clone(),
+            person_score: e.person_score,
         }
     }
 }

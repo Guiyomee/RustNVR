@@ -69,7 +69,7 @@ src/
     playback/           RecordingPlayer (HLS : hls.js chargé à la demande, HLS natif, ou fichier par fichier)
     storage/            StorageCard
     settings/           SettingsSection, StorageSettings (points de stockage, rétention), MqttSettings
-  pages/                Overview, Cameras, CameraDetail, Events, Images, Playback, Storage, Settings, About
+  pages/                Overview, Cameras, CameraDetail, Events, Images, Timelapses, Playback, Storage, Settings, About
 ```
 
 Règles :
@@ -120,7 +120,9 @@ cachée ne coûte ni réseau, ni décodage, ni travail serveur.
 créer le tampon (message explicite sinon, typiquement H.265), suit le bord du
 direct (saut si plus de 1,5 s de retard), purge le tampon au-delà de 10 s
 derrière la lecture, se reconnecte avec backoff (1 s → 15 s) et relance la
-connexion si rien n'arrive pendant 10 s. Le badge « LIVE » n'apparaît que
+connexion si rien n'arrive pendant 10 s. Si l'image arrive mais que rien de
+plus ne devient lisible pendant 3 s (`SILENT_TRACK_MS` : piste son annoncée
+mais vide), il se reconnecte sans le son. Le badge « LIVE » n'apparaît que
 lorsque l'image défile réellement.
 
 **Conversion H.264.** Si le navigateur ne décode pas le codec reçu (H.265 dans
@@ -187,6 +189,26 @@ cochée d'office pour une caméra H.265 si le navigateur ne la décode pas.
 `POST /cameras/{id}/export` prépare le fichier ; le téléchargement démarre
 ensuite par un lien `download` (le lien reste affiché 15 minutes).
 
+## Mode « Bureau »
+
+Paramètres → Interface → Disposition (`rustnvr.desktop`, gardé par le
+navigateur, écrans d'au moins 1024 px) : les pages s'ouvrent dans des
+fenêtres. Code dans `components/desktop/` et `lib/desktop.ts`.
+
+- Chaque fenêtre est un `<iframe>` de l'interface elle-même : la page garde
+  son adresse, sa mise en page suit la largeur de la fenêtre et ses
+  changements non enregistrés sont les siens. Les pages ne changent donc pas.
+- Bureau et fenêtres se parlent par `postMessage` (même origine et cadre
+  attendu vérifiés). Un lien vers une autre page ouvre sa fenêtre
+  (`setOpener` du routeur) ; une fenêtre par page, et une par caméra.
+- Fluidité : un cadre est préparé d'avance avec le code des pages ; déplacer
+  ou redimensionner modifie l'élément directement, sans rendu React. Un cadre
+  n'est jamais déplacé dans le DOM (il se rechargerait).
+- Une fenêtre réduite, ou derrière une fenêtre agrandie, coupe son son tout
+  de suite et sa vidéo après 5 s.
+- Le serveur sert la page en `X-Frame-Options: SAMEORIGIN` ; un proxy qui
+  impose `DENY` empêche ce mode (la fenêtre le dit).
+
 ## Événements et IA optionnelle
 
 `EventCard` / `EventRow` affichent les objets reconnus (`event.objects`,
@@ -241,6 +263,11 @@ ivoire `#F4F1EC` ; couleurs fixes, identiques sur les deux thèmes. Dans le nom,
 « NVR » est en `brand` : `#E08A4E` en thème sombre (6,6:1 sur `#111827`),
 `#A9521F` en thème clair (5,4:1 sur blanc), le cuivre du logo étant trop peu
 contrasté pour du texte de cette taille.
+
+Application installable (PWA) : `public/manifest.json` (chemins relatifs pour
+l'ingress Home Assistant, servi en `application/json`) et ses icônes
+`public/icon-192.png`, `icon-512.png`, `icon-maskable-512.png`, liées dans
+`index.html`. Génération des icônes et détails dans `public/README.md`.
 
 Timeline : le temps enregistré est une piste vert sombre `recorded`
 (`#2C3D33`), le mouvement des marques jaunes `motion` (`#F2C14E`) posées
@@ -308,6 +335,7 @@ barre latérale repliable en bureau ; sous `lg` (1024 px), barre en bas
 (`MobileNav` : Accueil, Événements, Lecture, « Plus » qui ouvre le tiroir
 avec toutes les pages) et logo à la place du bouton menu ; sous `md`
 (768 px), la vue d'ensemble passe à `PhoneCameras` (une caméra en grand en
-direct, les autres en images rafraîchies toutes les 15 s, sans timeline) ;
+direct, les autres en petit : direct du sous-flux H.264, sinon image
+rafraîchie toutes les 15 s ; sans timeline) ;
 cartes empilées, timeline défilable horizontalement. Essayé sur un vrai
 smartphone le 25/11 (barre, « Plus », vue d'ensemble, filtres) ; pas sur une tablette.

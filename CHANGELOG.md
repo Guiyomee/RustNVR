@@ -8,6 +8,276 @@ précautions) sont sur la page de chaque
 ## Non publiée
 
 ### Nouveautés
+- **Reconnaissance de visages, début (expérimental, #47)** : une page
+  « Visages » (administrateurs) parcourt les images déjà conservées par la
+  reconnaissance d'objets sur une période choisie, y détecte les visages et
+  regroupe ceux qui se ressemblent, pour essayer la reconnaissance intégrée sur
+  ses vraies caméras. Deux modèles à licence claire, téléchargés comme YOLOX
+  (YuNet BSD-3, SFace Apache-2.0) et tournant sur le processeur. Désactivé tant
+  que les modèles ne sont pas téléchargés ; aucun service extérieur. Le
+  regroupement sert à **trier** les visages par ressemblance, mais tous les
+  visages trouvés s'affichent **à plat sur une seule page** (plus de groupes
+  qui bloquent) et des réglages (sensibilité, confiance, taille minimale)
+  s'adaptent aux caméras. On **enregistre une personne** en cochant les
+  visages voulus : une **barre fixe en bas** indique le nombre sélectionné et
+  attribue la sélection à une nouvelle personne **ou à une personne déjà
+  enregistrée**. Les visages attribués restent **marqués du nom** de la
+  personne et se **retirent d'un clic en cas d'erreur**. Les noms et visages
+  de référence sont conservés (base chiffrable dans la sauvegarde), et la page
+  liste les personnes enregistrées : on peut **cliquer sur une personne pour
+  voir tous ses visages de référence et en retirer un par un** (utile pour
+  nettoyer un visage mal classé), la renommer ou la supprimer.
+  **Reconnaissance en direct (nouveau, éteinte par défaut, à activer dans
+  Paramètres → Intelligence artificielle une fois les modèles téléchargés et
+  au moins une personne enregistrée) :** quand une personne est détectée sur
+  l'image d'un événement et que la reconnaissance en direct est active, RustNVR cherche les visages (YuNet),
+  les compare aux personnes enregistrées (SFace, au plus proche sur plusieurs
+  images de l'événement) et **étiquette l'événement avec le nom** reconnu
+  (visible sur la carte de l'événement). N'enregistre jamais rien de plus que
+  le nom et le score, ne touche pas l'enregistrement vidéo, et ne fait rien
+  sans les modèles ni sans personne enregistrée. **Notification « personne
+  vue » :** à la fin d'un événement, RustNVR publie sur **MQTT / Home
+  Assistant** un capteur par personne enrôlée (« Vu (nom) », créé et retiré
+  avec la personne) et un capteur « Visage inconnu » — chacun passe à « détecté »
+  puis s'éteint tout seul quelques minutes plus tard, avec en attributs la
+  caméra, le score et l'heure ; et un **webhook « Visage reconnu »** (à cocher
+  dans Paramètres → Webhooks), soumis à l'interrupteur « Notifications » de la
+  caméra, pour une alerte (mobile, Discord, ntfy, Telegram…) quand une personne
+  connue ou un inconnu est reconnu. De quoi déclencher une automatisation « si
+  Julie rentre… » ou « un inconnu à la porte ». **Correction :** sur un
+  événement étiqueté, un bouton (administrateurs) permet d'**effacer** le nom
+  ou de le **réattribuer** à une autre personne ; un **filtre « personne »** sur
+  la page Événements montre « quand Julie est passée ». **Sauvegarde :** les
+  personnes enrôlées (noms, empreintes, vignettes — données biométriques) sont
+  incluses dans la **sauvegarde chiffrée** (Paramètres → Sauvegarde), pour ne
+  pas les reperdre à une restauration ; une ancienne sauvegarde se restaure
+  toujours.
+- **Haut-parleur des caméras Reolink sans ONVIF** (E1 Pro) : « Parler »,
+  « Message » et « Dire » passent par le protocole de Reolink (port 9000 de la
+  caméra) quand elle n'annonce pas son haut-parleur en RTSP. Une Reolink qui
+  dit ne pas savoir parler (RLC-410) n'a pas le cadre « Haut-parleur »
+  (merci à cmathias27).
+- **« Parler » sur l'image du direct** : quand une seule caméra est affichée
+  en grand (sur sa page, seule sur le mur, en plein écran), un bouton micro en
+  bas à gauche ouvre et ferme le micro. Seulement si la caméra a un
+  haut-parleur et que le compte peut parler (merci à cmathias27).
+- **Voir l'IA dans les réglages de détection** : un bouton « Voir l'IA »
+  (Caméra → Détection) analyse l'image du moment et dessine les objets
+  trouvés par-dessus l'éditeur de zones, de lignes et de masques, pour placer
+  une zone là où une personne ou un véhicule apparaît vraiment. À la demande,
+  sans analyse continue ; les objets que les filtres écarteraient sont
+  dessinés en pointillé.
+- **Direct WebRTC en H.265 sans réencodage** pour les navigateurs qui savent
+  décoder le profil de la caméra (sinon conversion H.264 automatique, comme
+  avant) : beaucoup moins de CPU sur les caméras H.265 (merci à wangfu91).
+- **Alerte « caméra déplacée »** : si toute la vue d'une caméra change de
+  structure et le reste (caméra bousculée ou tournée à la main, et non un
+  simple changement de lumière), un badge « Caméra déplacée » apparaît et une
+  notification part (Paramètres → Webhooks, comme « image figée »). Pendant un
+  mouvement PTZ volontaire, rien n'est signalé.
+- **Application installable (PWA)** : l'interface s'installe sur le téléphone
+  ou le bureau (« Ajouter à l'écran d'accueil » / « Installer »), s'ouvre en
+  plein écran avec son icône, sans passer par le navigateur. Issue #54
+  (merci à cmathias27).
+- **Page « Time-lapse »** dans le menu : les time-lapses de toutes les
+  caméras (quotidiens, au choix et à la demande), classés par jour, avec un
+  filtre par caméra. La vidéo se lit dans la page, « Précédent » et
+  « Suivant » passent d'un jour à l'autre (merci à cmathias27).
+- **Mode « Bureau »** (Paramètres → Interface → Disposition) : sur un grand
+  écran, les pages s'ouvrent dans des fenêtres à déplacer, redimensionner,
+  réduire, agrandir ou coller aux bords de l'écran, avec des icônes et une
+  barre des tâches (CPU, RAM, débit reçu des caméras). Les fenêtres
+  reviennent à leur place à la visite suivante. L'interface habituelle reste
+  celle par défaut, et celle des téléphones. Un proxy qui ajoute
+  `X-Frame-Options: DENY` empêche ce mode (merci à cmathias27).
+
+### Améliorations
+- **CPU de la barre du haut** en pourcentage du processeur entier (100 % =
+  tous les cœurs occupés), et non plus d'un seul cœur. `GET /api/v1/system`
+  donne le nombre de cœurs (`cores`). Issue #54 (merci à cmathias27).
+- **Accueil sur téléphone** : les petites caméras sont en direct (sous-flux
+  H.264, transmis tel quel) au lieu d'une photo toutes les 15 s, qui faisait
+  décoder le flux principal par un FFmpeg à chaque fois. Les caméras H.265
+  ou sans sous-flux gardent la photo, prise sur le flux le plus léger
+  (merci à cmathias27).
+- **Lecture** : un bouton « Direct » bascule entre les enregistrements et le
+  direct de la caméra ; une tuile de l'accueil a un bouton « Lecture » qui
+  ouvre cette page (merci à cmathias27).
+
+### Sécurité et maintenance
+- **Changer un mot de passe révoque aussi les jetons d'API du compte**
+  (signalé par cddu33) : jusqu'ici, seules ses sessions étaient fermées ; un
+  jeton créé avant continuait de donner accès au compte, sans que rien ne le
+  dise. Une case, cochée par défaut, permet de les garder (Paramètres →
+  Utilisateurs, pour son mot de passe comme pour celui d'un autre compte ;
+  `revoke_tokens` dans l'API). **Les intégrations qui utilisent un jeton
+  (Home Assistant…) en demandent un nouveau après un changement de mot de
+  passe.** La commande `rustnvr reset-password` les révoque aussi, sauf avec
+  `--keep-tokens`.
+- **Les essais de mot de passe d'un compte déjà connecté sont limités**
+  (signalé par cddu33) : changer son mot de passe, ou activer et désactiver
+  la double authentification, acceptait autant d'essais faux qu'on voulait —
+  une session volée suffisait pour deviner le mot de passe, puis prendre le
+  compte. Après 5 erreurs, il faut maintenant attendre 15 min, comme à la
+  connexion. Seule la session qui se trompe est bloquée : on peut toujours se
+  reconnecter et changer son mot de passe.
+- **Des essais de connexion envoyés tous à la fois ne passent plus la limite**
+  (signalé par cddu33) : les 5 échecs permis en 15 min (20 par compte)
+  n'étaient comptés qu'après la vérification du mot de passe, qui est lente —
+  40 essais simultanés étaient tous vérifiés. À la page de connexion, chaque
+  essai est maintenant compté avant : 5 sont vérifiés, les autres refusés.
+  Avec des identifiants HTTP Basic, 3 de plus au pire ; les scripts qui
+  envoient plusieurs requêtes justes à la fois ne changent rien. Donner son
+  mot de passe puis son code de double authentification ne compte jamais comme
+  un échec. La republication RTSP refuse aussi les connexions déjà ouvertes
+  par une adresse bloquée.
+- **La mémoire prise par une image RTSP anormalement grande est plafonnée**
+  (signalé par cddu33) : une caméra qui envoie une image dont le flux ne se
+  termine jamais (fragmentation sans fin) pouvait faire grossir la mémoire
+  sans limite (plusieurs Go en quelques secondes) et faire tomber un petit
+  appareil (Raspberry Pi) par manque de mémoire. L'image est désormais
+  abandonnée au-delà d'une taille largement supérieure à une vraie image clé
+  4K (64 Mio), et l'enregistrement reprend à l'image clé suivante.
+- **Le scan d'un fichier MP4 corrompu ne bloque plus** (signalé par cddu33) :
+  un fragment annonçant un nombre d'échantillons énorme sans la table
+  correspondante faisait tourner l'analyse des enregistrements très longtemps
+  (et pouvait déborder un compteur). La table est maintenant vérifiée présente
+  avant d'être lue, et le fichier est simplement ignoré s'il ne colle pas.
+- **Les webhooks et les autres clients sortants ne suivent plus les
+  redirections** (signalé par cddu33) : un serveur qui répondait par une
+  redirection pouvait faire appeler par RustNVR une autre adresse (du réseau
+  local compris) et lui transmettre l'adresse complète du webhook — souvent un
+  jeton — comme referer. Une redirection est désormais une erreur qui demande
+  l'adresse finale (le plus souvent `http://` → `https://`). Même règle pour le
+  serveur CodeProject.AI / DeepStack, le modèle de vision Claude, les caméras
+  ONVIF et le pont `rustnvr mcp`. **À vérifier** : un webhook dont l'adresse
+  redirige ne part plus ; mettez l'adresse finale dans Paramètres → Webhooks.
+  La vérification de mise à jour et le téléchargement des modèles suivent
+  toujours les redirections, dont ils ont besoin.
+- **Les variables d'environnement de secrets ne peuvent plus être nommées
+  librement depuis l'API** (signalé par cddu33) : un `api_key_env` (IA) ou un
+  `secret_access_key_env`/`password_env` (stockage S3/SFTP) envoyé par l'API
+  n'est accepté que s'il est namespacé `RUSTNVR_AI_*` ou déjà enregistré pour
+  la même adresse ; les variables propres au serveur sont toujours refusées.
+  Empêche un appelant de faire lire une variable quelconque du serveur et d'en
+  envoyer la valeur à une adresse qu'il choisit. `config.toml` n'est pas
+  concerné : les installations existantes démarrent sans changement.
+- **La lecture des réponses ONVIF résiste à une réponse malformée** (signalé
+  par cddu33) : une caméra hostile pouvait renvoyer un document SOAP
+  profondément imbriqué et faire déborder la pile (plantage du serveur) au
+  premier parcours de l'arbre. L'analyseur borne désormais la profondeur
+  d'imbrication (256 niveaux, très au-dessus d'une vraie réponse) et rejette
+  proprement un document anormal. Sans effet sur les caméras normales.
+- **Un mot de passe enregistré n'est plus réutilisé quand l'adresse d'une
+  caméra, de MQTT ou d'un stockage S3/SFTP change** (signalé par cddu33) :
+  modifier une caméra, MQTT ou une destination distante sans fournir de mot de
+  passe ne conserve le secret enregistré que si l'adresse de destination ne
+  change pas (pour MQTT, aussi : TLS toujours activé et même autorité de
+  certification). Si l'hôte (ou l'endpoint, ou l'utilisateur) change, la
+  requête est refusée afin que le mot de passe soit ressaisi, au lieu d'être
+  réutilisé en silence (et envoyé à la nouvelle adresse) ou abandonné sans
+  prévenir. Un mot de passe ONVIF réglé à la main, qui suivait l'hôte du flux
+  principal, n'est plus envoyé à un nouvel hôte.
+- **Une sauvegarde qui contient beaucoup de visages se restaure** : depuis
+  que les personnes enregistrées y sont incluses, elle pouvait dépasser la
+  taille acceptée à la restauration (1 Mio) ; la limite passe à 32 Mio. Une
+  sauvegarde encore plus grosse est refusée dès sa création, avec la raison,
+  et non le jour où on en a besoin.
+- **Un jeton d'API ne lit plus les adresses ni les jetons des webhooks**,
+  même avec tous les droits : comme pour les autres mots de passe enregistrés,
+  seul un administrateur connecté à l'interface les voit. Un script qui
+  renvoie la liste masquée garde les adresses enregistrées ; **pour changer
+  une adresse ou un type d'envoi, il doit donner l'adresse et le jeton en
+  entier**.
+- **Assistant IA (MCP)** : le nom des personnes reconnues n'est donné qu'au
+  niveau Administration, comme les plaques ; activer la reconnaissance de
+  visages ou l'envoi d'images au modèle de vision demande maintenant
+  l'accord de l'utilisateur (`confirm: true`).
+- **Un jeton d'API en lecture seule ne lit plus les visages** : personnes
+  enregistrées et vignettes lui sont refusées, même s'il appartient à un
+  administrateur.
+- **Supprimer une personne efface vraiment tout ce qui la concerne** : une
+  case, cochée d'office, efface aussi son nom des événements passés ; une
+  vignette que le stockage n'a pas pu effacer est signalée, puis réessayée
+  toute seule ; ses capteurs disparaissent de Home Assistant même si MQTT
+  était coupé à ce moment-là. Renommer une personne renomme aussi ses
+  événements passés. Les sauvegardes déjà faites la contiennent encore.
+- **Sans aucun compte, RustNVR ne répond plus qu'à son adresse IP ou à un nom
+  local** (`nas`, `nvr.local`, `.lan`, `.home`, `.internal`…) : une page web
+  piégée pouvait sinon l'atteindre depuis le navigateur de quelqu'un de la
+  maison. **Si vous l'ouvrez sans compte par un autre nom** (domaine à vous,
+  reverse proxy), ajoutez ce nom à `web.tls_names`, ou le proxy à
+  `web.trusted_proxies`, dans `config.toml` ; avec un compte, rien ne change.
+- Sons envoyés (Paramètres → Sons) : FFmpeg ne lit plus que des fichiers de
+  son ou de vidéo, jamais une liste qui renvoie à d'autres fichiers.
+- « Parler » : la taille d'un message de son envoyé au serveur est limitée
+  (64 Kio, soit 4 s de son), pour qu'un compte ne puisse pas lui faire
+  prendre beaucoup de mémoire ; de même pour le direct et l'état en temps
+  réel (4 Kio, le navigateur n'y envoie rien).
+- Le numéro de version affiché complète aussi le mois sur deux chiffres
+  (2027.01.01 et non 2027.1.01), pour les mois de janvier à septembre.
+- Durcissement : la suppression d'un son (Paramètres → Sons) vérifie
+  désormais le format de l'identifiant avant de toucher au fichier (défense
+  en profondeur ; l'identifiant était déjà borné par l'index).
+- Interne : l'analyse des jeux de paramètres vidéo (SPS/PPS/VPS) est
+  désormais partagée entre la republication RTSP et WebRTC au lieu d'être
+  recopiée (merci à wangfu91).
+
+### Corrections
+- **Caméra motorisée et véhicules garés** (signalé par gogui63) : une caméra
+  qui tourne (suivi d'une cible, patrouille) puis revient à sa position
+  habituelle oubliait la voiture garée et la recomptait comme un nouvel
+  événement « Voiture » à chaque retour. RustNVR garde maintenant la mémoire
+  des places en tournant : une voiture retrouvée au même endroit reste
+  « garée », une caméra qui regarde ailleurs ne se trompe pas, et une place
+  non revue finit par être oubliée comme avant. À utiliser avec « Retenir les
+  véhicules garés » (Réglages → Objets à reconnaître).
+- **Time-lapses** : une conversion abandonnée au bout de 3 h n'est plus
+  retentée automatiquement (jusqu'à quatre fois 3 h de calcul pour un
+  time-lapse au choix). « Préparer » permet toujours de la relancer
+  (merci à cmathias27).
+- **Direct** : les huit places par caméra sont partagées entre WebSocket et
+  WebRTC, avec ou sans conversion ; quand le direct H.265 n'aboutit pas, le
+  lecteur bascule une fois sur la conversion H.264 (merci à wangfu91).
+- **Caméras qui n'annoncent pas leurs paramètres vidéo dans le SDP** (serveurs
+  LIVE555 comme l'Aqara G100, certaines Foscam) : RustNVR garde la connexion
+  et attend les SPS/PPS envoyés dans le flux (jusqu'à l'image clé suivante)
+  au lieu d'échouer aussitôt avec « video parameters unavailable », puis de
+  réessayer avec un délai croissant jusqu'à retomber par chance sur une image
+  clé (démarrage parfois > 30 s). L'attente a son propre budget (60 s), plus
+  long que l'intervalle habituel entre images clés ; le test de connexion
+  attend aussi, borné par le délai d'inactivité. Issue #60 (merci à kodehart),
+  délai dédié repris de la PR #64 (merci à cddu33).
+- **Les adresses des webhooks sont chiffrées elles aussi** quand une clé est
+  donnée (`RUSTNVR_SECRET_KEY` ou `RUSTNVR_SECRET_KEY_FILE`) (signalé par
+  cddu33) : elles contiennent souvent le secret (Discord, Slack, sujet ntfy
+  privé, `?token=…`), mais restaient en clair dans `webhooks.ui.toml`. Celles
+  déjà là sont chiffrées au démarrage suivant ; sans clé, rien ne change. Une
+  version plus ancienne ne sait pas lire une adresse chiffrée et refuse de
+  démarrer : avant d'y revenir, faites une sauvegarde (elle garde les adresses
+  en clair dans son propre chiffrement), retirez `webhooks.ui.toml`, puis
+  restaurez-le depuis l'ancienne version.
+- **Le journal et le bouton « Essayer » ne répètent plus l'adresse d'un
+  webhook citée par le serveur dans sa réponse d'erreur** (signalé par
+  cddu33) : certains serveurs renvoient le chemin appelé (« webhook "abc"
+  inconnu »), qui est souvent le secret.
+
+## 2026.12.03 (2026-12-30)
+
+### Nouveautés
+- **Notifications : la vidéo seule, son texte au choix, et la langue de
+  RustNVR** (issue #53, merci à joanatas ; Paramètres → Webhooks, pour
+  Discord, ntfy et Telegram)
+  - Une case « La vidéo seule, sans l'alerte du début », sous « Envoyer
+    aussi une courte vidéo » : un seul message par événement, la vidéo, une
+    fois l'événement fini. Si elle ne peut pas être faite ou envoyée,
+    l'alerte part à sa place. Décochée par défaut.
+  - « Personnaliser les messages » a une entrée « Vidéo de l'événement » :
+    titre, texte, priorité ntfy, sans son sur Telegram.
+  - Les messages suivent la « Langue de RustNVR » (Paramètres →
+    Interface) : français, anglais ou danois, noms des objets, états
+    (`{etat}`) et date compris. Non choisie : français, comme avant. Le
+    JSON des webhooks ne change pas.
 - **Une phrase qui décrit l'événement, et un second avis sur les
   personnes, par un modèle de vision** (en test ; Paramètres →
   Intelligence artificielle → Modèle de vision) : la meilleure image
@@ -221,6 +491,21 @@ précautions) sont sur la page de chaque
   défilement si elle est plus haute que l'écran).
 
 ### Corrections
+- **« Fin de l'événement » et sa vidéo reçues deux fois** (Discord, ntfy,
+  Telegram, webhooks) quand un événement très court finissait avant que sa
+  vignette ou son analyse par l'IA soit prête : une seule fois maintenant.
+- **Vidéo d'un webhook réglé sur « Objets reconnus » seulement** : elle
+  n'est plus envoyée pour un simple mouvement, sans objet reconnu. L'envoi
+  d'une vidéo a aussi 60 s au lieu de 10, pour les connexions lentes.
+- **Direct : une caméra qui annonce un son sans l'envoyer s'affiche** : la
+  page de la caméra restait sur « Connexion au direct… », sans erreur,
+  parce que le navigateur attendait ce son avant de montrer l'image (caméras
+  EZVIZ). Après 3 s sans rien de lisible, le direct repart sans le son.
+- **Événements : une vignette ne déborde plus sur ses voisines** : une
+  longue ligne d'objets (« Voiture 94 % (Allée), Personne 91 % (Allée),
+  Visiteur (caméra), Voiture (garée) ») élargissait la vignette, qui
+  recouvrait les suivantes et agrandissait toute la ligne de la grille. Elle
+  est de nouveau coupée par « … », comme depuis l'issue #23.
 - **Direct WebRTC : l'image ne reste plus noire quand le son arrive à
   part** : le lecteur remplaçait la vidéo par le son quand ils arrivaient
   dans deux flux distincts (merci à wangfu91, PR #51 sur GitHub).
@@ -237,6 +522,28 @@ précautions) sont sur la page de chaque
   avec l'identifiant par défaut ne change pas.
 
 ### Sécurité et maintenance
+
+Trois correctifs, signalés en privé par boscorelly (merci à lui).
+
+- **Un jeton d'API n'accède plus aux sauvegardes** : un jeton complet d'un
+  administrateur pouvait télécharger une sauvegarde, avec tous les mots de
+  passe, et en restaurer une. C'est refusé à tous les jetons (403), comme
+  l'installation d'une version ; ces actions demandent une connexion avec le
+  mot de passe.
+- **Mise à jour depuis l'interface : jamais vers une version plus ancienne**
+  (Debian, Proxmox) : l'installeur d'une ancienne version, avec ses défauts
+  corrigés depuis, pouvait être relancé avec les droits root. Un retour en
+  arrière se fait en root dans un terminal
+  (`rustnvr-update --version v2026.12.02`).
+- **Une connexion ouverte se ferme avec ce qui l'a ouverte** : le direct
+  (WebRTC compris), l'état en temps réel et « Parler » s'arrêtent en
+  quelques secondes après une déconnexion, un jeton révoqué ou un mot de
+  passe changé, et si les droits ne peuvent plus être lus.
+- **Comptes lecteurs** : les réglages de l'IA (plaques connues et leur
+  propriétaire, adresse du serveur) sont réservés aux administrateurs, et un
+  lecteur limité à certaines caméras ne voit plus les trajets des autres. La
+  liste « Plaque connue » d'Événements n'est donc plus proposée aux
+  lecteurs ; la recherche par plaque reste.
 - **Un compte lecteur ne reçoit plus l'adresse des caméras** : la liste des
   caméras (API et mises à jour en direct) donnait à tous les comptes, lecteurs
   et jetons en lecture seule compris, l'adresse RTSP complète d'une caméra
@@ -262,6 +569,14 @@ précautions) sont sur la page de chaque
   tracing-subscriber 0.3.24, object_store 0.14.3, tract-onnx 0.23.12,
   zip 9.10.0, tar 0.4.47, zune-jpeg 0.5.17, vite 8.4.4, TypeScript 7.1.2.
   Proposées par Dependabot (PR GitHub #45, #46, #48, #49 et #50).
+- Bibliothèques mises à jour une seconde fois (29/12) : tokio 1.55.1,
+  russh 0.67.1 (envoi SFTP ; sa bibliothèque RSA est désormais la version
+  corrigée), str0m 0.26.0 (WebRTC), anthropic 0.5.0, quick-xml 0.43.0,
+  h264-reader 0.10.0, vite 8.4.6, lucide-react 1.96.0.
+- **Lecture des caméras (retina 0.4.23)** : en H.265, plus d'images en
+  double horodatage avec la Tapo C560WS, et les flux à plusieurs couches
+  temporelles sont mieux lus. Les corrections de RustNVR (Tapo C200 v2,
+  paquets invalides, adresses jamais écrites dans le journal) sont gardées.
 
 ## 2026.12.02 (2026-12-15)
 

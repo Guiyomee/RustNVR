@@ -457,6 +457,61 @@ avec tract (image Docker), mêmes plaques lues avec les deux.
 ⚠ Pas encore essayé sur de vraies caméras : de nuit (infrarouge, reflets
 de la plaque), en mouvement et de biais, la lecture sera moins bonne.
 
+## Reconnaissance de visages *(expérimental, #47)*
+
+But : distinguer **connu / inconnu** pour des automatisations (membre de la
+famille vs inconnu à la porte). Conception complète : CONCEPTION_VISAGES.md
+(interne).
+
+**Enrôler.** La page **« Visages »** (administrateurs) parcourt les images
+**déjà conservées** par la reconnaissance d'objets (`.captures/`, voir
+« Rejouer l'IA ») sur une période choisie, détecte les visages, calcule leur
+empreinte, **regroupe** les visages qui se ressemblent et les présente pour
+qu'on les nomme et les **enregistre** comme personnes (noms + empreintes en
+base, vignettes sous `.faces/`). On peut voir et retirer les visages d'une
+personne, la renommer, la supprimer.
+
+**Reconnaître en direct** *(après la 2027.01.01, à activer dans Paramètres →
+Intelligence artificielle, une fois les modèles téléchargés et au moins une
+personne enregistrée).* Quand la reconnaissance d'objets trouve une **personne**
+sur l'image d'un événement, RustNVR cherche les visages, les compare aux
+personnes enrôlées (au plus proche, sur plusieurs images de l'événement) et
+**étiquette l'événement** avec le nom reconnu (badge sur la carte de
+l'événement, filtre « personne » sur la page Événements). Sur un événement, un
+bouton permet d'**effacer** ou de **réattribuer** le nom. L'enregistrement
+vidéo n'en dépend jamais.
+
+**Notifier.** À la fin d'un événement, l'identité part vers **MQTT / Home
+Assistant** (un capteur par personne + « Visage inconnu », voir docs/MQTT.md) et
+vers un **webhook « Visage reconnu »** (Paramètres → Webhooks), pour les
+automatisations « si Julie rentre… » / « un inconnu à la porte ». Les personnes
+enrôlées sont incluses dans la **sauvegarde chiffrée** (biométrique protégé).
+
+**Deux modèles, sur le processeur**, téléchargés une fois comme YOLOX
+(Paramètres → Intelligence artificielle), jamais embarqués :
+
+| Rôle | Modèle | Licence | Taille |
+|---|---|---|---|
+| Détection du visage | **YuNet** (`face_detector`) | BSD-3-Clause (YuNet / libfacedetection) | ≈ 227 Ko |
+| Empreinte (vecteur 128-d) | **SFace** (`face_recognizer`) | Apache-2.0 (OpenCV Zoo) | ≈ 37 Mo |
+
+Les `.onnx` viennent de l'**OpenCV Zoo** (miroir Hugging Face `opencv/…`, URL
+figée sur un commit, vérifiée par SHA-256). Détection puis empreinte tournent
+sur le CPU (≈ 22 ms + ≈ 6 ms par visage sur un cœur) ; la comparaison est une
+distance cosinus (seuil 0,363), le regroupement un algorithme glouton par
+similarité, sans dépendance.
+
+**Transparence (donnée biométrique).** Une empreinte de visage est une donnée
+biométrique : la fonction est **désactivée par défaut** (tant que les modèles
+ne sont pas téléchargés) et rien ne sort du serveur. Le jeu d'entraînement de
+**SFace** contient **MS-Celeb-1M** (jeu d'images retiré depuis, collecté sans
+consentement) : comme tout l'écosystème du domaine (Frigate, DeepFace, immich,
+CompreFace…). RustNVR **ne télécharge que les poids** du modèle et **ne
+redistribue aucun jeu de données** — exactement comme pour les modèles d'objets.
+YuNet, lui, est entraîné sur WIDER Face. C'est un choix pragmatique assumé,
+faute d'ONNX prêt à l'emploi sur un jeu « propre » (voir CONCEPTION_VISAGES.md
+§ 5.1).
+
 ## Rejouer l'IA sur de vraies images
 
 Paramètres → Intelligence artificielle → « Garder les images analysées » :
@@ -769,7 +824,8 @@ jeton en lecture seule reste en lecture, et ne voit que ses caméras. Chaque
 outil peut aussi être désactivé un par un. Comptes, mots de passe, jetons,
 sauvegardes, mises à jour, arrêt, ajout ou suppression de caméras et de
 stockages, et secrets ne sont **jamais** proposés. Les plaques
-d'immatriculation ne sont données qu'au niveau Administration. Les actions
+d'immatriculation et le nom des personnes reconnues ne sont donnés qu'au
+niveau Administration. Les actions
 sont notées au journal d'activité (`mcp:<outil>`) et listées dans l'onglet.
 
 **Se connecter** : créez un jeton d'API (Paramètres → Utilisateurs → Jetons ;
@@ -822,8 +878,9 @@ vidéos ne passent jamais par MCP : `export_clip` renvoie un lien qui demande
 le jeton. `list_cameras` et `get_camera` ne donnent jamais l'adresse, les
 URL ni l'utilisateur d'une caméra. `update_camera_motion` demande
 `confirm: true` pour toucher aux masques de confidentialité, couper les
-notifications ou activer la suppression des événements et vidéos sans objet
-reconnu. **Prudence au niveau Administration** : les noms de caméras, de
+notifications, activer la suppression des événements et vidéos sans objet
+reconnu ou envoyer des images au modèle de vision ; `set_ai_settings` le
+demande pour activer la reconnaissance de visages. **Prudence au niveau Administration** : les noms de caméras, de
 zones et de lignes et les lignes du journal arrivent à l'assistant ; qui
 peut les écrire pourrait y glisser des consignes. Ne connectez qu'un
 assistant de confiance et relisez ce qu'il propose avant de confirmer.

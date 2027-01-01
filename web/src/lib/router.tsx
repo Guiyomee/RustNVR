@@ -3,6 +3,7 @@
 
 import { useSyncExternalStore, type AnchorHTMLAttributes, type MouseEvent, type ReactNode } from 'react'
 import { BASE_PATH } from './build'
+import { IN_WINDOW } from './desktop'
 import { leave } from './unsaved'
 
 const listeners = new Set<() => void>()
@@ -23,11 +24,23 @@ function snapshot(): string {
   return path + window.location.search
 }
 
+/**
+ * Desktop mode: takes the links that open a window instead of replacing the
+ * page; answers false for those that stay in the page.
+ */
+let opener: ((to: string) => boolean) | null = null
+
+export function setOpener(open: ((to: string) => boolean) | null): void {
+  opener = open
+}
+
 /** Goes to `to`, after asking when a form holds unsaved changes. */
 export function navigate(to: string, opts: { replace?: boolean } = {}): void {
+  if (!opts.replace && opener?.(to)) return
   if (to === snapshot()) return
   leave(() => {
-    if (opts.replace) window.history.replaceState(null, '', BASE_PATH + to)
+    // The windows of the desktop share one history: they add nothing to it.
+    if (opts.replace || IN_WINDOW) window.history.replaceState(null, '', BASE_PATH + to)
     else window.history.pushState(null, '', BASE_PATH + to)
     listeners.forEach((l) => l())
     if (!opts.replace) window.scrollTo(0, 0)

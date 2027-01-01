@@ -51,15 +51,27 @@ fn entity(name: &str) -> Option<char> {
     }
 }
 
-/// The root element of `xml`, `None` if it is not well-formed.
+/// Maximum element nesting accepted by [`parse`]. A hostile camera can reply
+/// with a deeply-nested SOAP document; without a bound the recursive
+/// traversals ([`Element::find`], [`Element::find_all`]) would overflow the
+/// stack. ONVIF answers are shallow, so this is far above any real document.
+const MAX_DEPTH: usize = 256;
+
+/// The root element of `xml`, `None` if it is not well-formed or nested
+/// deeper than [`MAX_DEPTH`].
 pub(crate) fn parse(xml: &str) -> Option<Element> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
-    // stack[0] holds the root once read.
+    // stack[0] holds the root once read, so nesting depth is `stack.len() - 1`.
     let mut stack = vec![Element::default()];
     loop {
         match reader.read_event().ok()? {
-            Event::Start(e) => stack.push(start(&e)),
+            Event::Start(e) => {
+                if stack.len() > MAX_DEPTH {
+                    return None;
+                }
+                stack.push(start(&e));
+            }
             Event::Empty(e) => {
                 let el = start(&e);
                 stack.last_mut()?.children.push(el);
@@ -163,5 +175,17 @@ mod tests {
         assert!(parse("<a><b></a>").is_none());
         assert_eq!(entity("#233"), Some('é'));
         assert_eq!(escape("a<b&\"c\""), "a&lt;b&amp;&quot;c&quot;");
+    }
+
+    #[test]
+    fn rejects_documents_nested_beyond_the_limit() {
+        // Deeply-nested hostile document: it must be rejected cleanly instead
+        // of overflowing the stack.
+        let deep = "<a>".repeat(MAX_DEPTH + 100) + &"</a>".repeat(MAX_DEPTH + 100);
+        assert!(parse(&deep).is_none());
+
+        // A document just within the limit still parses.
+        let ok = "<a>".repeat(MAX_DEPTH) + &"</a>".repeat(MAX_DEPTH);
+        assert!(parse(&ok).is_some());
     }
 }

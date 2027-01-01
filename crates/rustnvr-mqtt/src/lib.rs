@@ -206,9 +206,12 @@ fn counts_of(counters: &[Counter], e: &DetectionEvent, keep: bool) -> Option<Vec
 /// Whether the text of `key` in the translation files of the interface is
 /// used by the server: names of the Home Assistant entities
 /// (`homeAssistant.*`) and of the recognized objects (`objects.*`,
-/// `common.person`).
+/// `common.person`), messages of the notifications (`notifications.*`).
 pub fn server_text(key: &str) -> bool {
-    key.starts_with("homeAssistant.") || key.starts_with("objects.") || key == "common.person"
+    ["homeAssistant.", "objects.", "notifications."]
+        .iter()
+        .any(|area| key.starts_with(area))
+        || key == "common.person"
 }
 
 /// Longest text said through a loudspeaker (`sound/say`), in characters.
@@ -426,6 +429,13 @@ pub trait NvrView: Send + Sync + 'static {
     /// Says `text` through the loudspeaker of `camera`, by the text to
     /// speech (command from MQTT).
     fn say(&self, camera: CameraId, text: String) -> BoxFuture<'_, Result<(), String>>;
+    /// The enrolled people for live face recognition: `(id, name)`, so MQTT
+    /// can announce one binary sensor per person. Empty when the feature is
+    /// off or nobody is enrolled.
+    fn people(&self) -> BoxFuture<'_, Vec<(i64, String)>>;
+    /// Identifiers of everyone ever enrolled, removed since or not: the
+    /// broker may still keep the sensors of those not in [`Self::people`].
+    fn known_people(&self) -> BoxFuture<'_, Vec<i64>>;
 }
 
 /// Resolved connection settings.
@@ -582,6 +592,7 @@ pub fn spawn_mqtt(
         objects_on: HashSet::new(),
         clips_making: HashMap::new(),
         person_counts: HashMap::new(),
+        announced_people: HashSet::new(),
         dropped: 0,
     };
     MqttHandle {
@@ -939,6 +950,8 @@ struct Client {
     /// Cameras whose message selector is announced: their sounds, and the
     /// name of the one chosen.
     sounds: HashMap<CameraId, (Vec<SoundView>, String)>,
+    /// Enrolled people whose face binary sensor is announced (by id).
+    announced_people: HashSet<i64>,
     /// Messages dropped because the queue was full (logged once per burst).
     dropped: u64,
 }
@@ -1172,6 +1185,54 @@ impl Client {
         );
         self.publish(topic, true, payload);
         self.ptz_announced.insert(c.id.clone());
+    }
+
+    /// Announces one Home Assistant binary sensor per enrolled person (plus the
+    /// "unknown face" one), and removes the sensors of people no longer
+    /// enrolled. Called at connect and whenever the enrolment changes.
+    async fn publish_people(&mut self) {
+        let people = self.view.people().await;
+        let wanted: HashSet<i64> = people.iter().map(|(id, _)| *id).collect();
+        let prefix = self.settings.discovery_prefix.clone();
+        // Remove the sensors of people gone since last time.
+        let gone: Vec<i64> = self
+            .announced_people
+            .iter()
+            .filter(|id| !wanted.contains(id))
+            .copied()
+            .collect();
+        for id in gone {
+            if let Some(prefix) = &prefix {
+                let topic = discovery::face_config_topic(prefix, &self.settings.client_id, id);
+                self.publish(topic, true, Vec::new());
+            }
+            // Clear the retained state and attributes too.
+            self.publish(
+                self.topics.system(&format!("face/person/{id}")),
+                true,
+                Vec::new(),
+            );
+            self.publish(
+                self.topics.system(&format!("face/person/{id}/last")),
+                true,
+                Vec::new(),
+            );
+            self.announced_people.remove(&id);
+        }
+        // Announce the current people (and the unknown sensor). Only when
+        // discovery is on; the state topics are published on recognition.
+        if let Some(prefix) = &prefix {
+            for (topic, payload) in discovery::face_configs(
+                prefix,
+                &self.settings.client_id,
+                &self.topics,
+                &self.settings.names,
+                &people,
+            ) {
+                self.publish(topic, true, payload);
+            }
+        }
+        self.announced_people = wanted;
     }
 
     /// Announces the presence lines of `c` with their counts, and removes
@@ -1536,6 +1597,11 @@ impl Client {
         }
         self.sync_cameras(true).await;
         self.publish_system().await;
+        // The sensors of the people enrolled are published again (a fresh
+        // broker may have lost them), and those of anyone removed while
+        // RustNVR or MQTT was off are cleared.
+        self.announced_people.extend(self.view.known_people().await);
+        self.publish_people().await;
         for command in [
             "motion_detection/set",
             "audio/set",
@@ -1798,6 +1864,50 @@ impl Client {
                 let topic = self.topics.system("journey");
                 self.publish(topic, false, journey_json(&j).to_string());
             }
+            // A face recognized at the end of an event: set the matching
+            // binary sensor ON (Home Assistant turns it off after `off_delay`)
+            // and publish the details as JSON attributes.
+            NvrEvent::Face {
+                camera,
+                event_id,
+                person,
+                name,
+                score,
+                at_ms,
+            } => {
+                match person {
+                    Some(id) => {
+                        let last = serde_json::json!({
+                            "name": name,
+                            "camera": camera,
+                            "event_id": event_id,
+                            "score": score,
+                            "at_ms": at_ms,
+                        });
+                        self.publish(
+                            self.topics.system(&format!("face/person/{id}/last")),
+                            true,
+                            last.to_string(),
+                        );
+                        self.publish(
+                            self.topics.system(&format!("face/person/{id}")),
+                            true,
+                            "ON",
+                        );
+                    }
+                    None => {
+                        let last = serde_json::json!({
+                            "camera": camera,
+                            "event_id": event_id,
+                            "score": score,
+                            "at_ms": at_ms,
+                        });
+                        self.publish(self.topics.system("face/unknown/last"), true, last.to_string());
+                        self.publish(self.topics.system("face/unknown"), true, "ON");
+                    }
+                }
+            }
+            NvrEvent::FacesChanged => self.publish_people().await,
             NvrEvent::StreamState { .. }
             | NvrEvent::SegmentFinished(_)
             | NvrEvent::RecorderError { .. }
@@ -1947,6 +2057,8 @@ mod tests {
             }],
             journey: None,
             description: None,
+            person: None,
+            person_score: None,
         };
         // Values, not text: the key order of serde_json depends on its
         // features (`preserve_order`, enabled by the Claude SDK).
@@ -2160,6 +2272,8 @@ mod tests {
             ],
             journey: None,
             description: None,
+            person: None,
+            person_score: None,
         };
         // A dog the camera reports itself is not counted (no box, no zone).
         assert_eq!(counts_of(&counters, &e, false), Some(vec![2, 1, 0]));

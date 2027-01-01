@@ -1254,7 +1254,8 @@ pub enum WebhookEvent {
     Ai,
     /// The video clip of an ended event is ready (`[mqtt.clips]`), with its
     /// address. JSON webhooks only (Discord, ntfy and Telegram send their
-    /// own clip). Limited by cameras and objects.
+    /// own clip, whose message is the one chosen for this kind). Limited by
+    /// cameras and objects.
     Clip,
     /// A video of a time-lapse rule is ready, with its address. JSON
     /// webhooks only. Limited by cameras, not by objects.
@@ -1263,6 +1264,10 @@ pub enum WebhookEvent {
     /// with the picture the model was given. Limited by cameras and
     /// objects.
     Description,
+    /// A face was recognized during an event (live face recognition, issue
+    /// #47): a known person, or an unknown face. Limited by cameras, not by
+    /// objects. Honours the camera's « Notifications » switch.
+    Face,
 }
 
 fn default_webhook_events() -> Vec<WebhookEvent> {
@@ -1369,6 +1374,11 @@ pub struct WebhookConfig {
     /// too, once its recording is finished (about a minute later).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clip: bool,
+    /// With `clip`: the video alone, without the messages before it (motion,
+    /// objects, end of the event). An event whose video cannot be made or
+    /// sent is still told, by its message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clip_only: bool,
     /// Journeys between cameras: the first camera of a journey is called as
     /// usual, the next ones are not, and one message sums the journey up at
     /// its end (with its video when `clip`).
@@ -1915,6 +1925,12 @@ pub struct AiConfig {
     /// (`MotionSettings::vision`). `None` (default): off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vision: Option<VisionConfig>,
+    /// Recognize enrolled faces live on event pictures with the built-in face
+    /// recognition (`[ai.faces]`): when a person is recognized, an event is
+    /// labelled with the matched name. Needs the YuNet and SFace models
+    /// (downloaded in Paramètres → Intelligence artificielle) and at least one
+    /// enrolled person. `false` (default): off (biometric, opt-in).
+    pub faces: bool,
 }
 
 /// Who runs the vision language model of [`VisionConfig`].
@@ -2009,6 +2025,44 @@ fn default_vision_keep_alive() -> u32 {
 
 /// Longest custom vision prompt, in characters.
 pub const MAX_VISION_PROMPT: usize = 2000;
+
+/// Recommended prefix for an object-recognition `api_key_env` name entered
+/// through the API. A namespaced name cannot collide with a server variable,
+/// so it is always accepted; the API layer uses [`ai_key_env_format_ok`] to
+/// recognize it. Configuration files are trusted and are not held to this.
+pub const AI_KEY_ENV_PREFIX: &str = "RUSTNVR_AI_";
+
+/// Environment variables the server uses for its own secrets. They must never
+/// be read on behalf of a name supplied through the API, whatever the field,
+/// so that no server secret can be sent to a caller-supplied address.
+const RESERVED_SECRET_ENV: [&str; 3] = [
+    crate::sealed::KEY_ENV,
+    crate::sealed::KEY_FILE_ENV,
+    // Token the MCP bridge reads (see `rustnvr-app` `main.rs`).
+    "RUSTNVR_TOKEN",
+];
+
+/// Whether `name` is one of the server's own secret variables
+/// ([`RESERVED_SECRET_ENV`]), which the API must never resolve.
+pub fn is_reserved_secret_env(name: &str) -> bool {
+    RESERVED_SECRET_ENV
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(name.trim()))
+}
+
+/// Whether `name` is a well-formed object-recognition key variable: it begins
+/// with [`AI_KEY_ENV_PREFIX`] and uses only upper-case letters, digits and
+/// `_`. Such a name is safe to accept from the API because it cannot name a
+/// server variable; other names are accepted only when they match the stored
+/// configuration (handled by the API layer).
+pub fn ai_key_env_format_ok(name: &str) -> bool {
+    let name = name.trim();
+    name.len() > AI_KEY_ENV_PREFIX.len()
+        && name.starts_with(AI_KEY_ENV_PREFIX)
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
 
 impl VisionConfig {
     /// Address of the service: `url`, else the provider's usual one.
@@ -2191,6 +2245,7 @@ impl Default for AiConfig {
             night: None,
             known_plates: Vec::new(),
             vision: None,
+            faces: false,
         }
     }
 }
@@ -3603,6 +3658,29 @@ main = { url = \"rtsp://x/b\" }
     }
 
     #[test]
+    fn reserved_and_well_formed_env_names() {
+        for reserved in [
+            "RUSTNVR_SECRET_KEY",
+            "RUSTNVR_SECRET_KEY_FILE",
+            "RUSTNVR_TOKEN",
+        ] {
+            assert!(is_reserved_secret_env(reserved), "{reserved}");
+            assert!(!ai_key_env_format_ok(reserved), "{reserved}");
+        }
+        assert!(ai_key_env_format_ok("RUSTNVR_AI_KEY"));
+        assert!(ai_key_env_format_ok("RUSTNVR_AI_VISION_KEY"));
+        for other in [
+            "RUSTNVR_AI_",
+            "HOME",
+            "rustnvr_ai_key",
+            "RUSTNVR_VISION_KEY",
+        ] {
+            assert!(!ai_key_env_format_ok(other), "{other}");
+            assert!(!is_reserved_secret_env(other), "{other}");
+        }
+    }
+
+    #[test]
     fn the_device_is_auto_unless_chosen() {
         let dir = tempfile::tempdir().expect("dir");
         let model = dir.path().join("yolox_s.onnx");
@@ -3972,6 +4050,7 @@ mod webhook_tests {
             cooldown_minutes: 0,
             schedule: Vec::new(),
             clip: false,
+            clip_only: false,
             journeys: false,
         }
     }

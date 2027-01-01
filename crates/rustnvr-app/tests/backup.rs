@@ -49,6 +49,8 @@ async fn backup_preview_and_partial_restore() {
     let nvr = Nvr::start(&config, event_bus(64)).await.unwrap();
     let addr = nvr.web_addr().unwrap();
 
+    // The storage is checked just after the start: the thumbnails go there.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     let (status, caps) = json(addr, "GET", "/api/v1/capabilities", "").await;
     assert_eq!((status, caps["backup"].as_bool()), (200, Some(true)));
 
@@ -123,5 +125,60 @@ async fn backup_preview_and_partial_restore() {
             .0,
         400
     );
+
+    // Without any account, a page whose domain points here is not served.
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    s.write_all(b"GET /api/v1/cameras HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut answer = String::new();
+    s.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+
+    // Many reference faces: far more than the usual few kilobytes, yet read
+    // and restored.
+    let sealed = rustnvr_app::backup::open(&file, "phrase-de-test").unwrap();
+    let face = |n: i64| rustnvr_app::backup::BackupFace {
+        embedding: vec![0.123_456_7; 128],
+        thumbnail_b64: "A".repeat(12_000),
+        camera: "jardin".into(),
+        day: "2027-01-01".into(),
+        file: format!("{n}.jpg"),
+        at_ms: n,
+    };
+    let many = rustnvr_app::backup::Backup {
+        people: Some(vec![rustnvr_app::backup::BackupPerson {
+            name: "Julie".into(),
+            created_ms: 1,
+            faces: (0..300).map(face).collect(),
+        }]),
+        ..sealed
+    };
+    let large = rustnvr_app::backup::seal(&many, "phrase-de-test").unwrap();
+    assert!(large.len() > 3 * 1024 * 1024, "{}", large.len());
+    let data = base64::engine::general_purpose::STANDARD.encode(&large);
+    let inspect = format!(r#"{{"data":"{data}","passphrase":"phrase-de-test"}}"#);
+    let (status, p) = json(addr, "POST", "/api/v1/backup/inspect", &inspect).await;
+    assert_eq!(status, 200, "{p}");
+    let restore =
+        format!(r#"{{"data":"{data}","passphrase":"phrase-de-test","files":[],"motion":true}}"#);
+    let (status, r) = json(addr, "POST", "/api/v1/backup/restore", &restore).await;
+    assert_eq!(status, 200, "{r}");
+    let (status, people) = json(addr, "GET", "/api/v1/ai/faces/people", "").await;
+    assert_eq!(status, 200, "{people}");
+    assert!(people.to_string().contains("Julie"), "{people}");
+    assert!(people.to_string().contains("300"), "{people}");
+
+    // Removed: their thumbnail files too.
+    let files = || std::fs::read_dir(dir.path().join("rec/.faces")).map_or(0, Iterator::count);
+    let id = people[0]["id"].as_i64().unwrap();
+    let path = format!("/api/v1/ai/faces/people/{id}?forget_events=true");
+    let (status, r) = json(addr, "DELETE", &path, "").await;
+    assert_eq!(status, 200, "{r}");
+    assert_eq!(r["events_cleared"], 0, "{r}");
+    assert_eq!(r["thumbnails_left"], 0, "{r}");
+    assert_eq!(files(), 0);
+    let (_, people) = json(addr, "GET", "/api/v1/ai/faces/people", "").await;
+    assert_eq!(people.as_array().map(Vec::len), Some(0));
     nvr.shutdown().await;
 }

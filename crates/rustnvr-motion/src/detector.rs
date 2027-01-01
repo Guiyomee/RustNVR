@@ -22,6 +22,17 @@ const STILL_PIXEL_THRESHOLD: u8 = 6;
 const LIGHTING_CHANGE_RATIO: f32 = 0.6;
 /// Pixel difference used for the lighting change test.
 const LIGHTING_PIXEL_THRESHOLD: u8 = 25;
+/// When the whole view changes at once, this tells a camera that was moved
+/// (its structure, the edges, changed) from a lighting change (day/night,
+/// a cloud, auto exposure: the same scene, only brighter or darker). It is
+/// the Pearson correlation between the background and the new picture:
+/// lighting keeps it high (edges still line up), a move breaks it. Below
+/// this, the view is taken for a different scene.
+const MOVE_CORRELATION_MAX: f32 = 0.5;
+/// The broken-structure state must last this long before the camera is
+/// reported moved, so a large object passing close to the lens, or a hand
+/// over it, does not raise it.
+const MOVE_SECONDS: f32 = 3.0;
 /// With `ignore_specks`, smallest patch of changed pixels that counts, as a
 /// share of the picture: 64 pixels of a 320×180 picture. Measured on night
 /// recordings: the specks of a pile of branches by the lens no longer make
@@ -66,6 +77,10 @@ pub struct Analysis {
     /// camera's clock are left out ([`motion_area`]). The AI looks there
     /// more closely when nothing it recognized covers it.
     pub area: Option<[f32; 4]>,
+    /// Change in the "camera moved" state, when it changes: `Some(true)` once
+    /// the view has been found moved (structure broken and lasting), and
+    /// `Some(false)` once it settles back. `None` means no change.
+    pub moved: Option<bool>,
 }
 
 /// Side, in pixels of the analysed picture, of the square cells in which
@@ -159,6 +174,19 @@ pub struct Detector {
     mask: Vec<u8>,
     /// Pixels still to visit while measuring a patch.
     stack: Vec<u32>,
+    /// Consecutive pictures whose structure stays broken against the view
+    /// held before the change began (a moved camera, not a lighting change).
+    moved_frames: u32,
+    /// `moved_frames` needed before the camera is reported moved.
+    move_needed: u32,
+    /// Whether the camera is currently in the "moved" state (reported, not yet
+    /// settled back): the transitions in and out are what [`Analysis::moved`]
+    /// carries.
+    moved_state: bool,
+    /// The background as it was just before a suspected move began, kept to
+    /// tell a lasting new scene from a brief one (the live background is
+    /// overwritten by the new view at once). `None` while the view is settled.
+    before_move: Option<Vec<f32>>,
 }
 
 /// Changed pixels of `mask` (1 per changed pixel) in patches of at least
@@ -199,6 +227,34 @@ fn large_blobs(
         }
     }
     kept
+}
+
+/// Pearson correlation between the background `bg` and the current picture
+/// `cur` (same length). 1: identical structure up to brightness/contrast (a
+/// lighting change); near 0: unrelated (a different scene, a moved camera).
+/// A flat picture (no variation) gives 0.
+fn correlation(bg: &[f32], cur: &[u8]) -> f32 {
+    let n = bg.len().min(cur.len());
+    if n == 0 {
+        return 0.0;
+    }
+    let (mut sa, mut sb) = (0.0f64, 0.0f64);
+    for i in 0..n {
+        sa += f64::from(bg[i]);
+        sb += f64::from(cur[i]);
+    }
+    let (ma, mb) = (sa / n as f64, sb / n as f64);
+    let (mut cov, mut va, mut vb) = (0.0f64, 0.0f64, 0.0f64);
+    for i in 0..n {
+        let (da, db) = (f64::from(bg[i]) - ma, f64::from(cur[i]) - mb);
+        cov += da * db;
+        va += da * da;
+        vb += db * db;
+    }
+    if va <= 0.0 || vb <= 0.0 {
+        return 0.0;
+    }
+    (cov / (va.sqrt() * vb.sqrt())) as f32
 }
 
 /// Indices of the pixels of a `width`×`height` picture that no privacy mask
@@ -290,6 +346,10 @@ impl Detector {
             },
             mask: vec![0; width * height],
             stack: Vec::new(),
+            moved_frames: 0,
+            move_needed: (fps.max(1) as f32 * MOVE_SECONDS).round().max(1.0) as u32,
+            moved_state: false,
+            before_move: None,
         }
     }
 
@@ -298,6 +358,9 @@ impl Detector {
     pub fn relearn(&mut self) {
         self.background.clear();
         self.previous.clear();
+        self.moved_frames = 0;
+        self.moved_state = false;
+        self.before_move = None;
     }
 
     /// Counts changed pixels only in patches of at least `pixels` touching
@@ -348,15 +411,44 @@ impl Detector {
             })
             .count() as f32
             / self.blurred.len() as f32;
+        // Has the camera been moved? A lighting change (day/night, a cloud,
+        // auto exposure) keeps the structure of the view — edges still line up,
+        // a high correlation; a move breaks it. A whole-view change starts the
+        // watch, keeping the view held just before (`before_move`), because the
+        // live background is overwritten by the new scene at once. The move is
+        // confirmed only once the new scene has stayed uncorrelated with that
+        // held view long enough (`move_needed`), and reported once.
+        let mut out = Analysis::default();
+        if self.before_move.is_none() && lighting > LIGHTING_CHANGE_RATIO {
+            self.before_move = Some(self.background.clone());
+        }
+        if let Some(reference) = &self.before_move {
+            if correlation(reference, &self.blurred) < MOVE_CORRELATION_MAX {
+                self.moved_frames = self.moved_frames.saturating_add(1);
+                if self.moved_frames >= self.move_needed && !self.moved_state {
+                    out.moved = Some(true);
+                    self.moved_state = true;
+                }
+            } else {
+                // Back to the view held before (a brief cover, a passing
+                // object, the light coming back): not, or no longer, a move.
+                if self.moved_state {
+                    out.moved = Some(false);
+                }
+                self.moved_frames = 0;
+                self.moved_state = false;
+                self.before_move = None;
+            }
+        }
+
         if lighting > LIGHTING_CHANGE_RATIO {
             for (b, &c) in self.background.iter_mut().zip(&self.blurred) {
                 *b = f32::from(c);
             }
             self.previous.copy_from_slice(&self.blurred);
-            return Analysis::default();
+            return out;
         }
 
-        let mut out = Analysis::default();
         for (index, zone) in self.zones.iter().enumerate() {
             if zone.pixels.is_empty() {
                 continue;
@@ -616,6 +708,81 @@ mod tests {
         d.process(&picture(None, 0));
         assert!(!d.process(&picture(None, 100)).motion, "global change");
         assert!(!d.process(&picture(None, 100)).motion, "new background");
+    }
+
+    /// A different scene: the whole view changes and its structure too (used
+    /// to stand for a moved camera).
+    fn other_scene() -> Vec<u8> {
+        (0..W * H)
+            .map(|i| (20 + ((i * 31 + i / W * 97) % 180)) as u8)
+            .collect()
+    }
+
+    #[test]
+    fn a_lighting_change_is_not_a_moved_camera() {
+        // 5 fps, so a move needs 15 whole-view frames (MOVE_SECONDS = 3).
+        let mut d = Detector::new(W, H, 5, &settings(Vec::new()));
+        d.process(&picture(None, 0));
+        // The same scene, much brighter, over and over: never a move.
+        for _ in 0..40 {
+            assert_eq!(
+                d.process(&picture(None, 100)).moved,
+                None,
+                "brighter, not moved"
+            );
+        }
+    }
+
+    #[test]
+    fn a_moved_camera_is_reported_once_after_it_lasts() {
+        let mut d = Detector::new(W, H, 5, &settings(Vec::new()));
+        d.process(&picture(None, 0));
+        // A different scene appears and stays: nothing for the first frames,
+        // then one Some(true) once it has lasted (15 frames at 5 fps), and no
+        // more while it stays moved.
+        let mut starts = 0;
+        for i in 0..30 {
+            match d.process(&other_scene()).moved {
+                Some(true) => {
+                    starts += 1;
+                    assert!(i >= 14, "reported too early at frame {i}");
+                }
+                Some(false) => panic!("settled while still on the new scene"),
+                None => {}
+            }
+        }
+        assert_eq!(starts, 1, "a move is reported exactly once");
+    }
+
+    #[test]
+    fn a_moved_camera_clears_when_the_old_view_comes_back() {
+        let mut d = Detector::new(W, H, 5, &settings(Vec::new()));
+        d.process(&picture(None, 0));
+        for _ in 0..20 {
+            d.process(&other_scene());
+        }
+        // The camera is back to its first view: the move state clears once.
+        let mut cleared = 0;
+        for _ in 0..20 {
+            if d.process(&picture(None, 0)).moved == Some(false) {
+                cleared += 1;
+            }
+        }
+        assert_eq!(cleared, 1, "the move clears exactly once");
+    }
+
+    #[test]
+    fn a_passing_object_then_a_settled_view_is_not_a_move() {
+        let mut d = Detector::new(W, H, 5, &settings(Vec::new()));
+        d.process(&picture(None, 0));
+        // A different scene for a few frames (a hand over the lens), under the
+        // 15 needed, then the view settles back: no move reported at all.
+        for _ in 0..10 {
+            assert_eq!(d.process(&other_scene()).moved, None);
+        }
+        for _ in 0..20 {
+            assert_eq!(d.process(&picture(None, 0)).moved, None, "settled, no move");
+        }
     }
 
     #[test]

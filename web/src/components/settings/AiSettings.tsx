@@ -8,6 +8,7 @@ import { useAsync } from '../../hooks/useAsync'
 import { formatBytes, formatPercent } from '../../lib/format'
 import { gpuStatusHelp, gpuStatusLabel } from '../../lib/gpu'
 import { OBJECT_GROUPS, OTHER_OBJECTS, objectLabel } from '../../lib/objects'
+import { Link } from '../../lib/router'
 import type { AiModel, AiSettings as Settings, AiTestResult, AiView, Coral, IntelChip, KnownPlate, NvidiaCard, OnnxDevice, VisionSettings } from '../../types/api'
 import { Button } from '../ui/Button'
 import { Badge } from '../ui/Card'
@@ -42,6 +43,8 @@ interface Form {
   plates: boolean
   /** A closer look at small motion when the whole picture shows nothing. */
   zoom: boolean
+  /** Recognize enrolled faces live on event pictures (`ai.faces`). */
+  faces: boolean
   /** Plates known by their owner. */
   knownPlates: KnownPlate[]
   /** A higher confidence at night. */
@@ -132,6 +135,7 @@ function toForm(s: Settings): Form {
     keepPictures: s.keep_pictures ?? false,
     plates: s.plates ?? false,
     zoom: s.zoom ?? false,
+    faces: s.faces ?? false,
     knownPlates: s.known_plates ?? [],
     night: Boolean(s.night),
     nightScore: s.night?.min_score ?? Math.min(0.95, s.min_score + 0.2),
@@ -153,6 +157,7 @@ function toSettings(f: Form): Settings {
     keep_pictures: f.keepPictures,
     plates: f.plates,
     zoom: f.zoom,
+    faces: f.faces,
     known_plates: f.knownPlates.map((k) => ({ plate: k.plate.trim(), name: k.name.trim() })),
     night: f.night ? { min_score: f.nightScore, when: f.nightVision ? ('night_vision' as const) : ('hours' as const), from: f.nightFrom, to: f.nightTo } : null,
     vision: toVisionSettings(f.vision),
@@ -1171,6 +1176,19 @@ export function AiSettings() {
               known={form.knownPlates}
               onKnown={(k) => set('knownPlates', k)}
             />
+          )}
+
+          {v.onnx_available && v.face_models && v.face_models.length > 0 && v.face_models.every((m) => m.downloaded) && (
+            <label className="flex max-w-xl items-start gap-2 text-sm">
+              <input type="checkbox" className="mt-0.5 size-4 accent-accent" checked={form.faces} disabled={disabled} onChange={(e) => set('faces', e.target.checked)} />
+              <span>
+                {t('aiSettings.recognizeFacesLive')}
+                <span className="block text-xs text-muted">
+                  {t('aiSettings.recognizeFacesLiveHelp')}{' '}
+                  <Link to="/visages" className="text-accent hover:underline">{t('faces.title')}</Link>
+                </span>
+              </span>
+            </label>
           )}
 
           <label className="block max-w-xl text-sm">

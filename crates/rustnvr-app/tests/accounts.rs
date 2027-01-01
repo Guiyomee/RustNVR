@@ -1052,6 +1052,179 @@ async fn long_connections_follow_the_camera_rights() {
     nvr.shutdown().await;
 }
 
+/// Waits for the close frame of a WebSocket; its reason.
+async fn ws_closed(s: &mut TcpStream) -> String {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        assert!(Instant::now() < deadline, "the connection stayed open");
+        match ws_frame(s, Duration::from_secs(12)).await {
+            Some((8, payload)) => {
+                return String::from_utf8_lossy(payload.get(2..).unwrap_or_default()).into_owned();
+            }
+            Some(_) => {}
+            None => panic!("no close frame"),
+        }
+    }
+}
+
+/// Open connections end with what opened them: a token revoked, a session
+/// signed out, a password changed; the others go on. A viewer learns
+/// neither the known plates nor the cameras hidden from it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn open_connections_end_with_their_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = MockServerConfig::new(Fixture::h264());
+    cfg.frame_interval = Duration::from_millis(40);
+    let server = MockRtspServer::start(cfg).await.unwrap();
+    let config_path = dir.path().join("config.toml");
+    let cameras: String = ["jardin", "garage", "salon"]
+        .iter()
+        .map(|id| {
+            format!(
+                "[[cameras]]\nid = \"{id}\"\nmain = {{ url = \"{}\" }}\n",
+                server.url()
+            )
+        })
+        .collect();
+    std::fs::write(
+        &config_path,
+        format!(
+            "[storage]\nrecordings_dir = \"{}\"\n[metrics]\nlog_interval_seconds = 0\n[web]\nlisten = \"127.0.0.1:0\"\nstatic_dir = \"/nonexistent-rustnvr-web\"\n{cameras}",
+            dir.path().join("rec").display()
+        ),
+    )
+    .unwrap();
+    let config = Config::load_with_env(&config_path, |_| None).unwrap();
+    let nvr = Nvr::start(&config, event_bus(256)).await.unwrap();
+    let addr = nvr.web_addr().unwrap();
+    // Open access, before any account.
+    let mut open = ws_open(addr, "/api/v1/ws", "").await.expect("open access");
+    let r = http(
+        addr,
+        "POST",
+        "/api/v1/auth/setup",
+        Some(r#"{"username":"admin","password":"tres-secret-1"}"#),
+        "",
+    )
+    .await;
+    let admin = session_cookie(&r);
+    ws_closed(&mut open).await;
+
+    let r = http(
+        addr,
+        "POST",
+        "/api/v1/users",
+        Some(r#"{"username":"anne","password":"anne-12345","role":"viewer","cameras":["jardin","garage"]}"#),
+        &admin,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.body);
+    let login = || async {
+        let r = http(
+            addr,
+            "POST",
+            "/api/v1/auth/login",
+            Some(r#"{"username":"anne","password":"anne-12345"}"#),
+            "",
+        )
+        .await;
+        session_cookie(&r)
+    };
+    let (tablet, phone) = (login().await, login().await);
+    let r = http(
+        addr,
+        "POST",
+        "/api/v1/auth/tokens",
+        Some(r#"{"name":"Script"}"#),
+        &tablet,
+    )
+    .await;
+    let id = r.body["id"].as_i64().unwrap();
+    let token = format!(
+        "Authorization: Bearer {}\r\n",
+        r.body["token"].as_str().unwrap()
+    );
+
+    // The arrows between the cameras it sees, and no AI settings.
+    let links = r#"{"links":[{"from":"jardin","to":"garage","max_delay_s":30,"both_ways":true},
+        {"from":"garage","to":"salon","max_delay_s":30,"both_ways":true}]}"#;
+    let r = http(
+        addr,
+        "PUT",
+        "/api/v1/journeys/settings",
+        Some(links),
+        &admin,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let r = http(addr, "GET", "/api/v1/journeys/settings", None, &tablet).await;
+    assert_eq!(r.body["links"].as_array().unwrap().len(), 1, "{}", r.body);
+    assert!(!r.body.to_string().contains("salon"), "{}", r.body);
+    let r = http(addr, "GET", "/api/v1/journeys/settings", None, &admin).await;
+    assert_eq!(r.body["links"].as_array().unwrap().len(), 2);
+    for who in [&tablet, &token] {
+        assert_eq!(http(addr, "GET", "/api/v1/ai", None, who).await.status, 403);
+    }
+    assert_eq!(
+        http(addr, "GET", "/api/v1/ai", None, &admin).await.status,
+        200
+    );
+
+    let live = "/api/v1/cameras/jardin/live?stream=main";
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut by_token = loop {
+        if let Some(s) = ws_open(addr, live, &token).await {
+            break s;
+        }
+        assert!(Instant::now() < deadline, "jardin never streamed");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    let mut state_token = ws_open(addr, "/api/v1/ws", &token).await.unwrap();
+    let mut by_tablet = ws_open(addr, live, &tablet).await.unwrap();
+    let mut by_phone = ws_open(addr, live, &phone).await.unwrap();
+    let basic_anne = basic("anne", "anne-12345");
+    let mut by_password = ws_open(addr, live, &basic_anne).await.unwrap();
+
+    // The token revoked: its live view and its state socket only.
+    let path = format!("/api/v1/auth/tokens/{id}");
+    let r = http(addr, "DELETE", &path, None, &tablet).await;
+    assert_eq!(r.status, 204);
+    assert_eq!(
+        ws_closed(&mut by_token).await,
+        "access to this camera withdrawn"
+    );
+    ws_closed(&mut state_token).await;
+
+    // Signed out on the tablet: the phone goes on.
+    let r = http(addr, "POST", "/api/v1/auth/logout", None, &tablet).await;
+    assert!(r.status < 300, "{}", r.status);
+    assert_eq!(
+        ws_closed(&mut by_tablet).await,
+        "access to this camera withdrawn"
+    );
+    for (who, s) in [("phone", &mut by_phone), ("password", &mut by_password)] {
+        let until = Instant::now() + Duration::from_secs(7);
+        while Instant::now() < until {
+            let frame = ws_frame(s, Duration::from_secs(10)).await;
+            assert!(matches!(frame, Some((op, _)) if op != 8), "{who} closed");
+        }
+    }
+
+    // The password changed by the administrator: everything else ends.
+    let r = http(
+        addr,
+        "PUT",
+        "/api/v1/users/anne",
+        Some(r#"{"password":"anne-67890"}"#),
+        &admin,
+    )
+    .await;
+    assert_eq!(r.status, 204, "{}", r.body);
+    ws_closed(&mut by_phone).await;
+    ws_closed(&mut by_password).await;
+    nvr.shutdown().await;
+}
+
 fn unix_now() -> i64 {
     i64::try_from(
         std::time::SystemTime::now()
@@ -1270,6 +1443,85 @@ async fn two_step_login_and_api_tokens() {
         http(addr, "GET", "/api/v1/users", None, &full).await.status,
         403
     );
+    // Faces are biometric: not for a read-only token, even an administrator's.
+    for path in [
+        "/api/v1/ai/faces/people",
+        "/api/v1/ai/faces/people/1",
+        "/api/v1/ai/faces/thumb/1",
+    ] {
+        let r = http(addr, "GET", path, None, &bearer).await;
+        assert_eq!(r.status, 403, "{path}: {}", r.body);
+        for who in [&full, &admin] {
+            let r = http(addr, "GET", path, None, who).await;
+            assert_ne!(r.status, 403, "{path}: {}", r.body);
+        }
+    }
+    // A full token manages the webhooks without ever getting their secrets;
+    // sent back masked, the stored ones are kept.
+    let r = http(addr, "GET", "/api/v1/webhooks", None, &full).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(!r.body.to_string().contains("s3cret"), "{}", r.body);
+    let mut masked = r.body.clone();
+    masked[0]["enabled"] = false.into();
+    masked[1]["name"] = "ntfy maison".into();
+    let body = masked.to_string();
+    let r = http(addr, "PUT", "/api/v1/webhooks", Some(&body), &full).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(!r.body.to_string().contains("s3cret"), "{}", r.body);
+    let r = http(addr, "GET", "/api/v1/webhooks", None, &admin).await;
+    assert_eq!(
+        r.body[0]["url"].as_str(),
+        Some("https://discord.com/api/webhooks/1/s3cret")
+    );
+    assert_eq!(r.body[0]["enabled"].as_bool(), Some(false));
+    assert_eq!(r.body[1]["name"].as_str(), Some("ntfy maison"));
+    assert_eq!(
+        r.body[1]["url"].as_str(),
+        Some("https://ntfy.sh/topic-s3cret")
+    );
+    assert_eq!(r.body[1]["token"].as_str(), Some("tk_s3cret"));
+    // A stored token never follows another address, form or protocol.
+    for (key, value) in [
+        ("url", "https://ailleurs.example/topic"),
+        ("url", "https://ailleurs.example/•••"),
+        ("url", "http://ntfy.sh/•••"),
+        ("kind", "json"),
+    ] {
+        let mut hook = masked[1].clone();
+        hook[key] = value.into();
+        let list = serde_json::Value::Array(vec![hook.clone()]).to_string();
+        for (method, path, body) in [
+            ("PUT", "/api/v1/webhooks", list),
+            ("POST", "/api/v1/webhooks/test", hook.to_string()),
+        ] {
+            let r = http(addr, method, path, Some(&body), &full).await;
+            assert_eq!(r.status, 400, "{path} {key}={value}: {}", r.body);
+            assert!(!r.body.to_string().contains("s3cret"), "{}", r.body);
+        }
+    }
+    // Nor does any token take the backups (every password is in them), put
+    // one back, or install a version.
+    let phrase = r#"{"passphrase":"une-phrase-de-test"}"#;
+    let old = r#"{"version":"v2026.12.01"}"#;
+    for (method, path, body) in [
+        ("POST", "/api/v1/backup", Some(phrase)),
+        ("POST", "/api/v1/backup/inspect", Some("{}")),
+        ("POST", "/api/v1/backup/restore", Some("{}")),
+        ("GET", "/api/v1/backup/auto", None),
+        ("POST", "/api/v1/backup/auto/run", None),
+        ("POST", "/api/v1/updates/install", Some(old)),
+    ] {
+        for (who, token) in [("full", &full), ("read-only", &bearer)] {
+            let r = http(addr, method, path, body, token).await;
+            assert_eq!(r.status, 403, "{who} token on {path}: {}", r.body);
+        }
+    }
+    let r = http(addr, "POST", "/api/v1/backup", Some(phrase), &admin).await;
+    assert_eq!(r.status, 200, "the administrator still can");
+    // Never back to an older version, even for the administrator.
+    let r = http(addr, "POST", "/api/v1/updates/install", Some(old), &admin).await;
+    assert_eq!(r.status, 400);
+    assert!(r.body.to_string().contains("plus ancienne"), "{}", r.body);
     // Listed without their secret, with their last use; revoked.
     let r = http(addr, "GET", "/api/v1/auth/tokens", None, &admin).await;
     let list = r.body.as_array().unwrap();
@@ -1314,5 +1566,445 @@ async fn two_step_login_and_api_tokens() {
     .await;
     assert_eq!(r.status, 204);
     assert_eq!(login(None).await.status, 200);
+    nvr.shutdown().await;
+}
+
+/// Logs `user` in; its session cookie.
+async fn sign_in(addr: SocketAddr, user: &str, password: &str) -> String {
+    let body = format!(r#"{{"username":"{user}","password":"{password}"}}"#);
+    let r = http(addr, "POST", "/api/v1/auth/login", Some(&body), "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    session_cookie(&r)
+}
+
+/// Creates an API token of the account of `session`; its header.
+async fn api_token(addr: SocketAddr, session: &str) -> String {
+    let body = r#"{"name":"Home Assistant"}"#;
+    let r = http(addr, "POST", "/api/v1/auth/tokens", Some(body), session).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    format!(
+        "Authorization: Bearer {}\r\n",
+        r.body["token"].as_str().unwrap()
+    )
+}
+
+/// Status of a plain request with these credentials.
+async fn access(addr: SocketAddr, credentials: &str) -> u16 {
+    http(addr, "GET", "/api/v1/cameras", None, credentials)
+        .await
+        .status
+}
+
+/// A new password, one's own or set by an administrator, revokes the API
+/// tokens of that account only, unless asked to keep them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_password_revokes_the_api_tokens() {
+    let dir = tempfile::tempdir().unwrap();
+    let (nvr, addr, admin, _) = admin_and_viewer(dir.path()).await;
+    let r = http(
+        addr,
+        "POST",
+        "/api/v1/users",
+        Some(r#"{"username":"anne","password":"anne-pass-1","role":"viewer"}"#),
+        &admin,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.body);
+    let admin_token = api_token(addr, &admin).await;
+    let anne = sign_in(addr, "anne", "anne-pass-1").await;
+    let token = api_token(addr, &anne).await;
+    assert_eq!(access(addr, &token).await, 200);
+
+    // A refused change touches nothing.
+    let own = "/api/v1/auth/password";
+    let wrong = r#"{"current":"mauvais-mot","new":"anne-pass-2"}"#;
+    assert_eq!(http(addr, "PUT", own, Some(wrong), &anne).await.status, 403);
+    assert_eq!(access(addr, &token).await, 200);
+
+    // Her own password, asking to keep the tokens: the sessions only end.
+    let keep = r#"{"current":"anne-pass-1","new":"anne-pass-2","revoke_tokens":false}"#;
+    assert_eq!(http(addr, "PUT", own, Some(keep), &anne).await.status, 204);
+    assert_eq!(access(addr, &anne).await, 401);
+    assert_eq!(access(addr, &token).await, 200);
+
+    // By default, the tokens are revoked.
+    let anne = sign_in(addr, "anne", "anne-pass-2").await;
+    let default = r#"{"current":"anne-pass-2","new":"anne-pass-3"}"#;
+    assert_eq!(
+        http(addr, "PUT", own, Some(default), &anne).await.status,
+        204
+    );
+    assert_eq!(access(addr, &token).await, 401);
+
+    // By the administrator. Without a new password no token is touched,
+    // even when asked to revoke them.
+    let anne = sign_in(addr, "anne", "anne-pass-3").await;
+    let token = api_token(addr, &anne).await;
+    for (change, expected) in [
+        (r#"{"talk":true}"#, 200),
+        (r#"{"cameras":null,"revoke_tokens":true}"#, 200),
+        (r#"{"role":"viewer"}"#, 200),
+        (r#"{"password":"anne-pass-4","revoke_tokens":false}"#, 200),
+        (r#"{"password":"anne-pass-5"}"#, 401),
+    ] {
+        let r = http(addr, "PUT", "/api/v1/users/anne", Some(change), &admin).await;
+        assert_eq!(r.status, 204, "{change}: {}", r.body);
+        assert_eq!(access(addr, &token).await, expected, "{change}");
+    }
+
+    // The other account kept its token and its session throughout.
+    assert_eq!(access(addr, &admin_token).await, 200);
+    assert_eq!(access(addr, &admin).await, 200);
+    nvr.shutdown().await;
+}
+
+const PASSWORD: &str = "/api/v1/auth/password";
+const TOTP_SETUP: &str = "/api/v1/auth/totp/setup";
+const TOTP_ENABLE: &str = "/api/v1/auth/totp/enable";
+const TOTP_DISABLE: &str = "/api/v1/auth/totp/disable";
+
+/// Turns the two-step login of `session` on; the status of the answer.
+async fn turn_totp_on(addr: SocketAddr, session: &str) -> u16 {
+    let r = http(addr, "POST", TOTP_SETUP, None, session).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let secret = r.body["secret"].as_str().unwrap();
+    let code = rustnvr_api::totp::code_at(secret, unix_now()).unwrap();
+    let body = format!(r#"{{"code":"{code}"}}"#);
+    http(addr, "POST", TOTP_ENABLE, Some(&body), session)
+        .await
+        .status
+}
+
+/// A session cannot be used to guess the password of its account: the
+/// routes asking for it wait after five wrong ones, all together. The owner
+/// still signs in, from the same address too, and changes the password.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_cannot_guess_the_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let (nvr, addr, _, stolen) = admin_and_viewer(dir.path()).await;
+    let wrong_change = r#"{"current":"mauvais-mot","new":"lecteur-456"}"#;
+    let right_change = r#"{"current":"lecteur-123","new":"lecteur-456"}"#;
+    let wrong = r#"{"password":"mauvais-mot"}"#;
+    let right = r#"{"password":"lecteur-123"}"#;
+
+    // Below the limit, the right password works and clears the count.
+    for _ in 0..2 {
+        for _ in 0..4 {
+            let r = http(addr, "POST", TOTP_DISABLE, Some(wrong), &stolen).await;
+            assert_eq!(r.status, 403, "{}", r.body);
+        }
+        let r = http(addr, "POST", TOTP_DISABLE, Some(right), &stolen).await;
+        assert_eq!(r.status, 204, "{}", r.body);
+    }
+
+    // Five wrong ones over both routes. A right code in between, for a setup
+    // the thief started, clears nothing.
+    for _ in 0..3 {
+        let r = http(addr, "PUT", PASSWORD, Some(wrong_change), &stolen).await;
+        assert_eq!(r.status, 403, "{}", r.body);
+    }
+    assert_eq!(turn_totp_on(addr, &stolen).await, 200);
+    for _ in 0..2 {
+        let r = http(addr, "POST", TOTP_DISABLE, Some(wrong), &stolen).await;
+        assert_eq!(r.status, 403, "{}", r.body);
+    }
+    for (method, path, body) in [
+        ("PUT", PASSWORD, wrong_change),
+        ("PUT", PASSWORD, right_change),
+        ("POST", TOTP_DISABLE, wrong),
+        ("POST", TOTP_DISABLE, right),
+    ] {
+        let r = http(addr, method, path, Some(body), &stolen).await;
+        assert_eq!(r.status, 429, "{path}: {}", r.body);
+        assert_eq!(r.body["error"]["code"].as_str(), Some("too_many_attempts"));
+    }
+    // The session itself is not closed.
+    assert_eq!(access(addr, &stolen).await, 200);
+    nvr.shutdown().await;
+}
+
+/// The change of password alone is limited too, and its lockout touches
+/// neither the login nor the other sessions of the account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_locked_session_does_not_lock_the_owner_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let (nvr, addr, _, stolen) = admin_and_viewer(dir.path()).await;
+    let wrong = r#"{"current":"mauvais-mot","new":"lecteur-456"}"#;
+    // Far more than the 20 failures an account may have at the login page.
+    for i in 0..30 {
+        let r = http(addr, "PUT", PASSWORD, Some(wrong), &stolen).await;
+        let expected = if i < 5 { 403 } else { 429 };
+        assert_eq!(r.status, expected, "attempt {i}: {}", r.body);
+    }
+    // Login page and Basic, from this same address.
+    let owner = sign_in(addr, "lecteur", "lecteur-123").await;
+    assert_eq!(access(addr, &basic("lecteur", "lecteur-123")).await, 200);
+    // Signing in did not free the locked session.
+    let right = r#"{"current":"lecteur-123","new":"lecteur-456"}"#;
+    let r = http(addr, "PUT", PASSWORD, Some(right), &stolen).await;
+    assert_eq!(r.status, 429, "{}", r.body);
+    // The owner changes the password, which ends the stolen session.
+    let r = http(addr, "PUT", PASSWORD, Some(right), &owner).await;
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_eq!(access(addr, &stolen).await, 401);
+    nvr.shutdown().await;
+}
+
+/// A right password given to these routes does not clear the failures of
+/// the login page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn own_checks_do_not_reset_the_login_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let (nvr, addr, _, viewer) = admin_and_viewer(dir.path()).await;
+    let guess = r#"{"username":"admin","password":"devine"}"#;
+    let login = "/api/v1/auth/login";
+    for _ in 0..5 {
+        let right = r#"{"password":"lecteur-123"}"#;
+        let r = http(addr, "POST", TOTP_DISABLE, Some(right), &viewer).await;
+        assert_eq!(r.status, 204, "{}", r.body);
+        let r = http(addr, "POST", login, Some(guess), "").await;
+        assert_eq!(r.status, 401, "{}", r.body);
+    }
+    let r = http(addr, "POST", login, Some(guess), "").await;
+    assert_eq!(r.status, 429, "{}", r.body);
+    nvr.shutdown().await;
+}
+
+/// The first code of a two-step setup is limited, on its own counter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrong_setup_codes_are_limited() {
+    let dir = tempfile::tempdir().unwrap();
+    let (nvr, addr, _, viewer) = admin_and_viewer(dir.path()).await;
+    let r = http(addr, "POST", TOTP_SETUP, None, &viewer).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    // Never a valid code: five digits.
+    let wrong = r#"{"code":"00000"}"#;
+    for _ in 0..5 {
+        let r = http(addr, "POST", TOTP_ENABLE, Some(wrong), &viewer).await;
+        assert_eq!(r.status, 400, "{}", r.body);
+    }
+    let r = http(addr, "POST", TOTP_ENABLE, Some(wrong), &viewer).await;
+    assert_eq!(r.status, 429, "{}", r.body);
+    // A new setup does not start the count again, its right code included.
+    assert_eq!(turn_totp_on(addr, &viewer).await, 429);
+    // The password is counted apart.
+    let right = r#"{"password":"lecteur-123"}"#;
+    let r = http(addr, "POST", TOTP_DISABLE, Some(right), &viewer).await;
+    assert_eq!(r.status, 204, "{}", r.body);
+    nvr.shutdown().await;
+}
+
+/// Attempts sent all at once are counted before the slow password hash:
+/// exactly five are checked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parallel_guesses_do_not_pass_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (nvr, addr, admin, viewer) = admin_and_viewer(dir.path()).await;
+    for (method, path, body, session) in [
+        (
+            "PUT",
+            PASSWORD,
+            r#"{"current":"mauvais-mot","new":"lecteur-456"}"#,
+            viewer,
+        ),
+        ("POST", TOTP_DISABLE, r#"{"password":"mauvais-mot"}"#, admin),
+    ] {
+        let mut guesses = tokio::task::JoinSet::new();
+        for _ in 0..40 {
+            let session = session.clone();
+            guesses.spawn(async move { http(addr, method, path, Some(body), &session).await });
+        }
+        let answers = guesses.join_all().await;
+        let count = |status| answers.iter().filter(|r| r.status == status).count();
+        assert_eq!((count(403), count(429)), (5, 35), "{path}");
+    }
+    nvr.shutdown().await;
+}
+
+const LOGIN: &str = "/api/v1/auth/login";
+
+/// `count` requests sent all at once; their answers.
+async fn at_once(
+    count: usize,
+    addr: SocketAddr,
+    method: &'static str,
+    path: &'static str,
+    body: Option<&'static str>,
+    extra: &str,
+) -> Vec<Reply> {
+    let mut requests = tokio::task::JoinSet::new();
+    for _ in 0..count {
+        let extra = extra.to_owned();
+        requests.spawn(async move { http(addr, method, path, body, &extra).await });
+    }
+    requests.join_all().await
+}
+
+fn with_status(answers: &[Reply], status: u16) -> usize {
+    answers.iter().filter(|r| r.status == status).count()
+}
+
+/// Failed logins of the activity log: the attempts really checked.
+async fn failures_logged(addr: SocketAddr, admin: &str) -> usize {
+    let r = http(addr, "GET", "/api/v1/audit?limit=500", None, admin).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.body.to_string().matches("\"login_failed\"").count()
+}
+
+/// Logins sent all at once are counted before the slow password hash:
+/// exactly five are checked, for an account that exists or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parallel_logins_do_not_pass_the_limit() {
+    for body in [
+        r#"{"username":"admin","password":"mauvais-mot"}"#,
+        r#"{"username":"personne","password":"mauvais-mot"}"#,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (nvr, addr, admin, _) = admin_and_viewer(dir.path()).await;
+        let answers = at_once(40, addr, "POST", LOGIN, Some(body), "").await;
+        assert_eq!(
+            (with_status(&answers, 401), with_status(&answers, 429)),
+            (5, 35),
+            "{body}"
+        );
+        for r in &answers {
+            let expected = match r.status {
+                401 => "bad_credentials",
+                _ => "too_many_attempts",
+            };
+            assert_eq!(r.body["error"]["code"].as_str(), Some(expected));
+        }
+        assert_eq!(failures_logged(addr, &admin).await, 5, "{body}");
+        nvr.shutdown().await;
+    }
+}
+
+/// Basic credentials sent all at once: the counter is read again before each
+/// password hash, so only the hashes already started (4 at a time) pass the
+/// limit. The same for an account that does not exist.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parallel_basic_guesses_are_bounded() {
+    for user in ["admin", "personne"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (nvr, addr, admin, _) = admin_and_viewer(dir.path()).await;
+        let guess = basic(user, "mauvais-mot");
+        let answers = at_once(40, addr, "GET", "/api/v1/cameras", None, &guess).await;
+        let checked = with_status(&answers, 401);
+        assert!((5..=5 + 3).contains(&checked), "{user}: {checked} checked");
+        assert_eq!(with_status(&answers, 429), 40 - checked, "{user}");
+        assert_eq!(failures_logged(addr, &admin).await, checked, "{user}");
+        // Locked from now on, the login page included.
+        let right = basic("admin", "tres-secret-1");
+        assert_eq!(access(addr, &right).await, 429);
+        let body = r#"{"username":"admin","password":"tres-secret-1"}"#;
+        let r = http(addr, "POST", LOGIN, Some(body), "").await;
+        assert_eq!(r.status, 429, "{}", r.body);
+        nvr.shutdown().await;
+    }
+}
+
+/// A script sends several requests at once with its right password: none is
+/// refused, even one failure away from the limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parallel_right_basic_requests_all_succeed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (nvr, addr, _, _) = admin_and_viewer(dir.path()).await;
+    for _ in 0..4 {
+        assert_eq!(access(addr, &basic("admin", "mauvais-mot")).await, 401);
+    }
+    let right = basic("admin", "tres-secret-1");
+    let answers = at_once(20, addr, "GET", "/api/v1/cameras", None, &right).await;
+    assert_eq!(with_status(&answers, 200), 20);
+    nvr.shutdown().await;
+}
+
+/// A right login clears the failures before it, up to the last one allowed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_right_login_clears_four_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let (nvr, addr, _, _) = admin_and_viewer(dir.path()).await;
+    let wrong = r#"{"username":"admin","password":"mauvais-mot"}"#;
+    for _ in 0..3 {
+        for _ in 0..4 {
+            let r = http(addr, "POST", LOGIN, Some(wrong), "").await;
+            assert_eq!(r.status, 401, "{}", r.body);
+        }
+        sign_in(addr, "admin", "tres-secret-1").await;
+    }
+    nvr.shutdown().await;
+}
+
+/// The password alone, for an account with a two-step login, is a step of
+/// the login page: never a failure, but it clears none either. A wrong code
+/// is one, also when sent many at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn asking_for_the_code_is_not_a_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let (nvr, addr, admin, _) = admin_and_viewer(dir.path()).await;
+    let r = http(addr, "POST", TOTP_SETUP, None, &admin).await;
+    let secret = r.body["secret"].as_str().unwrap();
+    let code = rustnvr_api::totp::code_at(secret, unix_now()).unwrap();
+    let body = format!(r#"{{"code":"{code}"}}"#);
+    let r = http(addr, "POST", TOTP_ENABLE, Some(&body), &admin).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let recovery = r.body["recovery_codes"].as_array().unwrap().clone();
+
+    let no_code = r#"{"username":"admin","password":"tres-secret-1"}"#;
+    let wrong_code = r#"{"username":"admin","password":"tres-secret-1","code":"00000"}"#;
+    let error = |r: &Reply| r.body["error"]["code"].as_str().unwrap_or("").to_owned();
+
+    // Both steps, more often than failures are allowed.
+    for code in recovery.iter().take(7) {
+        let r = http(addr, "POST", LOGIN, Some(no_code), "").await;
+        assert_eq!(error(&r), "totp_required", "{}", r.body);
+        let body = format!(r#"{{"username":"admin","password":"tres-secret-1","code":{code}}}"#);
+        let r = http(addr, "POST", LOGIN, Some(&body), "").await;
+        assert_eq!(r.status, 200, "{}", r.body);
+    }
+    // The first step alone, many times.
+    for _ in 0..12 {
+        let r = http(addr, "POST", LOGIN, Some(no_code), "").await;
+        assert_eq!(error(&r), "totp_required", "{}", r.body);
+    }
+    // Between wrong codes, it does not clear them.
+    for _ in 0..4 {
+        let r = http(addr, "POST", LOGIN, Some(wrong_code), "").await;
+        assert_eq!(error(&r), "bad_code", "{}", r.body);
+        let r = http(addr, "POST", LOGIN, Some(no_code), "").await;
+        assert_eq!(error(&r), "totp_required", "{}", r.body);
+    }
+    // One failure left, whatever the number of codes tried at once.
+    let answers = at_once(40, addr, "POST", LOGIN, Some(wrong_code), "").await;
+    assert_eq!(
+        (with_status(&answers, 401), with_status(&answers, 429)),
+        (1, 39)
+    );
+    let r = http(addr, "POST", LOGIN, Some(no_code), "").await;
+    assert_eq!(r.status, 429, "{}", r.body);
+    nvr.shutdown().await;
+}
+
+/// Leaving before the answer does not make an attempt free.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn logins_cut_short_stay_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (nvr, addr, _, _) = admin_and_viewer(dir.path()).await;
+    let body = r#"{"username":"admin","password":"mauvais-mot"}"#;
+    let mut open = Vec::new();
+    for _ in 0..5 {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        let request = format!(
+            "POST {LOGIN} HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        s.write_all(request.as_bytes()).await.unwrap();
+        open.push(s);
+    }
+    // Time for the requests to be read, not necessarily checked.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(open);
+    let right = r#"{"username":"admin","password":"tres-secret-1"}"#;
+    let r = http(addr, "POST", LOGIN, Some(right), "").await;
+    assert_eq!(r.status, 429, "{}", r.body);
     nvr.shutdown().await;
 }

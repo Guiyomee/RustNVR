@@ -60,6 +60,8 @@ pub struct EventFilter {
     /// Only events with a plate read containing this text (capital letters
     /// and digits only: anything else never matches).
     pub plate: Option<String>,
+    /// Only events labelled with this recognized person (exact name).
+    pub person: Option<String>,
 }
 
 /// What [`Database::delete_event`] did.
@@ -345,6 +347,85 @@ fn protected_from_row(r: &SqliteRow) -> Result<ProtectedRange, DbError> {
     })
 }
 
+/// Packs an embedding as a little-endian f32 blob.
+fn embedding_to_blob(embedding: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(embedding.len() * 4);
+    for v in embedding {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+/// Unpacks a little-endian f32 blob into an embedding (a trailing partial
+/// float is ignored).
+fn blob_to_embedding(blob: &[u8]) -> Vec<f32> {
+    blob.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
+        .collect()
+}
+
+fn face_embedding_from_row(r: &SqliteRow) -> Result<FaceEmbedding, DbError> {
+    let blob: Vec<u8> = r.try_get("embedding")?;
+    Ok(FaceEmbedding {
+        id: r.try_get("id")?,
+        person: r.try_get("person")?,
+        embedding: blob_to_embedding(&blob),
+        thumbnail: r.try_get("thumbnail")?,
+        camera: r.try_get("camera")?,
+        day: r.try_get("day")?,
+        file: r.try_get("file")?,
+        at_ms: r.try_get("at_ms")?,
+    })
+}
+
+/// Gives the events carrying the name of person `?1` the name `?2`, and
+/// with `?3` no score. Not when someone else enrolled has the same name: the
+/// events may be theirs.
+const EVENTS_OF_PERSON_SET: &str = "UPDATE events \
+     SET person = ?2, person_score = CASE WHEN ?3 THEN NULL ELSE person_score END \
+     WHERE person = (SELECT name FROM face_people WHERE id = ?1) \
+       AND NOT EXISTS (SELECT 1 FROM face_people o \
+                       WHERE o.id <> ?1 AND o.name = events.person)";
+
+/// An enrolled person of the face recognition (issue #47).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FacePerson {
+    /// Identifier.
+    pub id: i64,
+    /// Name, as typed by the maintainer.
+    pub name: String,
+    /// When the person was created (ms since the Unix epoch).
+    pub created_ms: i64,
+    /// How many reference faces the person has.
+    pub faces: i64,
+    /// The id of one of the person's faces, to show them (its thumbnail is
+    /// served by `/ai/faces/thumb/{id}`), if any.
+    pub thumbnail_face: Option<i64>,
+}
+
+/// One reference face of a person: its embedding and where it came from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FaceEmbedding {
+    /// Identifier.
+    pub id: i64,
+    /// The person it belongs to.
+    pub person: i64,
+    /// The 128-float embedding (SFace), normalized.
+    pub embedding: Vec<f32>,
+    /// Thumbnail file, relative to the recordings root.
+    pub thumbnail: String,
+    /// Camera the face came from.
+    pub camera: String,
+    /// `YYYY-MM-DD` (UTC) of the source picture.
+    pub day: String,
+    /// File name of the source kept picture.
+    pub file: String,
+    /// When the source picture was taken (ms since the Unix epoch).
+    pub at_ms: i64,
+}
+
 /// An account (never its password).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserRecord {
@@ -377,6 +458,16 @@ pub struct ApiTokenRecord {
     pub created_ms: i64,
     /// Last use, if any.
     pub last_used_ms: Option<i64>,
+}
+
+/// A new password for an account.
+#[derive(Clone, Copy)]
+pub struct NewPassword<'a> {
+    /// Its hash.
+    pub hash: &'a str,
+    /// Revoke the API tokens of the account too: whoever had the old
+    /// password may have created some.
+    pub revoke_tokens: bool,
 }
 
 /// Who an API token signs in as.
@@ -446,6 +537,10 @@ fn event_from_row(row: &SqliteRow) -> Result<DetectionEvent, DbError> {
         objects: serde_json::from_str(&objects)?,
         journey: row.try_get("journey")?,
         description: row.try_get("description")?,
+        person: row.try_get("person")?,
+        person_score: row
+            .try_get::<Option<f64>, _>("person_score")?
+            .map(|s| s as f32),
     })
 }
 
@@ -467,6 +562,8 @@ impl Database {
             .journal_mode(SqliteJournalMode::Wal)
             // WAL + NORMAL: durable except for the last transactions on power loss.
             .synchronous(SqliteSynchronous::Normal)
+            // So that deleting a person cascades to their face embeddings.
+            .foreign_keys(true)
             .busy_timeout(Duration::from_secs(5));
         // SQLite serializes writes; a few connections are enough for reads.
         let pool = SqlitePoolOptions::new()
@@ -528,6 +625,8 @@ impl Database {
             objects: Vec::new(),
             journey: None,
             description: None,
+            person: None,
+            person_score: None,
         })
     }
 
@@ -545,6 +644,23 @@ impl Database {
     pub async fn set_description(&self, id: i64, description: Option<&str>) -> Result<(), DbError> {
         sqlx::query("UPDATE events SET description = ? WHERE id = ?")
             .bind(description)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Stores the person recognized in event `id` by the face recognition, and
+    /// the cosine score of the match (`None`, `None` removes any label).
+    pub async fn set_person(
+        &self,
+        id: i64,
+        person: Option<&str>,
+        score: Option<f32>,
+    ) -> Result<(), DbError> {
+        sqlx::query("UPDATE events SET person = ?, person_score = ? WHERE id = ?")
+            .bind(person)
+            .bind(score.map(f64::from))
             .bind(id)
             .execute(&self.pool)
             .await?;
@@ -635,6 +751,7 @@ impl Database {
                   WHERE json_extract(o.value, '$.zone') IN (SELECT value FROM json_each(?7)))) \
              AND (?8 IS NULL OR EXISTS (SELECT 1 FROM json_each(events.objects) o \
                   WHERE json_extract(o.value, '$.plate') LIKE ?8)) \
+             AND (?9 IS NULL OR person = ?9) \
              ORDER BY start_ms DESC LIMIT ?4",
         )
         .bind(f.camera.as_ref().map(CameraId::as_str))
@@ -645,6 +762,7 @@ impl Database {
         .bind(objects)
         .bind(zones)
         .bind(plate)
+        .bind(f.person.as_deref())
         .fetch_all(&self.pool)
         .await?;
         rows.iter().map(event_from_row).collect()
@@ -964,21 +1082,38 @@ impl Database {
         Ok(done.rows_affected() == 1)
     }
 
-    /// Changes the password and/or role of an account; false if it does not exist.
+    /// Changes the password and/or role of an account; false if it does not
+    /// exist. A new password ends the sessions of the account and, unless
+    /// told otherwise, revokes its API tokens: all of it is done, or nothing.
     pub async fn update_user(
         &self,
         username: &str,
-        password_hash: Option<&str>,
+        password: Option<NewPassword<'_>>,
         role: Option<&str>,
     ) -> Result<bool, DbError> {
+        let mut tx = self.pool.begin().await?;
         let done = sqlx::query(
-            "UPDATE users SET password_hash = COALESCE(?, password_hash), role = COALESCE(?, role) \n             WHERE username = ?",
+            "UPDATE users SET password_hash = COALESCE(?, password_hash), role = COALESCE(?, role) \
+             WHERE username = ?",
         )
-        .bind(password_hash)
+        .bind(password.map(|p| p.hash))
         .bind(role)
         .bind(username)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        if let Some(password) = password {
+            sqlx::query("DELETE FROM sessions WHERE username = ?")
+                .bind(username)
+                .execute(&mut *tx)
+                .await?;
+            if password.revoke_tokens {
+                sqlx::query("DELETE FROM api_tokens WHERE username = ?")
+                    .bind(username)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        tx.commit().await?;
         Ok(done.rows_affected() == 1)
     }
 
@@ -1672,6 +1807,220 @@ impl Database {
         rows.iter().map(event_from_row).collect()
     }
 
+    // --- Face recognition (issue #47) ---
+
+    /// Creates a person with `name` and returns them (no faces yet).
+    pub async fn create_person(&self, name: &str, now_ms: i64) -> Result<FacePerson, DbError> {
+        let id: i64 = sqlx::query_scalar(
+            // Never the identifier of someone removed: their sensors may
+            // still be on the MQTT broker.
+            "INSERT INTO face_people (id, name, created_ms) \
+             SELECT MAX((SELECT COALESCE(MAX(id), 0) FROM face_people), \
+                        (SELECT COALESCE(MAX(id), 0) FROM face_people_gone)) + 1, ?, ? \
+             RETURNING id",
+        )
+        .bind(name)
+        .bind(now_ms)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(FacePerson {
+            id,
+            name: name.to_owned(),
+            created_ms: now_ms,
+            faces: 0,
+            thumbnail_face: None,
+        })
+    }
+
+    /// Renames a person, on their past events too (found and erased by
+    /// name); false if no such person.
+    pub async fn rename_person(&self, id: i64, name: &str) -> Result<bool, DbError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(EVENTS_OF_PERSON_SET)
+            .bind(id)
+            .bind(name)
+            .bind(false)
+            .execute(&mut *tx)
+            .await?;
+        let renamed = sqlx::query("UPDATE face_people SET name = ? WHERE id = ?")
+            .bind(name)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+            > 0;
+        tx.commit().await?;
+        Ok(renamed)
+    }
+
+    /// Deletes a person and every face of theirs; with `forget_events`, their
+    /// name is erased from the past events too (unless someone else enrolled
+    /// has the same). Returns how many events lost it. The thumbnails are
+    /// left to delete: see [`Self::thumbnails_to_delete`].
+    pub async fn delete_person(&self, id: i64, forget_events: bool) -> Result<u64, DbError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO face_thumbnails_to_delete (thumbnail) \
+             SELECT thumbnail FROM face_embeddings WHERE person = ? AND thumbnail <> ''",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO face_people_gone (id) SELECT id FROM face_people WHERE id = ?",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        let mut cleared = 0;
+        if forget_events {
+            cleared = sqlx::query(EVENTS_OF_PERSON_SET)
+                .bind(id)
+                .bind(None::<&str>)
+                .bind(true)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+        }
+        sqlx::query("DELETE FROM face_people WHERE id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(cleared)
+    }
+
+    /// Thumbnails of removed faces whose file is still to delete.
+    pub async fn thumbnails_to_delete(&self) -> Result<Vec<String>, DbError> {
+        Ok(
+            sqlx::query_scalar("SELECT thumbnail FROM face_thumbnails_to_delete")
+                .fetch_all(&self.pool)
+                .await?,
+        )
+    }
+
+    /// The file of this thumbnail is gone.
+    pub async fn thumbnail_deleted(&self, thumbnail: &str) -> Result<(), DbError> {
+        sqlx::query("DELETE FROM face_thumbnails_to_delete WHERE thumbnail = ?")
+            .bind(thumbnail)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Identifiers of everyone ever enrolled, removed or not.
+    pub async fn known_people(&self) -> Result<Vec<i64>, DbError> {
+        Ok(
+            sqlx::query_scalar("SELECT id FROM face_people UNION SELECT id FROM face_people_gone")
+                .fetch_all(&self.pool)
+                .await?,
+        )
+    }
+
+    /// Every person, with their face count and the id of one of their faces to
+    /// show them (their most recent one), newest first. The face id must come
+    /// from the person's own rows — a plain `MIN`/`MAX` over joined columns is
+    /// not guaranteed to pick the same row — so it is a correlated subquery.
+    pub async fn people(&self) -> Result<Vec<FacePerson>, DbError> {
+        let rows = sqlx::query(
+            "SELECT p.id, p.name, p.created_ms, COUNT(e.id) AS faces, \
+                    (SELECT f.id FROM face_embeddings f WHERE f.person = p.id \
+                     ORDER BY f.at_ms DESC, f.id DESC LIMIT 1) AS thumbnail_face \
+             FROM face_people p LEFT JOIN face_embeddings e ON e.person = p.id \
+             GROUP BY p.id ORDER BY p.created_ms DESC, p.id DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|r| {
+                Ok(FacePerson {
+                    id: r.try_get("id")?,
+                    name: r.try_get("name")?,
+                    created_ms: r.try_get("created_ms")?,
+                    faces: r.try_get("faces")?,
+                    thumbnail_face: r.try_get("thumbnail_face")?,
+                })
+            })
+            .collect()
+    }
+
+    /// Adds a reference face to `person`; false if no such person.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn add_face(
+        &self,
+        person: i64,
+        embedding: &[f32],
+        thumbnail: &str,
+        camera: &str,
+        day: &str,
+        file: &str,
+        at_ms: i64,
+        now_ms: i64,
+    ) -> Result<Option<i64>, DbError> {
+        let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM face_people WHERE id = ?")
+            .bind(person)
+            .fetch_optional(&self.pool)
+            .await?;
+        if exists.is_none() {
+            return Ok(None);
+        }
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO face_embeddings \
+                (person, embedding, thumbnail, camera, day, file, at_ms, created_ms) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        )
+        .bind(person)
+        .bind(embedding_to_blob(embedding))
+        .bind(thumbnail)
+        .bind(camera)
+        .bind(day)
+        .bind(file)
+        .bind(at_ms)
+        .bind(now_ms)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(Some(id))
+    }
+
+    /// Removes one reference face; its thumbnail is left to delete (see
+    /// [`Self::thumbnails_to_delete`]).
+    pub async fn delete_face(&self, id: i64) -> Result<(), DbError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO face_thumbnails_to_delete (thumbnail) \
+             SELECT thumbnail FROM face_embeddings WHERE id = ? AND thumbnail <> ''",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM face_embeddings WHERE id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// The reference faces of `person`, newest first.
+    pub async fn person_faces(&self, person: i64) -> Result<Vec<FaceEmbedding>, DbError> {
+        let rows = sqlx::query(
+            "SELECT * FROM face_embeddings WHERE person = ? ORDER BY created_ms DESC, id DESC",
+        )
+        .bind(person)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(face_embedding_from_row).collect()
+    }
+
+    /// Every reference face of every person, to compare a new face against
+    /// them (live recognition). Ordered by person.
+    pub async fn all_faces(&self) -> Result<Vec<FaceEmbedding>, DbError> {
+        let rows = sqlx::query("SELECT * FROM face_embeddings ORDER BY person, id")
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter().map(face_embedding_from_row).collect()
+    }
+
     /// Removes crossings older than `before_ms` (with the events retention).
     pub async fn delete_crossings_before(&self, before_ms: i64) -> Result<u64, DbError> {
         Ok(sqlx::query("DELETE FROM crossings WHERE at_ms < ?")
@@ -2007,6 +2356,7 @@ mod tests {
                 objects: None,
                 zones: None,
                 plate: None,
+                person: None,
             })
             .await
             .expect("list");
@@ -2028,6 +2378,7 @@ mod tests {
             objects: objects.map(|o| o.iter().map(|s| (*s).to_owned()).collect()),
             zones: zones.map(|z| z.iter().map(|s| (*s).to_owned()).collect()),
             plate: None,
+            person: None,
         };
         let ids = |list: Vec<DetectionEvent>| list.iter().map(|e| e.id).collect::<Vec<_>>();
         let found = db
@@ -2084,6 +2435,7 @@ mod tests {
                 objects: None,
                 zones: None,
                 plate: None,
+                person: None,
             })
             .await
             .expect("list");
@@ -2099,6 +2451,7 @@ mod tests {
                 objects: None,
                 zones: None,
                 plate: None,
+                person: None,
             })
             .await
             .expect("list");
@@ -2303,6 +2656,7 @@ mod tests {
                     objects: None,
                     zones: None,
                     plate: None,
+                    person: None,
                 })
                 .await
                 .expect("events")
@@ -2499,6 +2853,7 @@ mod tests {
                 objects: None,
                 zones: None,
                 plate: None,
+                person: None,
             })
             .await
             .expect("list");
@@ -2541,6 +2896,121 @@ mod tests {
         assert!(db.delete_bookmark(a.id).await.expect("delete"));
         assert!(!db.delete_bookmark(a.id).await.expect("again"));
         assert_eq!(db.bookmark(a.id).await.expect("get"), None);
+    }
+
+    #[tokio::test]
+    async fn faces_people_and_embeddings() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let db = Database::open(dir.path()).await.expect("open");
+        assert!(db.people().await.expect("empty").is_empty());
+        let p = db.create_person("Papa", 1_000).await.expect("create");
+        assert_eq!(p.faces, 0);
+        let emb = vec![0.1_f32; 128];
+        let face_id = db
+            .add_face(
+                p.id,
+                &emb,
+                ".faces/a.jpg",
+                "jardin",
+                "2026-12-30",
+                "x.jpg",
+                2_000,
+                2_100,
+            )
+            .await
+            .expect("add")
+            .expect("id");
+        // A face on a missing person is refused.
+        assert!(
+            db.add_face(
+                9999,
+                &emb,
+                ".faces/b.jpg",
+                "jardin",
+                "2026-12-30",
+                "y.jpg",
+                3_000,
+                3_100
+            )
+            .await
+            .expect("add")
+            .is_none()
+        );
+        let people = db.people().await.expect("list");
+        assert_eq!(people.len(), 1);
+        assert_eq!(people[0].faces, 1);
+        assert_eq!(people[0].thumbnail_face, Some(face_id));
+        // The embedding round-trips through the blob.
+        let faces = db.person_faces(p.id).await.expect("faces");
+        assert_eq!(faces.len(), 1);
+        assert_eq!(faces[0].embedding.len(), 128);
+        assert!((faces[0].embedding[0] - 0.1).abs() < 1e-6);
+        assert_eq!(db.all_faces().await.expect("all").len(), 1);
+        // Rename and delete.
+        assert!(db.rename_person(p.id, "Maman").await.expect("rename"));
+        assert!(!db.rename_person(9999, "x").await.expect("none"));
+        assert_eq!(db.delete_person(p.id, true).await.expect("delete"), 0);
+        assert!(db.people().await.expect("empty again").is_empty());
+        // The cascade removed the faces too.
+        assert!(db.all_faces().await.expect("none").is_empty());
+        // Their files are remembered until they are really deleted.
+        let left = db.thumbnails_to_delete().await.expect("left");
+        assert_eq!(left, [".faces/a.jpg"]);
+        db.thumbnail_deleted(".faces/a.jpg").await.expect("done");
+        assert!(db.thumbnails_to_delete().await.expect("left").is_empty());
+        // An identifier is never given again: sensors may still carry it.
+        let next = db.create_person("Julie", 2_000).await.expect("create");
+        assert!(next.id > p.id);
+        let mut known = db.known_people().await.expect("known");
+        known.sort_unstable();
+        assert_eq!(known, [p.id, next.id]);
+    }
+
+    #[tokio::test]
+    async fn a_removed_person_can_be_forgotten_by_the_events() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let db = Database::open(dir.path()).await.expect("open");
+        let mut events = Vec::new();
+        for (at, name) in [(1, "Julie"), (2, "Julie"), (3, "Paul")] {
+            let id = sqlx::query_scalar::<_, i64>(
+                "INSERT INTO events (camera, kind, start_ms, score, person, person_score) \
+                 VALUES ('jardin', 'motion', ?, 0.5, ?, 0.7) RETURNING id",
+            )
+            .bind(at)
+            .bind(name)
+            .fetch_one(&db.pool)
+            .await
+            .expect("event");
+            events.push(id);
+        }
+        let names = || async {
+            sqlx::query_scalar::<_, Option<String>>("SELECT person FROM events ORDER BY start_ms")
+                .fetch_all(&db.pool)
+                .await
+                .expect("names")
+                .into_iter()
+                .map(Option::unwrap_or_default)
+                .collect::<Vec<_>>()
+        };
+        let julie = db.create_person("Julie", 1).await.expect("create");
+        // Renamed: the past events follow, and keep their score.
+        assert!(db.rename_person(julie.id, "Julia").await.expect("rename"));
+        assert_eq!(names().await, ["Julia", "Julia", "Paul"]);
+        // Someone else of the same name: their events are left alone.
+        let other = db.create_person("Julia", 2).await.expect("create");
+        assert_eq!(db.delete_person(other.id, true).await.expect("delete"), 0);
+        assert_eq!(names().await, ["Julia", "Julia", "Paul"]);
+        // Kept unless asked.
+        let paul = db.create_person("Paul", 3).await.expect("create");
+        assert_eq!(db.delete_person(paul.id, false).await.expect("delete"), 0);
+        assert_eq!(db.delete_person(julie.id, true).await.expect("delete"), 2);
+        assert_eq!(names().await, ["", "", "Paul"]);
+        let scores: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE person_score IS NOT NULL")
+                .fetch_one(&db.pool)
+                .await
+                .expect("scores");
+        assert_eq!(scores, 1);
     }
 
     #[tokio::test]
@@ -2636,6 +3106,72 @@ mod tests {
             .expect("token");
         assert!(db.delete_user("anne").await.expect("delete"));
         assert_eq!(db.api_token_user("hash2").await.expect("gone"), None);
+    }
+
+    #[tokio::test]
+    async fn a_new_password_revokes_the_tokens_of_its_account() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let db = Database::open(dir.path()).await.expect("open");
+        for (user, token, session) in [("anne", "ta", "sa"), ("bob", "tb", "sb")] {
+            assert!(db.create_user(user, "h", "admin", 1).await.expect("user"));
+            db.create_api_token(user, "Home Assistant", token, true, 2)
+                .await
+                .expect("token");
+            db.create_session(session, user, 2, 100)
+                .await
+                .expect("session");
+        }
+        let valid = async |token: &str, session: &str| {
+            (
+                db.api_token_user(token).await.expect("token").is_some(),
+                db.session_user(session, 50)
+                    .await
+                    .expect("session")
+                    .is_some(),
+            )
+        };
+
+        // The role alone: nothing is revoked.
+        assert!(
+            db.update_user("anne", None, Some("viewer"))
+                .await
+                .expect("role")
+        );
+        assert_eq!(valid("ta", "sa").await, (true, true));
+
+        // A new password that keeps the tokens ends the sessions only.
+        let keep = NewPassword {
+            hash: "h2",
+            revoke_tokens: false,
+        };
+        assert!(
+            db.update_user("anne", Some(keep), None)
+                .await
+                .expect("keep")
+        );
+        assert_eq!(valid("ta", "sa").await, (true, false));
+        assert_eq!(
+            db.user_secret("anne").await.expect("secret"),
+            Some(("h2".into(), "viewer".into()))
+        );
+
+        // And one that revokes them; the other account keeps everything.
+        let revoke = NewPassword {
+            hash: "h3",
+            revoke_tokens: true,
+        };
+        assert!(
+            db.update_user("anne", Some(revoke), None)
+                .await
+                .expect("revoke")
+        );
+        assert_eq!(valid("ta", "sa").await, (false, false));
+        assert_eq!(valid("tb", "sb").await, (true, true));
+        assert!(
+            !db.update_user("carl", Some(revoke), None)
+                .await
+                .expect("unknown")
+        );
     }
 
     #[tokio::test]

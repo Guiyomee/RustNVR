@@ -1,6 +1,6 @@
-# retina 0.4.21, patched for RustNVR
+# retina 0.4.23, patched for RustNVR
 
-A copy of [retina](https://crates.io/crates/retina) 0.4.21 (Scott Lamb, MIT
+A copy of [retina](https://crates.io/crates/retina) 0.4.23 (Scott Lamb, MIT
 OR Apache-2.0), from crates.io, used by the root `Cargo.toml` through
 `[patch.crates-io]`. Everything is unchanged except the parts marked
 "RustNVR patch":
@@ -12,6 +12,16 @@ OR Apache-2.0), from crates.io, used by the root `Cargo.toml` through
   patch the session ended every few seconds.
 - `src/codec/h264.rs`: the test `parse_unescaped_zeros` and the doc comment
   of `Depacketizer`.
+- `src/codec/h26x.rs`, `src/codec/h264.rs`, `src/codec/h265.rs`: a single
+  in-progress access unit may pin at most `MAX_ACCESS_UNIT_BYTES` (64 MiB,
+  defined in `h26x.rs`) in the ring buffer. A camera that sends an access
+  unit that never finalizes (an endless FU/FU-A fragmentation whose END bit
+  never arrives) otherwise makes the buffer grow without bound (~5 GB in
+  ~14 s) until the stall timeout, OOM-killing a small device first. When the
+  bytes the access unit pins (`buf.end() - mark.pos()`) exceed the cap, it is
+  dropped and the state moves to `Loss` like interior packet loss, so the next
+  key frame restarts cleanly; `rustnvr-stream` counts it as a malformed/lost
+  picture. Tests `access_unit_byte_cap_drops_endless_fragment` in both files.
 - `src/codec/h265.rs`: a packet whose NAL header is invalid (zero
   `nuh_temporal_id_plus1`, forbidden bit set), alone or inside an
   aggregation packet, is dropped as if it had been lost (`drop_invalid_nal`,
@@ -36,7 +46,7 @@ OR Apache-2.0), from crates.io, used by the root `Cargo.toml` through
   dev-dependency is not in the crates.io package, so the tests did not
   build).
 
-retina 0.4.22 (2026-11-12) still fails on these sequences. To drop this
+retina 0.4.23 (2026-12-28) still fails on these sequences. To drop this
 copy: once a retina release keeps them, remove the `[patch.crates-io]`
 entry and `exclude` in the root `Cargo.toml`, delete this directory and
 update `retina` in `Cargo.lock`.

@@ -119,6 +119,11 @@ export const EventRow = memo(function EventRow({ event, cameraName, onClick }: {
             {cameraName}
             {event.objects.length > 0 && ` · ${objectsText(event.objects)}`}
           </p>
+          {event.person && (
+            <p className="truncate text-xs font-medium text-ok" title={t('eventCard.recognizedPerson', { name: event.person })}>
+              {t('eventCard.recognizedPerson', { name: event.person })}
+            </p>
+          )}
           {event.description && (
             <p className="truncate text-xs text-fg/80 italic" title={event.description}>
               {event.description}
@@ -156,6 +161,11 @@ export const EventCard = memo(function EventCard({ event, cameraName, onClick }:
         </p>
         {event.objects.length > 0 && <p className="truncate text-xs font-medium text-accent">{labelsText(event.objects)}</p>}
         {platesText(event.objects) && <p className="truncate text-xs font-medium text-fg" title={platesText(event.objects)}>{platesText(event.objects)}</p>}
+        {event.person && (
+          <p className="truncate text-xs font-medium text-ok" title={t('eventCard.recognizedPerson', { name: event.person })}>
+            {t('eventCard.recognizedPerson', { name: event.person })}
+          </p>
+        )}
         {event.description && (
           <p className="line-clamp-2 text-xs text-fg/80 italic" title={event.description}>
             {event.description}

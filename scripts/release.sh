@@ -71,12 +71,13 @@ done
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 CARGO_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
-# 2026.11.5 in Cargo (SemVer, no leading zero) is released as 2026.11.05;
+# 2026.11.5 in Cargo (SemVer, no leading zero) is released as 2026.11.05, and
+# 2027.1.1 as 2027.01.01 (as rustnvr_core::release_version);
 # a pre-release keeps its suffix: 2026.12.1-rc.1 is 2026.12.01-rc.1.
 NUMBERS=${CARGO_VERSION%%-*}
 SUFFIX=${CARGO_VERSION#"$NUMBERS"}
 IFS=. read -r Y M N <<<"$NUMBERS"
-CURRENT=$(printf '%s.%s.%02d%s' "$Y" "$M" "$N" "$SUFFIX")
+CURRENT=$(printf '%s.%02d.%02d%s' "$Y" "$M" "$N" "$SUFFIX")
 # A pre-release goes to its own branch of GitHub, never main: every push to
 # main rebuilds the :latest image of every Docker user.
 [ -z "$SUFFIX" ] || [ "$GITHUB_BRANCH" != main ] || [ -z "$GITHUB" ] \
@@ -84,7 +85,7 @@ CURRENT=$(printf '%s.%s.%02d%s' "$Y" "$M" "$N" "$SUFFIX")
 
 # Kept out of the public copy: notes for the maintainers and the homelab setup.
 INTERNAL=(CLAUDE.md ROADMAP.md compose.homelab.yaml
-    docs/ACCUEIL.md docs/CAHIER_DES_CHARGES.md docs/FONCTIONNEMENT.md docs/MESURES.md docs/PROCEDURE.md docs/VERIFICATION.md
+    docs/ACCUEIL.md docs/CAHIER_DES_CHARGES.md docs/CONCEPTION_VISAGES.md docs/FONCTIONNEMENT.md docs/MESURES.md docs/PROCEDURE.md docs/VERIFICATION.md
     scripts/push-image.sh .claude .gitea)
 
 # Step 6: HEAD replaces the files of the GitHub clone $GITHUB, without the

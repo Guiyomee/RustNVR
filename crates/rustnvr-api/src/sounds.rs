@@ -1,5 +1,5 @@
-//! Sounds played through a camera's loudspeaker (the backchannel of
-//! « Parler », [`rustnvr_stream::backchannel`]).
+//! Sounds played through a camera's loudspeaker (as « Parler »
+//! does, [`rustnvr_stream::loudspeaker`]).
 //!
 //! * A library of sounds, in `<config folder>/sounds`: each one a WAV file
 //!   already in the camera's form (8 kHz, mono, 16 bits), and `index.json`
@@ -8,7 +8,7 @@
 //!   silences at both ends cut and its level brought to the same peak.
 //! * Three sounds come with RustNVR (`builtin-chime`, `builtin-beep`,
 //!   `builtin-alarm`), made by the code: no file, nothing to remove.
-//! * `POST /cameras/{id}/sounds/{sound}/play` opens the backchannel and sends
+//! * `POST /cameras/{id}/sounds/{sound}/play` opens the loudspeaker and sends
 //!   the sound in real time; the same rights and the same « one at a time »
 //!   as talking. `POST /cameras/{id}/sounds/stop` stops it.
 
@@ -20,7 +20,8 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use rustnvr_stream::backchannel::{Backchannel, RATE};
+use rustnvr_stream::Loudspeaker;
+use rustnvr_stream::backchannel::RATE;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::f32::consts::TAU;
@@ -405,6 +406,10 @@ pub(crate) fn finish(samples: &[f32]) -> Result<Vec<i16>, String> {
     Ok(to_pcm(kept))
 }
 
+/// Forms of sound files FFmpeg may read (its demuxers): files of their own,
+/// never lists of other files.
+const SOUND_FORMATS: &str = "mp3,wav,w64,ogg,flac,mov,mp4,m4a,matroska,webm,aac,aiff,caf,amr,asf,ac3,eac3,au,avi,mpeg,mpegts";
+
 /// Decodes a file sent with FFmpeg, to mono 8 kHz.
 async fn decode_with_ffmpeg(ffmpeg: &str, dir: &FsPath, bytes: &[u8]) -> Result<Vec<f32>, String> {
     let mut name = [0u8; 8];
@@ -417,7 +422,12 @@ async fn decode_with_ffmpeg(ffmpeg: &str, dir: &FsPath, bytes: &[u8]) -> Result<
         .await
         .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
     let mut cmd = Command::from(rustnvr_core::child::command(ffmpeg));
-    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-i"])
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"])
+        // The file sent, and nothing it would point to: no playlist, no
+        // other file or address.
+        .args(["-protocol_whitelist", "file"])
+        .args(["-format_whitelist", SOUND_FORMATS])
+        .arg("-i")
         .arg(&tmp)
         .args([
             "-map",
@@ -751,6 +761,9 @@ pub(crate) async fn remove(
             "les sons de RustNVR ne se suppriment pas",
         ));
     }
+    if !valid_id(&id) {
+        return Err(ApiError::not_found(format!("aucun son {id:?}")));
+    }
     let dir = state
         .sounds
         .dir()
@@ -764,7 +777,7 @@ pub(crate) async fn remove(
             return Err(ApiError::not_found(format!("aucun son {id:?}")));
         }
         write_index(&dir, &index).map_err(|e| ApiError::internal(e.to_string()))?;
-        // `id` is in the index: one of ours, never a path.
+        // `id` passed `valid_id` and is in the index: never a path.
         let _ = std::fs::remove_file(dir.join(format!("{id}.wav")));
         Ok(())
     })
@@ -859,7 +872,7 @@ pub(crate) async fn send(
             "quelqu'un parle déjà par cette caméra",
         )
     })?;
-    let mut back = match Backchannel::open(&target, CAMERA_TIMEOUT).await {
+    let mut back = match Loudspeaker::open(&target, CAMERA_TIMEOUT).await {
         Ok(b) => b,
         Err(e) => {
             crate::talk::refused(state, camera, e.to_string());
@@ -911,6 +924,45 @@ pub(crate) async fn send(
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[tokio::test]
+    async fn ffmpeg_reads_sounds_but_no_list_of_files() {
+        use std::process::Command as Run;
+        let dir = tempfile::tempdir().unwrap();
+        if Run::new("ffmpeg").arg("-version").output().is_err() {
+            return;
+        }
+        let at = |name: &str| dir.path().join(name);
+        for name in [
+            "a.wav", "a.mp3", "a.ogg", "a.flac", "a.m4a", "a.webm", "a.aac", "a.aiff", "a.mp4",
+        ] {
+            let made = Run::new("ffmpeg")
+                .args(["-loglevel", "error", "-f", "lavfi", "-i"])
+                .arg("sine=frequency=440:duration=1")
+                .arg(at(name))
+                .status()
+                .unwrap();
+            if !made.success() {
+                continue; // an FFmpeg without that encoder
+            }
+            let bytes = std::fs::read(at(name)).unwrap();
+            let sound = decode_with_ffmpeg("ffmpeg", dir.path(), &bytes).await;
+            let samples = sound.unwrap_or_else(|e| panic!("{name}: {e}")).len();
+            assert!((7_000..10_000).contains(&samples), "{name}: {samples}");
+        }
+        // Lists that would make FFmpeg open another file.
+        let wav = at("a.wav");
+        for list in [
+            format!("ffconcat version 1.0\nfile '{}'\n", wav.display()),
+            format!(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n{}\n#EXT-X-ENDLIST\n",
+                wav.display()
+            ),
+        ] {
+            let read = decode_with_ffmpeg("ffmpeg", dir.path(), list.as_bytes()).await;
+            assert!(read.is_err(), "{list}");
+        }
+    }
 
     #[test]
     fn the_sounds_of_rustnvr_are_made_by_the_code() {

@@ -228,9 +228,15 @@ pub struct ApiState {
     pub(crate) has_users: std::sync::atomic::AtomicBool,
     /// Failed login attempts.
     pub(crate) login_guard: crate::auth::LoginGuard,
+    /// Wrong passwords and codes given by signed-in accounts, apart from the
+    /// logins (see `auth::OwnCheck`).
+    pub(crate) account_guard: crate::auth::LoginGuard,
     /// Two-step login secrets being set up, by account, waiting for their
     /// first code.
     pub(crate) totp_pending: std::sync::Mutex<HashMap<String, (String, std::time::Instant)>>,
+    /// Names RustNVR may be reached by while it has no account
+    /// (`web.tls_names`), besides addresses and local names.
+    pub(crate) host_names: OnceLock<Vec<String>>,
     /// Reverse proxies whose `X-Forwarded-For` names the client.
     pub(crate) trusted_proxies: OnceLock<Vec<rustnvr_core::config::TrustedProxy>>,
     /// Folder of the translation files added by the user
@@ -324,7 +330,9 @@ impl ApiState {
             https: std::sync::atomic::AtomicBool::new(false),
             has_users: std::sync::atomic::AtomicBool::new(false),
             login_guard: crate::auth::LoginGuard::default(),
+            account_guard: crate::auth::LoginGuard::default(),
             totp_pending: std::sync::Mutex::new(HashMap::new()),
+            host_names: OnceLock::new(),
             trusted_proxies: OnceLock::new(),
             lang_dir: OnceLock::new(),
             sounds: crate::sounds::Sounds::default(),
@@ -677,6 +685,12 @@ impl ApiState {
         let _ = self.trusted_proxies.set(proxies);
     }
 
+    /// Declares the other names of this server (`web.tls_names`), once,
+    /// before serving.
+    pub fn set_host_names(&self, names: Vec<String>) {
+        let _ = self.host_names.set(names);
+    }
+
     /// Folder of the translation files added by the user (`<config
     /// folder>/lang`, see `GET /languages`).
     pub fn set_lang_dir(&self, dir: PathBuf) {
@@ -870,6 +884,7 @@ impl ApiState {
             user: self.auth.as_ref().map(|(u, _)| u.clone()),
             cpu_percent: live.cpu_percent,
             cpu_history: live.cpu_history.iter().copied().collect(),
+            cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
             memory_total_bytes: live.memory.map(|m| m.total_bytes),
             memory_used_bytes: live.memory.map(|m| m.used_bytes),
             process_cpu_percent: live.process_cpu_percent,

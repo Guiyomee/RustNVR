@@ -27,6 +27,7 @@ import { leave } from '../lib/unsaved'
 import { useTheme } from '../lib/theme'
 import { ACCENT_PRESETS, accentColors, useAccent } from '../lib/accent'
 import { HOME_PAGES, useHomePage } from '../lib/home'
+import { useDesktopChoice } from '../lib/desktop'
 import { GroupedNav, type NavGroup } from '../components/ui/GroupedNav'
 import { Segmented, Tabs } from '../components/ui/Tabs'
 import { lang, languageChoices, serverLanguage, setLang, t, type LanguageChoice } from '../lib/i18n'
@@ -254,6 +255,21 @@ function ServerLanguageSetting() {
   )
 }
 
+function DesktopSetting() {
+  const [desktop, setDesktop] = useDesktopChoice()
+  return (
+    <Segmented
+      label={t('settings.layout')}
+      options={[
+        { value: 'pages' as const, label: t('settings.layoutPages') },
+        { value: 'desktop' as const, label: t('settings.layoutDesktop') },
+      ]}
+      value={desktop ? 'desktop' : 'pages'}
+      onChange={(v) => setDesktop(v === 'desktop')}
+    />
+  )
+}
+
 function HomePageSetting() {
   const [home, setHome] = useHomePage()
   return (
@@ -312,6 +328,9 @@ function Section({ category }: { category: Category }) {
     case 'general':
       return (
         <SettingsSection title={t('settings.general')} description={t('settings.preferencesOfThisInterfaceSaved')}>
+          <SettingRow label={t('settings.layout')} help={t('settings.layoutHelp')}>
+            <DesktopSetting />
+          </SettingRow>
           <SettingRow label={t('settings.theme')} help={t('settings.keptByThisBrowserSystem')}>
             <ThemeSetting />
           </SettingRow>

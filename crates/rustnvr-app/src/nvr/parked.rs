@@ -12,9 +12,16 @@
 //! forgotten when the vehicle is missing from the pictures analysed over
 //! [`GONE_AFTER_MS`] (in daylight only: at night the recognition misses a
 //! small car far away on every picture for hours), after
-//! [`FORGET_AFTER_MS`] without seeing it, when the camera turns, and when
-//! RustNVR restarts (kept in memory only). A vehicle found on a closer look
-//! (zoomed picture) at a place keeps it too.
+//! [`FORGET_AFTER_MS`] without seeing it, and when RustNVR restarts (kept in
+//! memory only). A vehicle found on a closer look (zoomed picture) at a place
+//! keeps it too.
+//!
+//! A motorised camera that turns does not forget its places: they are boxes in
+//! the picture, so a vehicle is marked parked again only where a place overlaps
+//! it ([`same_place`]). A camera back to the same framing (its rest position, a
+//! preset) finds its parked car as before, instead of counting it as new at
+//! every return; one looking elsewhere matches no box, and a place it does not
+//! come back to see is forgotten after [`GONE_AFTER_MS`] like any other.
 
 use rustnvr_core::{CameraId, DetectedObject};
 use std::collections::HashMap;
@@ -125,14 +132,6 @@ impl Parked {
         if let Some(places) = all.get_mut(camera) {
             seen_closer(places, now_ms, found);
         }
-    }
-
-    /// Forgets the places of `camera` (it turned: the picture changed).
-    pub(super) fn forget(&self, camera: &CameraId) {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(camera);
     }
 }
 
@@ -328,6 +327,34 @@ mod tests {
         let mut other = vec![car([0.0, 0.5, 0.3, 0.8])];
         mark(&places, 3, &mut other);
         assert!(!other[0].parked);
+    }
+
+    #[test]
+    fn a_turning_camera_back_to_its_framing_keeps_the_parked_car() {
+        // A motorised camera (gogui63): a car stands in the drive, the camera
+        // follows a cat elsewhere (no car on those pictures), then comes back
+        // to the same framing. The car must still be parked, not counted as a
+        // new one. Turning no longer forgets the places.
+        let drive = [0.6, 0.5, 0.9, 0.8];
+        let mut places = Vec::new();
+        learn(&mut places, 1, 0, false, &cars(&[drive]));
+        learn(&mut places, 1, 30_000, false, &cars(&[drive]));
+        // The camera turns away: a few pictures of another framing, no car
+        // (well under GONE_AFTER_MS).
+        for i in 1..=4 {
+            learn(&mut places, 2, 30_000 + i * 2_000, false, &cars(&[]));
+        }
+        // Back to the drive: the parked car is recognized, not a new event.
+        let mut back = vec![car([0.61, 0.51, 0.9, 0.8])];
+        mark(&places, 3, &mut back);
+        assert!(
+            back[0].parked,
+            "still the parked car after the camera turned"
+        );
+        // A place the camera never comes back to see still leaves on its own.
+        learn(&mut places, 4, 30_000 + GONE_AFTER_MS, false, &cars(&[]));
+        learn(&mut places, 4, 60_000 + GONE_AFTER_MS, false, &cars(&[]));
+        assert!(places.is_empty());
     }
 
     #[test]

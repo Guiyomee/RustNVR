@@ -34,6 +34,7 @@ use crate::{
 
 mod channel_mapping;
 mod parse;
+mod receiver_report;
 
 /// Internal API, public for a benchmark only.
 #[doc(hidden)]
@@ -468,6 +469,14 @@ fn keepalive_interval(session: &SessionHeader) -> std::time::Duration {
     std::time::Duration::from_secs(std::cmp::min(u64::from(session.timeout_sec), 60)) / 2
 }
 
+/// Returns the current time for RTCP receiver reports' statistics and schedule.
+///
+/// This reads tokio's clock, as the report timer does, so the two agree even
+/// when tests pause time. Otherwise it's the same as `Instant::now()`.
+fn report_now() -> Instant {
+    tokio::time::Instant::now().into_std()
+}
+
 /// Options which must be known right as a session is created.
 ///
 /// Decisions which can be deferred are in [`SetupOptions`] or [`PlayOptions`] instead.
@@ -479,6 +488,10 @@ pub struct SessionOptions {
     teardown: TeardownPolicy,
     unassigned_channel_data: UnassignedChannelDataPolicy,
     session_id: SessionIdPolicy,
+    max_message_size: Option<usize>,
+    receiver_reports: ReceiverReportPolicy,
+    bind_addr: Option<std::net::IpAddr>,
+    backchannel: bool,
 }
 
 /// Policy for handling data received on unassigned RTSP interleaved channels.
@@ -572,6 +585,60 @@ impl std::str::FromStr for SessionIdPolicy {
     }
 }
 
+/// Policy for sending RTCP receiver reports to the server.
+///
+/// Receiver reports, as described in [RFC 3550 section
+/// 6.4.2](https://datatracker.ietf.org/doc/html/rfc3550#section-6.4.2), tell
+/// the server about packet loss and jitter. RFC 3550 section 6 says this
+/// feedback "SHOULD be used in all environments".
+///
+/// Reports cover only streams Retina receives. A backchannel stream (see
+/// [`SessionOptions::backchannel`]) gets none; Retina describes the media it
+/// sends there in RTCP sender reports instead.
+///
+/// Specify via [`SessionOptions::receiver_reports`].
+#[derive(Copy, Clone, Debug, Default, derive_more::Display)]
+#[non_exhaustive]
+pub enum ReceiverReportPolicy {
+    /// Default policy: currently `Never`.
+    #[default]
+    #[display("default")]
+    Default,
+
+    /// Never send receiver reports.
+    #[display("never")]
+    Never,
+
+    /// Send receiver reports while playing, for each stream on its RTCP
+    /// interleaved channel or UDP port, about every 5 seconds.
+    #[display("always")]
+    Always,
+}
+
+impl ReceiverReportPolicy {
+    fn enabled(self) -> bool {
+        match self {
+            ReceiverReportPolicy::Default | ReceiverReportPolicy::Never => false,
+            ReceiverReportPolicy::Always => true,
+        }
+    }
+}
+
+impl std::str::FromStr for ReceiverReportPolicy {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(match s {
+            "default" => ReceiverReportPolicy::Default,
+            "never" => ReceiverReportPolicy::Never,
+            "always" => ReceiverReportPolicy::Always,
+            _ => bail!(ErrorInt::InvalidArgument(format!(
+                "bad ReceiverReportPolicy {s}; expected default, never, or always"
+            ))),
+        })
+    }
+}
+
 /// The RTP packet transport to request.
 ///
 /// Defaults to `Transport::Tcp`.
@@ -586,9 +653,9 @@ pub enum Transport {
     ///
     /// This support is currently only suitable for a LAN for a couple reasons:
     /// *   There's no reorder buffer, so out-of-order packets are all dropped.
-    /// *   There's no support for sending RTCP RRs (receiver reports), so
-    ///     servers won't have the correct information to measure packet loss
-    ///     and pace packets appropriately.
+    /// *   RTCP RRs (receiver reports) aren't sent by default, so servers won't
+    ///     have the correct information to measure packet loss and pace packets
+    ///     appropriately. See [`SessionOptions::receiver_reports`].
     #[display("udp")]
     Udp(UdpTransportOptions),
 }
@@ -632,6 +699,15 @@ impl SessionOptions {
         self
     }
 
+    /// Binds outgoing connections (the RTSP TCP connection, and UDP data sockets when using UDP
+    /// transport) to this local address. Useful when the host has several local addresses and the
+    /// OS would otherwise pick a source address the server has no route back to (e.g. a link-local
+    /// address beside a routable one). The port is chosen by the OS.
+    pub fn bind(mut self, bind_addr: Option<std::net::IpAddr>) -> Self {
+        self.bind_addr = bind_addr;
+        self
+    }
+
     /// Sends the given user agent string with each request.
     pub fn user_agent(mut self, user_agent: String) -> Self {
         self.user_agent = if user_agent.is_empty() {
@@ -659,6 +735,63 @@ impl SessionOptions {
 
     pub fn session_id(mut self, policy: SessionIdPolicy) -> Self {
         self.session_id = policy;
+        self
+    }
+
+    /// Limits the size in bytes (head and body combined) of each RTSP
+    /// response (or request) read from the server.
+    ///
+    /// A larger message fails the session with an RTSP framing error rather
+    /// than being buffered in full. The limit is checked as the head arrives
+    /// and against its `Content-Length` before the body is read. It doesn't
+    /// apply to interleaved data messages, which are inherently limited to a
+    /// 4-byte head and a body under 64 KiB.
+    ///
+    /// There's no limit by default. Real servers' responses are small; a
+    /// `DESCRIBE` response is typically a few KiB.
+    pub fn max_message_size(mut self, max_message_size: usize) -> Self {
+        self.max_message_size = Some(max_message_size);
+        self
+    }
+
+    /// Sets the policy for sending RTCP receiver reports.
+    ///
+    /// See [`ReceiverReportPolicy`].
+    pub fn receiver_reports(mut self, policy: ReceiverReportPolicy) -> Self {
+        self.receiver_reports = policy;
+        self
+    }
+
+    fn get_max_message_size(&self) -> usize {
+        self.max_message_size.unwrap_or(usize::MAX)
+    }
+
+    /// Requests an ONVIF backchannel: media sent from the client to the server,
+    /// such as audio for a camera's speaker. Defaults to false.
+    ///
+    /// When true, the `DESCRIBE` request carries the `Require:
+    /// www.onvif.org/ver20/backchannel` header defined in the [ONVIF Streaming
+    /// Specification](https://www.onvif.org/specs/stream/ONVIF-Streaming-Spec.pdf)
+    /// section 5.3. A server which supports it adds media marked
+    /// `a=sendonly`, such as audio for its speaker; these appear in
+    /// [`Session::streams`] with [`Stream::direction`]
+    /// [`StreamDirection::Sending`]. Set one up with [`Session::setup`] (TCP
+    /// only) alongside the streams to receive, then send packets via the
+    /// [`futures::Sink`] impl on [`Session<Playing>`] or [`Demuxed`]. The
+    /// `SETUP` of a sending stream and the following `PLAY` and `TEARDOWN`
+    /// requests also carry the `Require` header.
+    ///
+    /// A server which doesn't understand the header fails the `DESCRIBE` with
+    /// status `551 Option not supported` (section 5.3.2); the error's
+    /// description then suggests the backchannel as the cause. Retina doesn't
+    /// retry. The spec says the client can try again without the backchannel;
+    /// callers can check [`Error::status_code`] to decide.
+    ///
+    /// A failed `SETUP` of a sending stream, as of any stream, leaves it
+    /// unused and the session usable: the caller may go on to set up others
+    /// and `PLAY` without it.
+    pub fn backchannel(mut self, backchannel: bool) -> Self {
+        self.backchannel = backchannel;
         self
     }
 }
@@ -797,6 +930,30 @@ impl std::ops::Deref for Tool {
     }
 }
 
+/// The direction in which a [`Stream`]'s media flows, from the client's point of view.
+///
+/// See [`Stream::direction`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StreamDirection {
+    /// The server sends media; Retina receives it via the [`futures::Stream`]
+    /// impls on [`Session<Playing>`] and [`Demuxed`]. This is the usual case.
+    Receiving,
+
+    /// Retina sends media to the server via the [`futures::Sink`] impls on
+    /// [`Session<Playing>`] and [`Demuxed`].
+    ///
+    /// This is an ONVIF backchannel stream ([ONVIF Streaming
+    /// Specification](https://www.onvif.org/specs/stream/ONVIF-Streaming-Spec.pdf)
+    /// section 5.3). A stream is sending if the backchannel was requested via
+    /// [`SessionOptions::backchannel`] and the server's `DESCRIBE` response
+    /// marks its media description `a=sendonly`, which ONVIF uses for media
+    /// sent from the client to the server (section 5.3.2). A media description
+    /// without a direction attribute has the session's ([RFC 8866 section
+    /// 6.7](https://datatracker.ietf.org/doc/html/rfc8866#section-6.7)).
+    Sending,
+}
+
 /// Information about a stream offered within a presentation.
 ///
 /// Currently if multiple formats are offered, this only describes the first.
@@ -812,6 +969,7 @@ pub struct Stream {
     channels: Option<NonZeroU16>,
     framerate: Option<f32>,
     control: Option<Url>,
+    direction: StreamDirection,
 }
 
 impl std::fmt::Debug for Stream {
@@ -824,6 +982,7 @@ impl std::fmt::Debug for Stream {
             .field("clock_rate", &self.clock_rate_hz)
             .field("channels", &self.channels)
             .field("framerate", &self.framerate)
+            .field("direction", &self.direction)
             .field("depacketizer", &self.depacketizer)
             .field("state", &self.state)
             .finish()
@@ -846,7 +1005,7 @@ impl Stream {
     /// claimed in the
     /// [ONVIF Streaming Spec](https://www.onvif.org/specs/stream/ONVIF-Streaming-Spec.pdf):
     /// *   `vnd.onvif.metadata`
-    /// *   `vnd.onvif.metadata.gzip`,
+    /// *   `vnd.onvif.metadata+gzip`
     /// *   `vnd.onvif.metadata.exi.onvif`
     /// *   `vnd.onvif.metadata.exi.ext`
     #[inline]
@@ -890,6 +1049,16 @@ impl Stream {
     #[inline]
     pub fn control(&self) -> Option<&Url> {
         self.control.as_ref()
+    }
+
+    /// Returns whether Retina receives or sends this stream's media.
+    ///
+    /// This is [`StreamDirection::Receiving`] unless
+    /// [`SessionOptions::backchannel`] is set and the stream is an ONVIF
+    /// backchannel; see [`StreamDirection::Sending`] for the exact conditions.
+    #[inline]
+    pub fn direction(&self) -> StreamDirection {
+        self.direction
     }
 }
 
@@ -969,6 +1138,12 @@ enum StreamState {
         rtp_handler: rtp::InorderParser,
         ctx: StreamContext,
         udp_sockets: Option<UdpSockets>,
+
+        /// Reception statistics for RTCP receiver reports, iff they're enabled.
+        reception: Option<receiver_report::ReceptionStats>,
+
+        /// For a [`StreamDirection::Sending`] stream, the state of sent RTP and RTCP.
+        sender: Option<Box<rtp::Sender>>,
     },
 }
 
@@ -997,10 +1172,21 @@ struct StreamStateInit {
 }
 
 /// Username and password authentication credentials.
-#[derive(Clone, Debug, Eq, PartialEq)]
+///
+/// The `Debug` impl omits the password, so credentials don't end up in logs.
+#[derive(Clone, Eq, PartialEq)]
 pub struct Credentials {
     pub username: String,
     pub password: String,
+}
+
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials")
+            .field("username", &self.username)
+            .field("password", &format_args!("<redacted>"))
+            .finish()
+    }
 }
 
 /// Marker trait for the state of a [Session].
@@ -1022,8 +1208,27 @@ impl State for Described {}
 
 enum KeepaliveState {
     Idle,
-    Flushing { cseq: u32, method: KeepaliveMethod },
-    Waiting { cseq: u32, method: KeepaliveMethod },
+
+    /// The keepalive request has been queued but not completely written.
+    Flushing {
+        cseq: u32,
+        method: KeepaliveMethod,
+
+        /// The connection's [`written`](crate::tokio::Connection::written)
+        /// count at which the request will have been written.
+        ///
+        /// The write buffer is shared with backchannel media queued via the
+        /// `Sink` impl, so it may never be empty for long. The request counts as
+        /// written once this mark is reached, regardless of what's queued
+        /// after it.
+        end: u64,
+    },
+
+    /// The keepalive request has been written; awaiting the response.
+    Waiting {
+        cseq: u32,
+        method: KeepaliveMethod,
+    },
 }
 
 #[repr(u8)]
@@ -1042,6 +1247,16 @@ impl From<KeepaliveMethod> for msg::Method {
             KeepaliveMethod::GetParameter => msg::Method::GET_PARAMETER,
         }
     }
+}
+
+/// The state of RTCP receiver reports; only used in state `Playing` when
+/// they're enabled via [`SessionOptions::receiver_reports`].
+struct ReportState {
+    writer: receiver_report::ReportWriter,
+    schedule: receiver_report::ReportSchedule,
+
+    /// Fires at `schedule.next_due()`.
+    timer: Pin<Box<tokio::time::Sleep>>,
 }
 
 /// State after a `PLAY`; use via `Session<Playing>`.
@@ -1089,6 +1304,8 @@ enum ResponseMode {
 /// 3. Start playing via [`Session::play`].
 /// 4. Get packets via the [`futures::stream::Stream`] impl on `Session<Playing>`,
 ///    or frames via the [`futures::stream::Stream`] impl returned by [`Session<Playing>::demuxed`].
+///    If a [`StreamDirection::Sending`] stream (ONVIF backchannel) was set up,
+///    send packets on it via the [`futures::sink::Sink`] impl on `Session<Playing>`.
 /// 5. Drop the session. Retina may issue a `TEARDOWN` in the background, depending on the
 ///    [`SessionOptions::teardown`] parameter.
 /// 6. Possibly wait for `TEARDOWN` to complete; see
@@ -1131,6 +1348,10 @@ struct SessionInner {
 
     keepalive_timer: Option<Pin<Box<tokio::time::Sleep>>>,
 
+    /// The state of RTCP receiver reports, iff they're enabled; only used in
+    /// state `Playing`.
+    reports: Option<ReportState>,
+
     /// Bitmask of [`SessionFlag`]s.
     flags: u8,
 
@@ -1160,16 +1381,43 @@ enum SessionFlag {
     /// Set if an `OPTIONS` request has completed and advertised supported for
     /// `GET_PARAMETER`.
     GetParameterSupported = 0x10,
+
+    /// Set if a [`StreamDirection::Sending`] stream has been set up, so the
+    /// session uses the ONVIF backchannel.
+    Backchannel = 0x20,
+
+    /// Set while a keepalive is being retried at once with a fresh authentication
+    /// challenge, so a server that keeps refusing is not retried every second.
+    KeepaliveAuthRetry = 0x40,
+}
+
+/// The `Require` header value for the ONVIF backchannel, as defined in the
+/// [ONVIF Streaming Specification](https://www.onvif.org/specs/stream/ONVIF-Streaming-Spec.pdf)
+/// section 5.3.1.
+const BACKCHANNEL_REQUIRE: &str = "www.onvif.org/ver20/backchannel";
+const _: () = assert!(crate::rtsp::table::is_valid_header_value(
+    BACKCHANNEL_REQUIRE.as_bytes()
+));
+
+/// Returns [`BACKCHANNEL_REQUIRE`] as a header value.
+fn backchannel_require() -> msg::HeaderValue {
+    msg::HeaderValue::try_from(BACKCHANNEL_REQUIRE)
+        .expect("BACKCHANNEL_REQUIRE is checked to be a valid header value at compile time")
 }
 
 impl RtspConnection {
-    async fn connect(url: &Url) -> Result<Self, Error> {
+    async fn connect(url: &Url, options: &SessionOptions) -> Result<Self, Error> {
         let host =
             RtspConnection::validate_url(url).map_err(|e| wrap!(ErrorInt::InvalidArgument(e)))?;
         let port = url.port().unwrap_or(554);
-        let inner = crate::tokio::Connection::connect(host, port)
-            .await
-            .map_err(|e| wrap!(ErrorInt::ConnectError(e)))?;
+        let inner = crate::tokio::Connection::connect(
+            host,
+            port,
+            options.get_max_message_size(),
+            options.bind_addr,
+        )
+        .await
+        .map_err(|e| wrap!(ErrorInt::ConnectError(e)))?;
         Ok(Self {
             inner,
             channels: ChannelMappings::default(),
@@ -1458,7 +1706,7 @@ impl Session<Described> {
     ///
     /// Expects to be called from a tokio runtime.
     pub async fn describe(url: Url, options: SessionOptions) -> Result<Self, Error> {
-        let conn = RtspConnection::connect(&url).await?;
+        let conn = RtspConnection::connect(&url, &options).await?;
         Self::describe_with_conn(conn, options, url).await
     }
 
@@ -1467,15 +1715,22 @@ impl Session<Described> {
         options: SessionOptions,
         url: Url,
     ) -> Result<Self, Error> {
+        let mut headers: msg::Headers = [(
+            msg::HeaderName::ACCEPT,
+            msg::HeaderValue::try_from("application/sdp").unwrap(),
+        )]
+        .into();
+        if options.backchannel {
+            // ONVIF Streaming Specification section 5.3.2: "A client shall
+            // include the feature tag in its DESCRIBE request to indicate that a
+            // bidirectional data connection shall be established."
+            headers.insert(msg::HeaderName::REQUIRE, backchannel_require());
+        }
         let mut req = OwnedMessage::Request {
             head: msg::Request {
                 method: msg::Method::DESCRIBE,
                 request_uri: Some(url.clone()),
-                headers: [(
-                    msg::HeaderName::ACCEPT,
-                    msg::HeaderValue::try_from("application/sdp").unwrap(),
-                )]
-                .into(),
+                headers,
             },
             body: Bytes::new(),
         };
@@ -1488,18 +1743,46 @@ impl Session<Described> {
                 &mut requested_auth,
                 &mut req,
             )
-            .await?;
-        let presentation =
-            parse::parse_describe(url, &response, &resp_body).map_err(|description| {
-                wrap!(ErrorInt::RtspResponseError {
-                    conn_ctx: *conn.inner.ctx(),
+            .await
+            .map_err(|e| match &*e.0 {
+                // Point out the likely cause. ONVIF Streaming Specification
+                // section 5.3.2: "An RTSP server that does not understand the
+                // backchannel feature tag or does not support bidirectional
+                // data connections shall respond with an error code 551
+                // Option not supported".
+                ErrorInt::RtspResponseError {
+                    conn_ctx,
                     msg_ctx,
-                    method: msg::Method::DESCRIBE,
+                    method,
                     cseq,
-                    status: response.status_code,
+                    status,
                     description,
-                })
+                } if options.backchannel && *status == StatusCode::OPTION_NOT_SUPPORTED => {
+                    wrap!(ErrorInt::RtspResponseError {
+                        conn_ctx: *conn_ctx,
+                        msg_ctx: *msg_ctx,
+                        method: method.clone(),
+                        cseq: *cseq,
+                        status: *status,
+                        description: format!(
+                            "{description}; the server may not support the ONVIF backchannel \
+                             requested via SessionOptions::backchannel"
+                        ),
+                    })
+                }
+                _ => e,
             })?;
+        let presentation = parse::parse_describe(url, &response, &resp_body, options.backchannel)
+            .map_err(|description| {
+            wrap!(ErrorInt::RtspResponseError {
+                conn_ctx: *conn.inner.ctx(),
+                msg_ctx,
+                method: msg::Method::DESCRIBE,
+                cseq,
+                status: response.status_code,
+                description,
+            })
+        })?;
         let describe_status = response.status_code;
         let sdp = resp_body;
         Ok(Session(
@@ -1514,6 +1797,7 @@ impl Session<Described> {
                 describe_status,
                 keepalive_state: KeepaliveState::Idle,
                 keepalive_timer: None,
+                reports: None,
                 flags: 0,
                 udp_next_poll_i: 0,
             }),
@@ -1538,6 +1822,10 @@ impl Session<Described> {
     /// seems like a bad idea to try to assign more interleaved channels without
     /// inspect that first.
     ///
+    /// A [`StreamDirection::Sending`] stream (ONVIF backchannel) can currently
+    /// only be set up with [`Transport::Tcp`]; `SETUP` with
+    /// [`Transport::Udp`] fails without sending a request.
+    ///
     /// Panics if `stream_i >= self.streams().len()`.
     pub async fn setup(&mut self, stream_i: usize, options: SetupOptions) -> Result<(), Error> {
         let inner = &mut self.0.as_mut().project();
@@ -1549,12 +1837,27 @@ impl Session<Described> {
         if !matches!(stream.state, StreamState::Uninit) {
             bail!(ErrorInt::FailedPrecondition("stream already set up".into()));
         }
+        let sending = stream.direction == StreamDirection::Sending;
+        if sending && matches!(options.transport, Transport::Udp(_)) {
+            bail!(ErrorInt::Unsupported(format!(
+                "stream {stream_i} is an ONVIF backchannel (a=sendonly), which Retina can only send \
+                 over Transport::Tcp"
+            )));
+        }
         let url = stream
             .control
             .as_ref()
             .unwrap_or(&inner.presentation.control)
             .clone();
         let mut headers = msg::Headers::default();
+        if sending {
+            // ONVIF Streaming Specification section 5.3.1: the `Require`
+            // header "shall be included in any request where the server is
+            // required to understand that feature to correctly perform the
+            // request". Section 5.3.2.2's example sends it on the
+            // backchannel's `SETUP` and not on the others.
+            headers.insert(msg::HeaderName::REQUIRE, backchannel_require());
+        }
         let udp = match options.transport {
             Transport::Tcp(_) => {
                 let proposed_channel_id = conn.channels.next_unassigned().ok_or_else(|| {
@@ -1606,10 +1909,7 @@ impl Session<Described> {
             }
         };
         if let &mut Some(ref s) = inner.session {
-            headers.insert(
-                msg::HeaderName::SESSION,
-                msg::HeaderValue::try_from(s.id.to_string()).unwrap(),
-            );
+            headers.insert(msg::HeaderName::SESSION, s.id.clone());
         }
         let mut req = OwnedMessage::Request {
             head: msg::Request {
@@ -1642,7 +1942,7 @@ impl Session<Described> {
             })
         })?;
         match inner.session.as_ref() {
-            Some(SessionHeader { id, .. }) if id.as_ref() != &*response.session.id => {
+            Some(SessionHeader { id, .. }) if *id != response.session.id => {
                 match inner.options.session_id {
                     SessionIdPolicy::UseFirst => (),
                     _ => {
@@ -1746,6 +2046,9 @@ impl Session<Described> {
         {
             d.set_frame_format(format);
         }
+        if sending {
+            *inner.flags |= SessionFlag::Backchannel as u8;
+        }
         stream.state = StreamState::Init(StreamStateInit {
             ssrc: response.ssrc,
             initial_seq: None,
@@ -1760,6 +2063,10 @@ impl Session<Described> {
     ///
     /// The presentation must support aggregate control, as defined in [RFC 2326
     /// section 1.3](https://tools.ietf.org/html/rfc2326#section-1.3).
+    ///
+    /// If a [`StreamDirection::Sending`] stream has been set up, the request
+    /// carries the ONVIF backchannel `Require` header, and the caller may send
+    /// on it as soon as this returns.
     pub async fn play(mut self, policy: PlayOptions) -> Result<Session<Playing>, Error> {
         let inner = self.0.as_mut().project();
         let conn = inner
@@ -1785,6 +2092,22 @@ impl Session<Described> {
 
         trace!("PLAY with channel mappings: {:#?}", conn.channels);
         *inner.flags |= SessionFlag::MaybePlaying as u8;
+        let mut headers: msg::Headers = [
+            (msg::HeaderName::SESSION, session.id.clone()),
+            (
+                msg::HeaderName::RANGE,
+                msg::HeaderValue::try_from("npt=0.000-").unwrap(),
+            ),
+        ]
+        .into();
+        if *inner.flags & (SessionFlag::Backchannel as u8) != 0 {
+            // ONVIF Streaming Specification section 5.3.2.2: "The
+            // Require-header indicates that a special interpretation of the
+            // PLAY command is necessary. The command covers both starting of
+            // the video and audio stream from NVT to the client and starting
+            // the audio connection from client to server."
+            headers.insert(msg::HeaderName::REQUIRE, backchannel_require());
+        }
         let (msg_ctx, cseq, response, _resp_body) = conn
             .send(
                 ResponseMode::Play,
@@ -1795,17 +2118,7 @@ impl Session<Described> {
                     head: msg::Request {
                         method: msg::Method::PLAY,
                         request_uri: Some(inner.presentation.control.clone()),
-                        headers: [
-                            (
-                                msg::HeaderName::SESSION,
-                                msg::HeaderValue::try_from(&*session.id).unwrap(),
-                            ),
-                            (
-                                msg::HeaderName::RANGE,
-                                msg::HeaderValue::try_from("npt=0.000-").unwrap(),
-                            ),
-                        ]
-                        .into(),
+                        headers,
                     },
                     body: Bytes::new(),
                 },
@@ -1822,18 +2135,22 @@ impl Session<Described> {
             })
         })?;
 
-        // Count how many streams have been setup (not how many are in the presentation).
+        // Count how many streams to receive have been setup (not how many are
+        // in the presentation). Sending streams have no say in timestamps:
+        // servers don't necessarily describe them in `RTP-Info`.
         let setup_streams = inner
             .presentation
             .streams
             .iter()
-            .filter(|s| matches!(s.state, StreamState::Init(_)))
+            .filter(|s| {
+                s.direction == StreamDirection::Receiving && matches!(s.state, StreamState::Init(_))
+            })
             .count();
 
         let all_have_time = inner.presentation.streams.iter().all(|s| match s.state {
             StreamState::Init(StreamStateInit {
                 initial_rtptime, ..
-            }) => initial_rtptime.is_some(),
+            }) if s.direction == StreamDirection::Receiving => initial_rtptime.is_some(),
             _ => true,
         });
 
@@ -1841,6 +2158,46 @@ impl Session<Described> {
         // parameters are present while doing so.
         for (i, s) in inner.presentation.streams.iter_mut().enumerate() {
             match std::mem::replace(&mut s.state, StreamState::Uninit) {
+                StreamState::Init(StreamStateInit { ctx, .. })
+                    if s.direction == StreamDirection::Sending =>
+                {
+                    let conn_ctx = conn.inner.ctx();
+                    s.state = StreamState::Playing {
+                        // The timeline only places timestamps of any RTCP
+                        // sender reports the server sends on this stream.
+                        timeline: Timeline::new(None, s.clock_rate_hz, None).map_err(
+                            |description| {
+                                wrap!(ErrorInt::RtspResponseError {
+                                    conn_ctx: *conn_ctx,
+                                    msg_ctx,
+                                    method: msg::Method::PLAY,
+                                    cseq,
+                                    status: response.status_code,
+                                    description,
+                                })
+                            },
+                        )?,
+
+                        // Handles RTCP receiver reports the server sends about
+                        // Retina's packets. These have the server's SSRC, so
+                        // don't expect Retina's.
+                        rtp_handler: rtp::InorderParser::new(
+                            None,
+                            None,
+                            s.rtp_payload_type,
+                            policy.unknown_rtcp_ssrc,
+                        ),
+                        ctx,
+                        udp_sockets: None,
+
+                        // Receiver reports describe only media Retina receives.
+                        reception: None,
+                        sender: Some(Box::new(rtp::Sender::new(
+                            s.rtp_payload_type,
+                            s.clock_rate_hz,
+                        ))),
+                    };
+                }
                 StreamState::Init(StreamStateInit {
                     initial_rtptime,
                     initial_seq,
@@ -1920,10 +2277,17 @@ impl Session<Described> {
                         rtp_handler: rtp::InorderParser::new(
                             ssrc,
                             initial_seq,
+                            s.rtp_payload_type,
                             policy.unknown_rtcp_ssrc,
                         ),
                         ctx,
                         udp_sockets,
+                        reception: inner
+                            .options
+                            .receiver_reports
+                            .enabled()
+                            .then(|| receiver_report::ReceptionStats::new(s.clock_rate_hz)),
+                        sender: None,
                     };
                 }
                 StreamState::Uninit => {}
@@ -1931,6 +2295,15 @@ impl Session<Described> {
             };
         }
         *inner.keepalive_timer = Some(Box::pin(tokio::time::sleep(keepalive_interval(session))));
+        if inner.options.receiver_reports.enabled() {
+            let mut rng = rand::thread_rng();
+            let schedule = receiver_report::ReportSchedule::new(report_now(), &mut rng);
+            *inner.reports = Some(ReportState {
+                writer: receiver_report::ReportWriter::random(&mut rng),
+                timer: Box::pin(tokio::time::sleep_until(schedule.next_due().into())),
+                schedule,
+            });
+        }
         Ok(Session(self.0, Playing(())))
     }
 }
@@ -2085,7 +2458,8 @@ impl Session<Playing> {
             .as_ref()
             .ok_or_else(|| wrap!(ErrorInt::FailedPrecondition("no connection".into())))?;
         for s in &mut *inner.presentation.streams {
-            if matches!(s.state, StreamState::Playing { .. })
+            if s.direction == StreamDirection::Receiving
+                && matches!(s.state, StreamState::Playing { .. })
                 && let Err(ref description) = s.depacketizer
             {
                 bail!(ErrorInt::RtspResponseError {
@@ -2118,34 +2492,32 @@ impl Session<Playing> {
             .conn
             .as_mut()
             .ok_or_else(|| wrap!(ErrorInt::FailedPrecondition("no connection".into())))?;
-        // Expect the previous keepalive request to have finished.
-        match inner.keepalive_state {
-            KeepaliveState::Flushing { cseq, .. } => bail!(ErrorInt::WriteError {
-                conn_ctx: *conn.inner.ctx(),
-                source: std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    format!("Unable to write keepalive {cseq} within {keepalive_interval:?}",),
-                ),
-            }),
-            KeepaliveState::Waiting { cseq, .. } => bail!(ErrorInt::RtspReadError {
-                conn_ctx: *conn.inner.ctx(),
-                msg_ctx: conn.inner.eof_ctx(),
-                source: std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    format!(
-                        "Server failed to respond to keepalive {cseq} within {keepalive_interval:?}",
+        // Expect the previous keepalive request to have finished. A request
+        // still marked `Flushing` may have been written since by the `Sink`
+        // impl's flush; then only the response is missing.
+        match *inner.keepalive_state {
+            KeepaliveState::Flushing { cseq, end, .. } if conn.inner.written() < end => {
+                bail!(ErrorInt::WriteError {
+                    conn_ctx: *conn.inner.ctx(),
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        format!("Unable to write keepalive {cseq} within {keepalive_interval:?}",),
                     ),
-                ),
-            }),
+                })
+            }
+            KeepaliveState::Flushing { cseq, .. } | KeepaliveState::Waiting { cseq, .. } => {
+                bail!(ErrorInt::RtspReadError {
+                    conn_ctx: *conn.inner.ctx(),
+                    msg_ctx: conn.inner.eof_ctx(),
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        format!(
+                            "Server failed to respond to keepalive {cseq} within {keepalive_interval:?}",
+                        ),
+                    ),
+                })
+            }
             KeepaliveState::Idle => {}
-        }
-
-        // Currently the only outbound data should be keepalives, and the previous one
-        // has already been flushed, so there's no reason the Sink shouldn't be ready.
-        if matches!(conn.inner.poll_ready_unpin(cx), Poll::Pending) {
-            bail!(ErrorInt::Internal(
-                "Unexpectedly not ready to send keepalive".into()
-            ));
         }
 
         // Send a new keepalive and reset the timer.
@@ -2178,23 +2550,27 @@ impl Session<Playing> {
             head: msg::Request {
                 method: method.into(),
                 request_uri: Some(inner.presentation.base_url.clone()),
-                headers: [(
-                    msg::HeaderName::SESSION,
-                    msg::HeaderValue::try_from(session.id.to_string()).unwrap(),
-                )]
-                .into(),
+                headers: [(msg::HeaderName::SESSION, session.id.clone())].into(),
             },
             body: Bytes::new(),
         };
         let cseq = conn.fill_req(inner.options, inner.requested_auth, &mut req)?;
         trace!("sending {:?} keepalive", method);
-        conn.inner
-            .start_send_unpin(req)
-            .expect("encoding is infallible");
-        *inner.keepalive_state = match conn.inner.poll_flush_unpin(cx) {
-            Poll::Ready(Ok(())) => KeepaliveState::Waiting { cseq, method },
-            Poll::Ready(Err(e)) => bail!(e),
-            Poll::Pending => KeepaliveState::Flushing { cseq, method },
+
+        // The outbound data are keepalives, receiver reports, and backchannel
+        // media with its RTCP. The connection's `start_send` needs no
+        // readiness: it appends to the write buffer, after anything queued
+        // earlier, so a keepalive never waits on backchannel backpressure. It
+        // fails only if an earlier write failed.
+        conn.inner.start_send_unpin(req).map_err(|e| wrap!(e))?;
+        let end = conn.inner.queued_end();
+        if let Poll::Ready(Err(e)) = conn.inner.poll_flush_unpin(cx) {
+            bail!(e);
+        }
+        *inner.keepalive_state = if conn.inner.written() >= end {
+            KeepaliveState::Waiting { cseq, method }
+        } else {
+            KeepaliveState::Flushing { cseq, method, end }
         };
 
         inner
@@ -2206,6 +2582,70 @@ impl Session<Playing> {
         Ok(())
     }
 
+    /// Writes a receiver report for each stream and schedules the next.
+    ///
+    /// Each stream is its own RTP session, so each gets its own report on its
+    /// own RTCP channel or socket. Over TCP, the report is queued on the RTSP
+    /// connection, and the poll loop flushes it (along with any keepalive). Over
+    /// UDP, it's sent right away if the socket has room; otherwise this report
+    /// is skipped, as later reports carry cumulative statistics anyway.
+    fn handle_report_timer(mut self: Pin<&mut Self>) -> Result<(), Error> {
+        let inner = self.0.as_mut().project();
+        let reports = inner
+            .reports
+            .as_mut()
+            .expect("report timer can't fire without reports");
+        let conn = inner
+            .conn
+            .as_mut()
+            .ok_or_else(|| wrap!(ErrorInt::FailedPrecondition("no connection".into())))?;
+        let now = report_now();
+        for (i, s) in inner.presentation.streams.iter_mut().enumerate() {
+            let StreamState::Playing {
+                ctx,
+                udp_sockets,
+                reception: Some(reception),
+                ..
+            } = &mut s.state
+            else {
+                continue;
+            };
+            let block = reception.report_block(now);
+            trace!("sending RTCP receiver report for stream {i}: {block:?}");
+            let pkt = reports.writer.write(block.as_ref());
+            match (udp_sockets, &ctx.0) {
+                (Some(sockets), _) => {
+                    if let Err(e) = sockets.rtcp.try_send(&pkt) {
+                        // `ConnectionRefused` can follow an ICMP error, as with
+                        // `punch_firewall_hole`. Neither it nor a full socket
+                        // buffer is a reason to end the session.
+                        match e.kind() {
+                            io::ErrorKind::WouldBlock | io::ErrorKind::ConnectionRefused => {
+                                debug!("Unable to send RTCP receiver report for stream {i}: {e}")
+                            }
+                            _ => warn!("Unable to send RTCP receiver report for stream {i}: {e}"),
+                        }
+                    }
+                }
+                (None, StreamContextInner::Tcp(tcp)) => {
+                    conn.inner
+                        .start_send_unpin(OwnedMessage::Data {
+                            channel_id: tcp.rtp_channel_id + 1,
+                            body: Bytes::from(pkt),
+                        })
+                        .map_err(|e| wrap!(e))?;
+                }
+                (None, _) => unreachable!("stream {i} has neither TCP nor UDP context"),
+            }
+        }
+        reports.schedule.sent(now, &mut rand::thread_rng());
+        reports
+            .timer
+            .as_mut()
+            .reset(reports.schedule.next_due().into());
+        Ok(())
+    }
+
     fn handle_response(
         mut self: Pin<&mut Self>,
         msg_ctx: &crate::RtspMessageContext,
@@ -2213,15 +2653,61 @@ impl Session<Playing> {
     ) -> Result<(), Error> {
         let inner = self.0.as_mut().project();
         match inner.keepalive_state {
-            KeepaliveState::Waiting { cseq, method }
+            // The response may arrive while still `Flushing`: the write buffer
+            // is shared with the `Sink` impl, whose flush may write the
+            // keepalive before the `Stream` impl next checks.
+            KeepaliveState::Flushing { cseq, method, .. }
+            | KeepaliveState::Waiting { cseq, method }
                 if parse::get_cseq(&response) == Some(*cseq) =>
             {
                 // We don't care if the keepalive response succeeds or fails, but we should
                 // log it, to help debugging if on failure the server doesn't extend the
                 // timeout or gets angry and closes the connection. (rtsp-simple-server
                 // does the latter as of 2022-08-07, though I'm told this will be fixed.)
+                // A keepalive retried with a fresh challenge (below) gets one retry only:
+                // whatever this response is, the flag is spent.
+                let retry = SessionFlag::KeepaliveAuthRetry as u8;
+                let retried = *inner.flags & retry != 0;
+                *inner.flags &= !retry;
+                let mut retrying = false;
                 if !response.status_code.is_success() {
-                    warn!("keepalive failed with {:?}", response.status_code);
+                    // Some cameras (Axis, measured 2026-11-08) refuse a keepalive that reuses
+                    // the handshake's digest nonce and send a fresh challenge. Adopt it, so the
+                    // next keepalive authenticates; otherwise every keepalive fails and only
+                    // cameras that also count RTCP receiver reports keep the session alive.
+                    if response.status_code == StatusCode::UNAUTHORIZED
+                        && inner.options.creds.is_some()
+                        && let Some(h) = response.headers.get("WWW-Authenticate")
+                    {
+                        let h: &str = h;
+                        match http_auth::PasswordClient::try_from(h) {
+                            Ok(c) => {
+                                *inner.requested_auth = Some(c);
+                                if !retried {
+                                    // Retry once, soon, with the fresh challenge, so this
+                                    // keepalive window still gets an accepted keepalive; a
+                                    // server that refuses the retry too waits for the normal
+                                    // interval.
+                                    *inner.flags |= retry;
+                                    if let Some(t) = inner.keepalive_timer.as_mut() {
+                                        t.as_mut().reset(
+                                            tokio::time::Instant::now()
+                                                + std::time::Duration::from_secs(1),
+                                        );
+                                    }
+                                    retrying = true;
+                                }
+                            }
+                            Err(e) => {
+                                warn!("keepalive: can't understand WWW-Authenticate: {e}");
+                            }
+                        }
+                    }
+                    if retrying {
+                        debug!("keepalive refused with a fresh challenge; retrying in 1 s");
+                    } else {
+                        warn!("keepalive failed with {:?}", response.status_code);
+                    }
                 } else {
                     trace!("keepalive succeeded with {:?}", response.status_code);
                     if matches!(method, KeepaliveMethod::Options) {
@@ -2494,12 +2980,21 @@ impl Session<Playing> {
             rtp_handler,
             ctx: stream_ctx,
             udp_sockets,
+            reception,
             ..
         } = &mut stream.state
         else {
             unreachable!("stream {} not in Playing state", item.stream_i);
         };
         match item.channel_type {
+            ChannelType::Rtp if stream.direction == StreamDirection::Sending => {
+                // Retina sends RTP on this stream; the server shouldn't.
+                debug!(
+                    "ignoring RTP packet received on sending stream {}",
+                    item.stream_i
+                );
+                Ok(None)
+            }
             ChannelType::Rtp => {
                 let body_len = usize::from(item.body_len);
                 let split = match udp_sockets {
@@ -2516,6 +3011,23 @@ impl Session<Playing> {
                             description: rtp_handler.validate_error(reason, split),
                         })
                     })?;
+
+                // Count the packet for receiver reports as it arrives, before
+                // `rtp_handler` skips or rejects it for being out of order: RFC
+                // 3550 appendix A.1 counts reordered and duplicate packets as
+                // received. Like `rtp_handler`, ignore pt=50 packets and
+                // another stream's packets.
+                if let Some(reception) = reception
+                    && header.payload_type() != 50
+                    && !rtp_handler.is_other_stream(&header)
+                {
+                    reception.rtp(
+                        header.ssrc(),
+                        header.sequence_number(),
+                        header.timestamp(),
+                        report_now(),
+                    );
+                }
                 let Some(meta) = rtp_handler.rtp(
                     inner.options,
                     stream_ctx,
@@ -2557,7 +3069,21 @@ impl Session<Playing> {
                     item.stream_i,
                     body,
                 ) {
-                    Ok(p) => Ok(p.map(ValidatedItem::Rtcp)),
+                    Ok(p) => {
+                        // Note sender reports for the LSR and DLSR fields of
+                        // receiver reports. `rtp_handler` has already checked
+                        // the SSRC (per `UnknownRtcpSsrcPolicy`) and set
+                        // `rtp_timestamp` iff the packet begins with a valid
+                        // sender report.
+                        if let (Some(reception), Some(PacketItem::Rtcp(pkt))) = (reception, &p)
+                            && pkt.rtp_timestamp().is_some()
+                            && let Some(Ok(Some(sr))) =
+                                pkt.pkts().next().map(|p| p.as_sender_report())
+                        {
+                            reception.sender_report(sr.ssrc(), sr.ntp_timestamp(), report_now());
+                        }
+                        Ok(p.map(ValidatedItem::Rtcp))
+                    }
                     Err(description) => Err(wrap!(ErrorInt::PacketError {
                         conn_ctx: *conn.inner.ctx(),
                         stream_ctx: stream_ctx.to_owned(),
@@ -2638,14 +3164,31 @@ impl Session<Playing> {
                 self.as_mut().handle_keepalive_timer(cx)?;
             }
 
-            // Then finish flushing the current keepalive if necessary.
-            if let KeepaliveState::Flushing { cseq, method } = self.0.keepalive_state {
-                match self.0.conn.as_mut().unwrap().inner.poll_flush_unpin(cx) {
-                    Poll::Ready(Ok(())) => {
-                        self.0.keepalive_state = KeepaliveState::Waiting { cseq, method }
-                    }
-                    Poll::Ready(Err(e)) => return Poll::Ready(Some(Err(Error(Arc::new(e))))),
-                    Poll::Pending => {}
+            // Then check if it's time for receiver reports.
+            if let Some(r) = self.0.reports.as_mut()
+                && matches!(r.timer.as_mut().poll(cx), Poll::Ready(()))
+            {
+                self.as_mut().handle_report_timer()?;
+            }
+
+            // Then finish flushing the current keepalive and/or receiver
+            // reports if necessary, along with any backchannel media queued
+            // via the `Sink` impl before or after them. The keepalive is
+            // written once the connection's count reaches its end, even if
+            // backchannel media queued after it keeps the flush pending.
+            let keepalive_flushing = match self.0.keepalive_state {
+                KeepaliveState::Flushing { cseq, method, end } => Some((cseq, method, end)),
+                _ => None,
+            };
+            let conn = &mut self.0.conn.as_mut().unwrap().inner;
+            if keepalive_flushing.is_some() || conn.has_unflushed() {
+                if let Poll::Ready(Err(e)) = conn.poll_flush_unpin(cx) {
+                    return Poll::Ready(Some(Err(Error(Arc::new(e)))));
+                }
+                if let Some((cseq, method, end)) = keepalive_flushing
+                    && conn.written() >= end
+                {
+                    self.0.keepalive_state = KeepaliveState::Waiting { cseq, method };
                 }
             }
 
@@ -2716,6 +3259,7 @@ impl PinnedDrop for SessionInner {
             this.presentation.base_url.clone(),
             this.presentation.tool.take(),
             session.id,
+            *this.flags & (SessionFlag::Backchannel as u8) != 0,
             just_try_once,
             std::mem::take(this.options),
             this.requested_auth.take(),
@@ -2758,6 +3302,135 @@ impl futures::Stream for Session<Playing> {
             Some(Err(e)) => Some(Err(e)),
             None => None,
         })
+    }
+}
+
+impl Session<Playing> {
+    /// Queues `pkt` on its stream's RTP channel, plus an RTCP sender report if
+    /// one is due. Implements [`futures::Sink::start_send`].
+    fn queue_packet(mut self: Pin<&mut Self>, pkt: crate::rtp::SendingPacket) -> Result<(), Error> {
+        let inner = self.0.as_mut().project();
+        let conn = inner
+            .conn
+            .as_mut()
+            .ok_or_else(|| wrap!(ErrorInt::FailedPrecondition("no connection".into())))?;
+        let stream_id = pkt.stream_id;
+        let Some(stream) = inner.presentation.streams.get_mut(stream_id) else {
+            bail!(ErrorInt::InvalidArgument(format!(
+                "can't send on stream {stream_id}: presentation has only {} streams",
+                inner.presentation.streams.len()
+            )));
+        };
+        if stream.direction != StreamDirection::Sending {
+            bail!(ErrorInt::InvalidArgument(format!(
+                "can't send on stream {stream_id}: it isn't an ONVIF backchannel (a=sendonly) stream"
+            )));
+        }
+        let StreamState::Playing {
+            ctx: stream_ctx,
+            sender: Some(sender),
+            ..
+        } = &mut stream.state
+        else {
+            bail!(ErrorInt::FailedPrecondition(format!(
+                "can't send on stream {stream_id}: it wasn't set up before PLAY"
+            )));
+        };
+        let StreamContextInner::Tcp(TcpStreamContext { rtp_channel_id }) = stream_ctx.0 else {
+            bail!(ErrorInt::Internal(
+                "sending stream unexpectedly isn't using TCP".into()
+            ));
+        };
+        const MAX_PAYLOAD_LEN: usize = (u16::MAX - crate::rtp::PacketHeader::LEN) as usize;
+        if pkt.payload.len() > MAX_PAYLOAD_LEN {
+            bail!(ErrorInt::InvalidArgument(format!(
+                "can't send {}-byte payload on stream {stream_id}: RTSP interleaved data allows at \
+                 most {MAX_PAYLOAD_LEN} bytes after the RTP header",
+                pkt.payload.len()
+            )));
+        }
+        let now = tokio::time::Instant::now();
+        conn.inner
+            .queue_data(rtp_channel_id, |out| sender.write_rtp(now, &pkt, out))?;
+        if sender.report_due(now) {
+            let ntp = crate::NtpTimestamp::now();
+            conn.inner
+                .queue_data(rtp_channel_id.wrapping_add(1), |out| {
+                    sender.write_sender_report(now, ntp, out)
+                })?;
+        }
+        Ok(())
+    }
+}
+
+/// Sends RTP packets on [`StreamDirection::Sending`] streams (ONVIF backchannel).
+///
+/// Retina fills in the SSRC, sequence numbers, and payload type, and sends
+/// RTCP sender reports for each sending stream itself, every few seconds while
+/// packets flow. Packets go out on the RTSP connection, interleaved with RTSP
+/// requests.
+///
+/// `poll_ready` applies backpressure once a few kilobytes (about half a second
+/// of G.711 audio) are waiting to be written, so sent media stays close to real
+/// time when the server reads slowly. It then accepts one packet of any allowed
+/// size.
+///
+/// Errors are returned rather than panicking: `start_send` fails without
+/// sending anything if the packet is for a stream that isn't set up for sending
+/// or its length is unacceptable; the session is still usable.
+/// Errors from `poll_ready`, `poll_flush`, and `poll_close` mean the connection
+/// has failed; any unsent data is discarded, and later sends fail too.
+///
+/// The caller must keep polling the [`futures::Stream`] impl (or drop the
+/// session) for keepalives to be sent and RTCP and other incoming data to be
+/// processed, even if it only wishes to send. To do both from separate tasks,
+/// use [`futures::StreamExt::split`].
+///
+/// `poll_close` just flushes; it doesn't end the session. Drop the session to
+/// tear it down.
+impl futures::Sink<crate::rtp::SendingPacket> for Session<Playing> {
+    type Error = Error;
+
+    fn poll_ready(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<Result<(), Self::Error>> {
+        let conn = self
+            .0
+            .as_mut()
+            .project()
+            .conn
+            .as_mut()
+            .ok_or_else(|| wrap!(ErrorInt::FailedPrecondition("no connection".into())))?;
+        conn.inner.poll_write_ready(cx).map_err(|e| wrap!(e))
+    }
+
+    fn start_send(
+        self: Pin<&mut Self>,
+        item: crate::rtp::SendingPacket,
+    ) -> Result<(), Self::Error> {
+        self.queue_packet(item)
+    }
+
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<Result<(), Self::Error>> {
+        let conn = self
+            .0
+            .as_mut()
+            .project()
+            .conn
+            .as_mut()
+            .ok_or_else(|| wrap!(ErrorInt::FailedPrecondition("no connection".into())))?;
+        conn.inner.poll_flush_unpin(cx).map_err(|e| wrap!(e))
+    }
+
+    fn poll_close(
+        self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<Result<(), Self::Error>> {
+        self.poll_flush(cx)
     }
 }
 
@@ -2826,6 +3499,45 @@ impl Demuxed {
     /// Returns the available streams as described by the server.
     pub fn streams(&self) -> &[Stream] {
         self.session.streams()
+    }
+}
+
+/// Sends RTP packets on [`StreamDirection::Sending`] streams (ONVIF backchannel)
+/// by forwarding to the [`futures::Sink`] impl on [`Session<Playing>`]; see
+/// there for details.
+///
+/// As there, the caller must keep polling the [`futures::Stream`] impl (or
+/// drop the `Demuxed`) for keepalives to be sent and incoming data to be
+/// processed. To do both from separate tasks, use [`futures::StreamExt::split`].
+impl futures::Sink<crate::rtp::SendingPacket> for Demuxed {
+    type Error = Error;
+
+    fn poll_ready(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<Result<(), Self::Error>> {
+        futures::Sink::poll_ready(Pin::new(&mut self.session), cx)
+    }
+
+    fn start_send(
+        mut self: Pin<&mut Self>,
+        item: crate::rtp::SendingPacket,
+    ) -> Result<(), Self::Error> {
+        futures::Sink::start_send(Pin::new(&mut self.session), item)
+    }
+
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<Result<(), Self::Error>> {
+        futures::Sink::poll_flush(Pin::new(&mut self.session), cx)
+    }
+
+    fn poll_close(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<Result<(), Self::Error>> {
+        futures::Sink::poll_close(Pin::new(&mut self.session), cx)
     }
 }
 
@@ -2949,19 +3661,45 @@ mod tests {
     use super::*;
     use crate::testutil::{init_logging, response};
 
-    /// Cross-platform, tokio equivalent of `socketpair(2)`.
-    async fn socketpair() -> (tokio::net::TcpStream, tokio::net::TcpStream) {
-        // Another process on the machine could connect to the server and mess
-        // this up, but that's unlikely enough to ignore in test code.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let client = tokio::net::TcpStream::connect(addr);
-        let server = listener.accept();
-        (client.await.unwrap(), server.await.unwrap().0)
+    /// Bytes each direction of a mock connection holds before writes block.
+    ///
+    /// Tests that exercise backpressure write well past this.
+    const MOCK_BUF_SIZE: usize = 64 * 1024;
+
+    /// Fake addresses of the client and server ends of a mock connection.
+    const MOCK_CLIENT_ADDR: std::net::SocketAddr =
+        std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 40000);
+    const MOCK_SERVER_ADDR: std::net::SocketAddr =
+        std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 554);
+
+    /// Returns the client and server ends of an in-memory RTSP connection.
+    ///
+    /// In-memory rather than loopback TCP so tests are deterministic under
+    /// paused time; see the testing notes in `CONTRIBUTING.md`.
+    fn mock_pair() -> (tokio::io::DuplexStream, tokio::io::DuplexStream) {
+        tokio::io::duplex(MOCK_BUF_SIZE)
     }
 
-    /// UDP equivalent of [`socketpair`]: two mutually connected localhost
-    /// sockets, as `setup` establishes for a UDP stream.
+    /// Wraps the client end from [`mock_pair`] as a [`crate::tokio::Connection`].
+    fn mock_client_conn(
+        stream: tokio::io::DuplexStream,
+        max_message_size: usize,
+    ) -> crate::tokio::Connection {
+        crate::tokio::Connection::from_duplex(
+            stream,
+            MOCK_CLIENT_ADDR,
+            MOCK_SERVER_ADDR,
+            max_message_size,
+        )
+    }
+
+    /// Two mutually connected localhost UDP sockets, as `setup` establishes
+    /// for a UDP stream.
+    ///
+    /// Unlike the in-memory RTSP connection from [`mock_pair`], these are
+    /// real sockets, as `Session` reads UDP through `tokio::net::UdpSocket`.
+    /// Paused-time tests that use them may still see auto-advance race with
+    /// datagram delivery.
     async fn udp_socketpair() -> (UdpSocket, UdpSocket) {
         let a = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let b = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -3083,9 +3821,14 @@ mod tests {
     }
 
     async fn connect_to_mock() -> (RtspConnection, crate::tokio::Connection) {
-        let (client, server) = socketpair().await;
-        let client = crate::tokio::Connection::from_stream(client).unwrap();
-        let server = crate::tokio::Connection::from_stream(server).unwrap();
+        let (client, server) = mock_pair();
+        let client = mock_client_conn(client, usize::MAX);
+        let server = crate::tokio::Connection::from_duplex(
+            server,
+            MOCK_SERVER_ADDR,
+            MOCK_CLIENT_ADDR,
+            usize::MAX,
+        );
         let client = RtspConnection {
             inner: client,
             channels: ChannelMappings::default(),
@@ -3099,16 +3842,24 @@ mod tests {
     async fn req_response(
         server: &mut crate::tokio::Connection,
         expected_method: msg::Method,
-        (mut response, resp_body): (msg::Response, Bytes),
+        response: (msg::Response, Bytes),
     ) {
+        req_response_returning_req(server, expected_method, response).await;
+    }
+
+    /// As [`req_response`], also returning the request for inspection.
+    async fn req_response_returning_req(
+        server: &mut crate::tokio::Connection,
+        expected_method: msg::Method,
+        (mut response, resp_body): (msg::Response, Bytes),
+    ) -> msg::Request {
         let msg = server.next().await.unwrap().unwrap();
-        let cseq = match msg.msg {
-            msg::Message::Request(ref r) => {
-                assert_eq!(r.method, expected_method);
-                r.headers.get("CSeq").unwrap().to_string()
-            }
-            _ => panic!(),
+        let req = match msg.msg {
+            msg::Message::Request(r) => r,
+            o => panic!("expected {expected_method:?} request, got {o:#?}"),
         };
+        assert_eq!(req.method, expected_method);
+        let cseq = req.headers.get("CSeq").unwrap().to_string();
         response.headers.insert(
             msg::HeaderName::CSEQ,
             msg::HeaderValue::try_from(cseq).unwrap(),
@@ -3120,6 +3871,7 @@ mod tests {
             })
             .await
             .unwrap();
+        req
     }
 
     /// Tests the happy path from initialization to teardown (first attempt succeeds).
@@ -3173,11 +3925,6 @@ mod tests {
             let session = session.unwrap();
             tokio::pin!(session);
 
-            // XXX: tokio will "auto-advance" paused time when timers are polled.
-            // This is not great for this test. Disable keepalives to prevent it.
-            // <https://github.com/tokio-rs/tokio/issues/4522>
-            session.0.keepalive_timer = None;
-
             // Packets: first ignored one (unassigned channel), then one passed through.
             tokio::join!(
                 async {
@@ -3218,12 +3965,6 @@ mod tests {
         let stale_sessions = group.stale_sessions();
         assert_eq!(stale_sessions.num_sessions, 1);
 
-        // Resume real time for the TEARDOWN exchange. With paused time,
-        // the runtime may auto-advance through the teardown's I/O timeout
-        // before the I/O exchange with the mock server completes, because
-        // the auto-advance's non-blocking I/O poll can race with kernel
-        // TCP event delivery on localhost.
-        tokio::time::resume();
         tokio::join!(
             group.await_stale_sessions(&stale_sessions),
             req_response(
@@ -3232,7 +3973,6 @@ mod tests {
                 response(include_bytes!("testdata/reolink_teardown.txt"))
             ),
         );
-        tokio::time::pause();
         assert_eq!(group.stale_sessions().num_sessions, 0);
     }
 
@@ -3325,12 +4065,9 @@ mod tests {
         group.await_stale_sessions(&stale_sessions).await;
         assert_eq!(group.stale_sessions().num_sessions, 0);
 
-        // elapsed is not zero because tokio advances the time unnecessarily, grr.
-        // https://github.com/tokio-rs/tokio/issues/3108
-        let elapsed = tokio::time::Instant::now() - drop_time;
-        assert!(
-            elapsed >= std::time::Duration::from_secs(60),
-            "elapsed={elapsed:?}"
+        assert_eq!(
+            tokio::time::Instant::now() - drop_time,
+            std::time::Duration::from_secs(60)
         );
     }
 
@@ -3374,10 +4111,163 @@ mod tests {
         let elapsed = tokio::time::Instant::now() - start;
         assert_eq!(group.stale_sessions().num_sessions, 0);
 
-        assert!(
-            elapsed >= std::time::Duration::from_secs(LIVE555_EXPIRATION_SEC),
-            "elapsed={elapsed:?}"
+        assert_eq!(
+            elapsed,
+            std::time::Duration::from_secs(LIVE555_EXPIRATION_SEC)
         );
+    }
+
+    #[test]
+    fn credentials_debug_omits_password() {
+        let creds = Credentials {
+            username: "admin".to_owned(),
+            password: "secret".to_owned(),
+        };
+        assert_eq!(
+            format!("{creds:?}"),
+            r#"Credentials { username: "admin", password: <redacted> }"#
+        );
+    }
+
+    /// A playing session with credentials whose digest challenge (nonce `nonce-0`) came from
+    /// session setup, and whose keepalive is due at once.
+    async fn playing_session_with_auth() -> (Session<Playing>, crate::tokio::Connection) {
+        init_logging();
+        let (conn, mut server) = connect_to_mock().await;
+        let url = Url::parse("rtsp://192.168.5.206:554/h264Preview_01_main").unwrap();
+        let opts = SessionOptions::default().creds(Some(Credentials {
+            username: "admin".to_owned(),
+            password: "secret".to_owned(),
+        }));
+        let (session, _) = tokio::join!(
+            Session::describe_with_conn(conn, opts, url),
+            req_response(
+                &mut server,
+                msg::Method::DESCRIBE,
+                response(include_bytes!("testdata/reolink_describe.txt"))
+            ),
+        );
+        let mut session = session.unwrap();
+        tokio::join!(
+            async {
+                session.setup(0, SetupOptions::default()).await.unwrap();
+            },
+            req_response(
+                &mut server,
+                msg::Method::SETUP,
+                response(include_bytes!("testdata/reolink_setup.txt"))
+            ),
+        );
+        let (session, _) = tokio::join!(
+            session.play(PlayOptions::default()),
+            req_response(
+                &mut server,
+                msg::Method::PLAY,
+                response(include_bytes!("testdata/reolink_play.txt"))
+            ),
+        );
+        let mut session = session.unwrap();
+        session.0.flags |= SessionFlag::GetParameterSupported as u8;
+        // As on Axis cameras: the session is already authenticating, with the nonce from setup.
+        session.0.requested_auth = Some(
+            http_auth::PasswordClient::try_from(r#"Digest realm="cam", nonce="nonce-0""#).unwrap(),
+        );
+        (session, server)
+    }
+
+    /// Reads the next keepalive and returns its `CSeq` and `Authorization` header.
+    async fn next_keepalive(server: &mut crate::tokio::Connection) -> (msg::HeaderValue, String) {
+        let msg = server.next().await.unwrap().unwrap();
+        let req = match msg.msg {
+            msg::Message::Request(r) => r,
+            o => panic!("expected keepalive request, got {o:#?}"),
+        };
+        assert_eq!(req.method, msg::Method::GET_PARAMETER);
+        let cseq = req.headers.get("CSeq").unwrap().clone();
+        let auth = req
+            .headers
+            .get("Authorization")
+            .map(|a| a.to_string())
+            .unwrap_or_default();
+        (cseq, auth)
+    }
+
+    /// Refuses a keepalive with `401` and a challenge carrying `nonce`.
+    async fn refuse_keepalive(
+        server: &mut crate::tokio::Connection,
+        cseq: msg::HeaderValue,
+        nonce: &str,
+    ) {
+        let mut headers = msg::Headers::default();
+        headers.insert(msg::HeaderName::CSEQ, cseq);
+        headers.insert(
+            msg::HeaderName::try_from("WWW-Authenticate").unwrap(),
+            msg::HeaderValue::try_from(format!(r#"Digest realm="cam", nonce="{nonce}""#)).unwrap(),
+        );
+        server
+            .send(OwnedMessage::Response {
+                head: msg::Response {
+                    status_code: StatusCode::UNAUTHORIZED,
+                    reason_phrase: "Unauthorized".to_owned(),
+                    headers,
+                },
+                body: Bytes::new(),
+            })
+            .await
+            .unwrap();
+    }
+
+    /// Tests that a keepalive refused with 401 and a fresh challenge adopts it and is retried
+    /// one second later with the new nonce, as cameras that rotate their digest nonce require.
+    #[tokio::test(start_paused = true)]
+    async fn keepalive_unauthorized_adopts_challenge_and_retries() {
+        let (session, mut server) = playing_session_with_auth().await;
+        tokio::pin!(session);
+        let server_side = async {
+            let (cseq, auth) = next_keepalive(&mut server).await;
+            assert!(auth.contains("nonce-0"), "{auth}");
+            refuse_keepalive(&mut server, cseq, "nonce-1").await;
+            let refused_at = tokio::time::Instant::now();
+            let (_, auth) = next_keepalive(&mut server).await;
+            assert!(auth.contains("nonce-1"), "{auth}");
+            assert_eq!(
+                tokio::time::Instant::now() - refused_at,
+                std::time::Duration::from_secs(1)
+            );
+        };
+        tokio::select! {
+            _ = server_side => {}
+            o = session.next() => panic!("unexpected item: {o:#?}"),
+        }
+    }
+
+    /// Tests that a retry refused again is not retried a second later: the next keepalive waits
+    /// for the normal interval (30 s for the 60 s default session timeout), and then carries the
+    /// latest challenge.
+    #[tokio::test(start_paused = true)]
+    async fn keepalive_retry_refused_waits_for_the_normal_interval() {
+        let (session, mut server) = playing_session_with_auth().await;
+        tokio::pin!(session);
+        let server_side = async {
+            let (cseq, _) = next_keepalive(&mut server).await;
+            refuse_keepalive(&mut server, cseq, "nonce-1").await;
+            let (cseq, auth) = next_keepalive(&mut server).await;
+            assert!(auth.contains("nonce-1"), "{auth}");
+            refuse_keepalive(&mut server, cseq, "nonce-2").await;
+            let refused_at = tokio::time::Instant::now();
+            let (_, auth) = next_keepalive(&mut server).await;
+            assert!(auth.contains("nonce-2"), "{auth}");
+            // The retry was sent when the timer fired, which reset it to the normal interval;
+            // its refusal leaves that timer alone.
+            assert_eq!(
+                tokio::time::Instant::now() - refused_at,
+                std::time::Duration::from_secs(30)
+            );
+        };
+        tokio::select! {
+            _ = server_side => {}
+            o = session.next() => panic!("unexpected item: {o:#?}"),
+        }
     }
 
     /// Tests that a keepalive response with an unexpected `CSeq` is a fatal error.
@@ -3531,6 +4421,63 @@ mod tests {
         let _session = session.unwrap();
     }
 
+    /// A camera that sends `Session: 1 ;timeout=60`. The id is trimmed and
+    /// sent back in `PLAY`, which used to panic on the invalid header value.
+    #[tokio::test]
+    async fn session_id_trailing_space() {
+        init_logging();
+        let (conn, mut server) = connect_to_mock().await;
+        let url = Url::parse("rtsp://192.168.5.206:554/h264Preview_01_main").unwrap();
+
+        // DESCRIBE.
+        let (session, _) = tokio::join!(
+            Session::describe_with_conn(conn, SessionOptions::default(), url),
+            req_response(
+                &mut server,
+                msg::Method::DESCRIBE,
+                response(include_bytes!("testdata/reolink_describe.txt"))
+            ),
+        );
+        let mut session = session.unwrap();
+
+        // SETUP.
+        tokio::join!(
+            async {
+                session.setup(0, SetupOptions::default()).await.unwrap();
+            },
+            req_response(
+                &mut server,
+                msg::Method::SETUP,
+                response(
+                    b"RTSP/1.0 200 OK\r\n\
+                      CSeq: 2\r\n\
+                      Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\
+                      Session: 1 ;timeout=60\r\n\r\n"
+                )
+            ),
+        );
+
+        // PLAY.
+        let (session, _) = tokio::join!(session.play(PlayOptions::default()), async {
+            let msg = server.next().await.unwrap().unwrap();
+            let msg::Message::Request(r) = msg.msg else {
+                panic!()
+            };
+            assert_eq!(r.method, msg::Method::PLAY);
+            assert_eq!(r.headers.get("Session").map(|v| &**v), Some("1"));
+            let (mut resp, body) = response(b"RTSP/1.0 200 OK\r\nSession: 1\r\n\r\n");
+            resp.headers.insert(
+                msg::HeaderName::CSEQ,
+                r.headers.get("CSeq").unwrap().clone(),
+            );
+            server
+                .send(OwnedMessage::Response { head: resp, body })
+                .await
+                .unwrap();
+        });
+        session.unwrap();
+    }
+
     #[tokio::test]
     async fn reject_session_id_change() {
         session_id_change(SessionIdPolicy::RequireMatch, true).await
@@ -3606,6 +4553,1316 @@ mod tests {
                 response(include_bytes!("testdata/h264dvr_setup_audio.txt"))
             ),
         );
+    }
+
+    /// Sends `DESCRIBE` to a server which answers with the raw bytes `resp`,
+    /// then holds the connection open.
+    async fn describe_raw(
+        options: SessionOptions,
+        resp: Vec<u8>,
+    ) -> Result<Session<Described>, Error> {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (client, mut server) = mock_pair();
+        let inner = mock_client_conn(client, options.get_max_message_size());
+        let conn = RtspConnection {
+            inner,
+            channels: ChannelMappings::default(),
+            next_cseq: 1,
+            seen_unassigned: false,
+        };
+        let url = Url::parse("rtsp://127.0.0.1:554/camera").unwrap();
+        let serve = async move {
+            let mut req = Vec::new();
+            while !req.ends_with(b"\r\n\r\n") {
+                let mut buf = [0u8; 1024];
+                let n = server.read(&mut buf).await.unwrap();
+                assert_ne!(n, 0, "client hung up before sending its request");
+                req.extend_from_slice(&buf[..n]);
+            }
+            // The client may hang up partway through; that's fine.
+            let _ = server.write_all(&resp).await;
+            server
+        };
+        let (session, _server) = tokio::join!(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                Session::describe_with_conn(conn, options, url),
+            ),
+            serve,
+        );
+        session.expect("DESCRIBE should finish rather than buffer forever")
+    }
+
+    fn assert_too_large(r: Result<Session<Described>, Error>) {
+        let e = r.map(|_| ()).unwrap_err();
+        assert!(
+            matches!(*e.0, ErrorInt::RtspFramingError { .. }),
+            "expected framing error, got {e}"
+        );
+        assert!(e.to_string().contains("exceeds max_message_size"), "{e}");
+    }
+
+    /// Appends header lines to `resp` until it's at least 2 MiB.
+    fn push_junk_headers(resp: &mut Vec<u8>) {
+        let mut i = 0;
+        while resp.len() < 2 << 20 {
+            resp.extend_from_slice(format!("X-Junk-{i}: {:0>64}\r\n", 0).as_bytes());
+            i += 1;
+        }
+    }
+
+    /// The limit rejects a declared body length up front, without waiting for
+    /// the body.
+    #[tokio::test]
+    async fn describe_rejects_huge_content_length() {
+        init_logging();
+        let resp = b"RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: 1000000000\r\n\r\n";
+        let options = SessionOptions::default().max_message_size(64 << 10);
+        assert_too_large(describe_raw(options, resp.to_vec()).await);
+    }
+
+    /// The limit rejects a header block that never ends.
+    #[tokio::test]
+    async fn describe_rejects_endless_headers() {
+        init_logging();
+        let mut resp = b"RTSP/1.0 200 OK\r\nCSeq: 1\r\n".to_vec();
+        push_junk_headers(&mut resp);
+        let options = SessionOptions::default().max_message_size(64 << 10);
+        assert_too_large(describe_raw(options, resp).await);
+    }
+
+    /// A response exactly at the limit passes; one byte over fails.
+    #[tokio::test]
+    async fn describe_max_message_size() {
+        init_logging();
+        let (mut head, body) = response(include_bytes!("testdata/reolink_describe.txt"));
+        head.headers.insert(
+            msg::HeaderName::CSEQ,
+            msg::HeaderValue::try_from("1").unwrap(),
+        );
+        let mut resp = Vec::new();
+        OwnedMessage::Response { head, body }
+            .write(&mut resp)
+            .unwrap();
+        let len = resp.len();
+        let session = describe_raw(
+            SessionOptions::default().max_message_size(len),
+            resp.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(session.streams().len(), 2);
+        assert_too_large(
+            describe_raw(SessionOptions::default().max_message_size(len - 1), resp).await,
+        );
+    }
+
+    /// By default there's no limit: a 2 MiB response is accepted.
+    #[tokio::test]
+    async fn describe_no_max_message_size_by_default() {
+        init_logging();
+        let (mut head, body) = response(include_bytes!("testdata/reolink_describe.txt"));
+        head.headers.insert(
+            msg::HeaderName::CSEQ,
+            msg::HeaderValue::try_from("1").unwrap(),
+        );
+        let mut wire = Vec::new();
+        OwnedMessage::Response { head, body }
+            .write(&mut wire)
+            .unwrap();
+        let status_line_len = wire.windows(2).position(|w| w == b"\r\n").unwrap() + 2;
+        let (status_line, rest) = wire.split_at(status_line_len);
+        let mut resp = status_line.to_vec();
+        push_junk_headers(&mut resp);
+        resp.extend_from_slice(rest);
+        let session = describe_raw(SessionOptions::default(), resp).await.unwrap();
+        assert_eq!(session.streams().len(), 2);
+    }
+
+    /// Describes, sets up stream 0 via TCP, and plays a session against the
+    /// mock server, using the Reolink test data.
+    async fn play_tcp(options: SessionOptions) -> (Session<Playing>, crate::tokio::Connection) {
+        let (conn, mut server) = connect_to_mock().await;
+        let url = Url::parse("rtsp://192.168.5.206:554/h264Preview_01_main").unwrap();
+        let (session, _) = tokio::join!(
+            Session::describe_with_conn(conn, options, url),
+            req_response(
+                &mut server,
+                msg::Method::DESCRIBE,
+                response(include_bytes!("testdata/reolink_describe.txt"))
+            ),
+        );
+        let mut session = session.unwrap();
+        tokio::join!(
+            async {
+                session.setup(0, SetupOptions::default()).await.unwrap();
+            },
+            req_response(
+                &mut server,
+                msg::Method::SETUP,
+                response(include_bytes!("testdata/reolink_setup.txt"))
+            ),
+        );
+        let (session, _) = tokio::join!(
+            session.play(PlayOptions::default()),
+            req_response(
+                &mut server,
+                msg::Method::PLAY,
+                response(include_bytes!("testdata/reolink_play.txt"))
+            ),
+        );
+        (session.unwrap(), server)
+    }
+
+    /// The SSRC in the Reolink test data's RTP packets.
+    const REOLINK_SSRC: u32 = 0xdcc4a0d8;
+
+    fn rtp_pkt(seq: u16, timestamp: u32) -> Bytes {
+        let mut pkt = vec![0x80, 0x60];
+        pkt.extend_from_slice(&seq.to_be_bytes());
+        pkt.extend_from_slice(&timestamp.to_be_bytes());
+        pkt.extend_from_slice(&REOLINK_SSRC.to_be_bytes());
+        pkt.extend_from_slice(b"hello world");
+        Bytes::from(pkt)
+    }
+
+    fn sender_report_pkt(ntp: u64, timestamp: u32) -> Bytes {
+        let mut pkt = vec![0x80, 200, 0, 6];
+        pkt.extend_from_slice(&REOLINK_SSRC.to_be_bytes());
+        pkt.extend_from_slice(&ntp.to_be_bytes());
+        pkt.extend_from_slice(&timestamp.to_be_bytes());
+        pkt.extend_from_slice(&[0; 8]); // packet and octet counts.
+        Bytes::from(pkt)
+    }
+
+    /// Polls `session` (which must yield nothing) until `server` receives a
+    /// message, and returns it with its body.
+    async fn recv_while_polling(
+        session: &mut Pin<&mut Session<Playing>>,
+        server: &mut crate::tokio::Connection,
+    ) -> (msg::Message, Bytes) {
+        tokio::select! {
+            item = session.next() => panic!("unexpected item: {item:#?}"),
+            msg = server.next() => {
+                let msg = msg.unwrap().unwrap();
+                let body = server.body_bytes(msg.body_pos, msg.body_len);
+                (msg.msg, body)
+            }
+        }
+    }
+
+    /// Like [`recv_while_polling`], expecting interleaved data on `channel_id`.
+    async fn recv_data_while_polling(
+        session: &mut Pin<&mut Session<Playing>>,
+        server: &mut crate::tokio::Connection,
+        channel_id: u8,
+    ) -> Bytes {
+        match recv_while_polling(session, server).await {
+            (msg::Message::Data(d), body) => {
+                assert_eq!(d.channel_id, channel_id);
+                body
+            }
+            (o, _) => panic!("expected data, got {o:#?}"),
+        }
+    }
+
+    /// Reports are sent on the stream's RTCP channel when due: an empty RR
+    /// before any RTP has arrived, then one describing what has.
+    #[tokio::test(start_paused = true)]
+    async fn receiver_reports_tcp() {
+        init_logging();
+        let (session, mut server) = play_tcp(
+            SessionOptions::default()
+                .unassigned_channel_data(UnassignedChannelDataPolicy::Ignore)
+                .receiver_reports(ReceiverReportPolicy::Always),
+        )
+        .await;
+        tokio::pin!(session);
+        let reports = session.0.reports.as_ref().unwrap();
+        let (ssrc, cname) = (reports.writer.ssrc, reports.writer.cname.clone());
+        let due = tokio::time::Instant::from_std(reports.schedule.next_due());
+
+        // RFC 3550 section 6.2: the first report may come after half the 5 s
+        // minimum, randomized and compensated as in section 6.3.1.
+        let played = tokio::time::Instant::now();
+        assert!(due - played >= std::time::Duration::from_millis(1026));
+        assert!(due - played < std::time::Duration::from_millis(3079));
+
+        // Nothing has arrived yet, so the first report is an empty RR.
+        let report = recv_data_while_polling(&mut session, &mut server, 1).await;
+        // tokio's timers have millisecond resolution, so the report goes out
+        // at the first tick at or after `due`.
+        let now = tokio::time::Instant::now();
+        assert!(
+            now >= due && now < due + std::time::Duration::from_millis(1),
+            "{:?} after due",
+            now.saturating_duration_since(due)
+        );
+        receiver_report::tests::parse_report(&report, ssrc, 0, &cname);
+
+        let ntp = 0xe436_2f99_cccc_cccc;
+        tokio::join!(
+            async {
+                for _ in 0..4 {
+                    match session.next().await {
+                        Some(Ok(_)) => {}
+                        o => panic!("unexpected item: {o:#?}"),
+                    }
+                }
+            },
+            async {
+                // seq 0x41d6 is lost; 0x41d7 is 6000 ticks late relative to
+                // 0x41d5 (all arrive at the same paused instant).
+                for (channel_id, body) in [
+                    (0, rtp_pkt(0x41d4, 1_000)),
+                    (0, rtp_pkt(0x41d5, 4_000)),
+                    (0, rtp_pkt(0x41d7, 10_000)),
+                    (1, sender_report_pkt(ntp, 10_000)),
+                ] {
+                    server
+                        .send(OwnedMessage::Data { channel_id, body })
+                        .await
+                        .unwrap();
+                }
+            },
+        );
+
+        // 1.5 s later, before the next report is due, make it due.
+        tokio::time::advance(std::time::Duration::from_millis(1500)).await;
+        let reports = session.0.reports.as_mut().unwrap();
+        assert!(
+            tokio::time::Instant::from_std(reports.schedule.next_due())
+                > tokio::time::Instant::now()
+        );
+        reports.timer.as_mut().reset(tokio::time::Instant::now());
+        let report = recv_data_while_polling(&mut session, &mut server, 1).await;
+        let rr = receiver_report::tests::parse_report(&report, ssrc, 1, &cname);
+        let block = receiver_report::tests::parse_block(rr);
+        assert_eq!(
+            block,
+            receiver_report::ReportBlock {
+                ssrc: REOLINK_SSRC,
+                fraction_lost: 85, // 1 of 3 expected since 0x41d5, the first valid packet.
+                cumulative_lost: 1,
+                extended_highest_seq: 0x41d7,
+                jitter: 375, // 6000 / 16
+                lsr: 0x2f99_cccc,
+                dlsr: 98_304, // 1.5 s in units of 1/65536 s
+            }
+        );
+    }
+
+    /// Reports keep coming on schedule while nothing else wakes the session.
+    #[tokio::test(start_paused = true)]
+    async fn receiver_reports_tcp_quiet() {
+        init_logging();
+        let (mut session, mut server) =
+            play_tcp(SessionOptions::default().receiver_reports(ReceiverReportPolicy::Always))
+                .await;
+        let reports = session.0.reports.as_ref().unwrap();
+        let (ssrc, cname) = (reports.writer.ssrc, reports.writer.cname.clone());
+        let due = tokio::time::Instant::from_std(reports.schedule.next_due());
+
+        // Poll the session from its own task, so only its own wakers wake it.
+        let session = tokio::spawn(async move {
+            let item = session.next().await;
+            panic!("unexpected item: {item:#?}");
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            for i in 0..3 {
+                let msg = server.next().await.unwrap().unwrap();
+                let msg::Message::Data(d) = msg.msg else {
+                    panic!("expected data, got {:#?}", msg.msg);
+                };
+                assert_eq!(d.channel_id, 1);
+                let report = server.body_bytes(msg.body_pos, msg.body_len);
+                receiver_report::tests::parse_report(&report, ssrc, 0, &cname);
+
+                // Each report is at least 5 s × 0.5 / (e - 3/2) after the last.
+                assert!(
+                    tokio::time::Instant::now() >= due + i * std::time::Duration::from_millis(2052)
+                );
+            }
+        })
+        .await
+        .unwrap();
+        session.abort();
+    }
+
+    /// A keepalive and a report due at once both reach the server intact, in
+    /// that order.
+    #[tokio::test]
+    async fn receiver_report_and_keepalive_back_to_back() {
+        init_logging();
+        let (session, mut server) =
+            play_tcp(SessionOptions::default().receiver_reports(ReceiverReportPolicy::Always))
+                .await;
+        tokio::pin!(session);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1);
+        session.0.keepalive_timer = Some(Box::pin(tokio::time::sleep_until(deadline)));
+        let reports = session.0.reports.as_mut().unwrap();
+        reports.timer.as_mut().reset(deadline);
+        let (ssrc, cname) = (reports.writer.ssrc, reports.writer.cname.clone());
+
+        match recv_while_polling(&mut session, &mut server).await {
+            (msg::Message::Request(r), body) => {
+                assert_eq!(r.method, msg::Method::OPTIONS);
+                assert!(r.headers.get("CSeq").is_some());
+                assert!(body.is_empty());
+            }
+            (o, _) => panic!("expected keepalive request, got {o:#?}"),
+        }
+        let report = recv_data_while_polling(&mut session, &mut server, 1).await;
+        receiver_report::tests::parse_report(&report, ssrc, 0, &cname);
+    }
+
+    /// Without `SessionOptions::receiver_reports`, no RTCP is written.
+    #[tokio::test(start_paused = true)]
+    async fn receiver_reports_off_by_default() {
+        init_logging();
+        let (session, mut server) = play_tcp(SessionOptions::default()).await;
+        tokio::pin!(session);
+        assert!(session.0.reports.is_none());
+        assert!(session.0.presentation.streams.iter().all(|s| !matches!(
+            s.state,
+            StreamState::Playing {
+                reception: Some(_),
+                ..
+            }
+        )));
+        tokio::join!(
+            async {
+                match session.next().await {
+                    Some(Ok(PacketItem::Rtp(_))) => {}
+                    o => panic!("unexpected item: {o:#?}"),
+                }
+            },
+            async {
+                server
+                    .send(OwnedMessage::Data {
+                        channel_id: 0,
+                        body: rtp_pkt(0x41d4, 0),
+                    })
+                    .await
+                    .unwrap();
+            },
+        );
+        // As in production, only keepalives follow: no RTCP. End between
+        // keepalives, not on one, as two timers due at the same instant fire
+        // in no particular order.
+        let end = tokio::time::Instant::now() + std::time::Duration::from_secs(100);
+        let mut keepalives = 0;
+        while let Ok((m, _)) =
+            tokio::time::timeout_at(end, recv_while_polling(&mut session, &mut server)).await
+        {
+            let msg::Message::Request(r) = m else {
+                panic!("expected only keepalives, got {m:#?}");
+            };
+            assert_eq!(r.method, msg::Method::OPTIONS);
+            let cseq = r.headers.get("CSeq").unwrap().parse::<u32>().unwrap();
+            send_keepalive_response(&mut server, cseq).await;
+            keepalives += 1;
+        }
+        assert_eq!(keepalives, 3); // at 30, 60, and 90 s.
+    }
+
+    /// Over UDP, reports go from the stream's RTCP socket to the server's RTCP
+    /// port.
+    #[tokio::test]
+    async fn receiver_reports_udp() {
+        init_logging();
+        let (conn, mut server) = connect_to_mock().await;
+        let url = Url::parse("rtsp://192.168.5.206:554/h264Preview_01_main").unwrap();
+
+        // DESCRIBE.
+        let (session, _) = tokio::join!(
+            Session::describe_with_conn(
+                conn,
+                SessionOptions::default().receiver_reports(ReceiverReportPolicy::Always),
+                url
+            ),
+            req_response(
+                &mut server,
+                msg::Method::DESCRIBE,
+                response(include_bytes!("testdata/reolink_describe.txt"))
+            ),
+        );
+        let mut session = session.unwrap();
+
+        // SETUP, with server sockets for the stream.
+        let server_udp = crate::tokio::UdpPair::for_ip(IpAddr::V4(Ipv4Addr::LOCALHOST)).unwrap();
+        let ((), client_rtp_port) = tokio::join!(
+            async {
+                session
+                    .setup(
+                        0,
+                        SetupOptions::default().transport(Transport::Udp(Default::default())),
+                    )
+                    .await
+                    .unwrap();
+            },
+            async {
+                let msg = server.next().await.unwrap().unwrap();
+                let msg::Message::Request(req) = msg.msg else {
+                    panic!("expected SETUP request");
+                };
+                assert_eq!(req.method, msg::Method::SETUP);
+                let transport: &str = req.headers.get("Transport").unwrap();
+                let client_port = transport
+                    .split(';')
+                    .find_map(|p| p.strip_prefix("client_port="))
+                    .unwrap()
+                    .to_owned();
+                let client_rtp_port: u16 = client_port.split('-').next().unwrap().parse().unwrap();
+                let mut headers = msg::Headers::default();
+                for (name, value) in [
+                    ("CSeq", req.headers.get("CSeq").unwrap().to_string()),
+                    ("Session", "F8F8E425".to_owned()),
+                    (
+                        "Transport",
+                        format!(
+                            "RTP/AVP/UDP;unicast;client_port={client_port};server_port={}-{}",
+                            server_udp.rtp_port,
+                            server_udp.rtp_port + 1
+                        ),
+                    ),
+                ] {
+                    headers.insert(
+                        msg::HeaderName::try_from(name).unwrap(),
+                        msg::HeaderValue::try_from(value).unwrap(),
+                    );
+                }
+                server
+                    .send(OwnedMessage::Response {
+                        head: msg::Response {
+                            status_code: StatusCode::OK,
+                            reason_phrase: "OK".to_owned(),
+                            headers,
+                        },
+                        body: Bytes::new(),
+                    })
+                    .await
+                    .unwrap();
+                client_rtp_port
+            },
+        );
+        let client_rtcp_addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), client_rtp_port + 1);
+
+        // The firewall hole-punching packet arrives first.
+        let mut buf = [0u8; 1500];
+        let (n, from) = server_udp.rtcp_socket.recv_from(&mut buf).await.unwrap();
+        assert_eq!((&buf[..n], from), (&HOLE_PUNCH_RTCP[..], client_rtcp_addr));
+
+        // PLAY.
+        let (session, _) = tokio::join!(
+            session.play(PlayOptions::default()),
+            req_response(
+                &mut server,
+                msg::Method::PLAY,
+                response(include_bytes!("testdata/reolink_play.txt"))
+            ),
+        );
+        let session = session.unwrap();
+        tokio::pin!(session);
+        let mut reports = session.0.reports.take().unwrap();
+        let (ssrc, cname) = (reports.writer.ssrc, reports.writer.cname.clone());
+
+        // RTP.
+        let client_rtp_addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), client_rtp_port);
+        for seq in [0x41d4, 0x41d5] {
+            server_udp
+                .rtp_socket
+                .send_to(&rtp_pkt(seq, 0), client_rtp_addr)
+                .await
+                .unwrap();
+            match session.next().await {
+                Some(Ok(PacketItem::Rtp(p))) => assert_eq!(p.sequence_number(), seq),
+                o => panic!("unexpected item: {o:#?}"),
+            }
+        }
+
+        // The report.
+        reports.timer.as_mut().reset(tokio::time::Instant::now());
+        session.0.reports = Some(reports);
+        let (n, from) = tokio::select! {
+            item = session.next() => panic!("unexpected item: {item:#?}"),
+            r = server_udp.rtcp_socket.recv_from(&mut buf) => r.unwrap(),
+        };
+        assert_eq!(from, client_rtcp_addr);
+        let rr = receiver_report::tests::parse_report(&buf[..n], ssrc, 1, &cname);
+        let block = receiver_report::tests::parse_block(rr);
+        assert_eq!(
+            (
+                block.ssrc,
+                block.extended_highest_seq,
+                block.cumulative_lost
+            ),
+            (REOLINK_SSRC, 0x41d5, 0)
+        );
+    }
+
+    #[test]
+    fn receiver_report_policy_from_str() {
+        for policy in [
+            ReceiverReportPolicy::Default,
+            ReceiverReportPolicy::Never,
+            ReceiverReportPolicy::Always,
+        ] {
+            let parsed: ReceiverReportPolicy = policy.to_string().parse().unwrap();
+            assert_eq!(parsed.enabled(), policy.enabled());
+        }
+        assert!(!ReceiverReportPolicy::default().enabled());
+        assert!("sometimes".parse::<ReceiverReportPolicy>().is_err());
+    }
+
+    const BACKCHANNEL_URL: &str = "rtsp://192.168.0.1/";
+    const BACKCHANNEL_DESCRIBE: &[u8] = include_bytes!("testdata/onvif_backchannel_describe.txt");
+    const BACKCHANNEL_SETUP_VIDEO: &[u8] = b"RTSP/1.0 200 OK\r\n\
+        CSeq: 0\r\n\
+        Session: 12345678;timeout=60\r\n\
+        Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n";
+    const BACKCHANNEL_SETUP_BACK: &[u8] = b"RTSP/1.0 200 OK\r\n\
+        CSeq: 0\r\n\
+        Session: 12345678;timeout=60\r\n\
+        Transport: RTP/AVP/TCP;unicast;interleaved=2-3;ssrc=0BADF00D\r\n\r\n";
+    const BACKCHANNEL_PLAY: &[u8] = b"RTSP/1.0 200 OK\r\n\
+        CSeq: 0\r\n\
+        Session: 12345678\r\n\
+        RTP-Info: url=rtsp://192.168.0.1/video;seq=1;rtptime=0\r\n\r\n";
+    const BACKCHANNEL_TEARDOWN: &[u8] = b"RTSP/1.0 200 OK\r\n\
+        CSeq: 0\r\n\
+        Session: 12345678\r\n\r\n";
+
+    /// Receives an interleaved data message, returning its channel id and body.
+    ///
+    /// Fails rather than hanging if none arrives.
+    async fn next_data(server: &mut crate::tokio::Connection) -> (u8, Bytes) {
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(10), server.next())
+            .await
+            .expect("expected interleaved data")
+            .unwrap()
+            .unwrap();
+        match msg.msg {
+            msg::Message::Data(d) => (
+                d.channel_id,
+                server.body_bytes(msg.body_pos, u32::from(d.body_len)),
+            ),
+            o => panic!("expected interleaved data, got {o:#?}"),
+        }
+    }
+
+    /// Returns the `Require` header of `req`, if any.
+    fn require(req: &msg::Request) -> Option<&str> {
+        req.headers.get("Require").map(|v| &**v)
+    }
+
+    /// The `Require` header is sent on `DESCRIBE` only when the caller asks
+    /// for a backchannel, and `a=sendonly` media are only then sending streams.
+    #[tokio::test]
+    async fn backchannel_require_only_when_requested() {
+        init_logging();
+        for backchannel in [false, true] {
+            let (conn, mut server) = connect_to_mock().await;
+            let (session, req) = tokio::join!(
+                Session::describe_with_conn(
+                    conn,
+                    SessionOptions::default().backchannel(backchannel),
+                    Url::parse(BACKCHANNEL_URL).unwrap(),
+                ),
+                req_response_returning_req(
+                    &mut server,
+                    msg::Method::DESCRIBE,
+                    response(BACKCHANNEL_DESCRIBE)
+                ),
+            );
+            let session = session.unwrap();
+            let directions: Vec<_> = session.streams().iter().map(Stream::direction).collect();
+            if backchannel {
+                assert_eq!(require(&req), Some("www.onvif.org/ver20/backchannel"));
+                assert_eq!(
+                    directions,
+                    [
+                        StreamDirection::Receiving,
+                        StreamDirection::Receiving,
+                        StreamDirection::Sending
+                    ]
+                );
+            } else {
+                assert_eq!(require(&req), None);
+                assert_eq!(directions, [StreamDirection::Receiving; 3]);
+            }
+        }
+    }
+
+    /// A server without backchannel support answers `551 Option not supported`
+    /// (ONVIF Streaming Specification section 5.3.2). The error carries the
+    /// status and a hint. Other errors, or a 551 without the backchannel
+    /// option, have no hint.
+    #[tokio::test]
+    async fn backchannel_describe_unsupported() {
+        init_logging();
+        for (backchannel, raw, status, hint) in [
+            (
+                true,
+                &b"RTSP/1.0 551 Option not supported\r\n\
+                   CSeq: 0\r\n\
+                   Unsupported: www.onvif.org/ver20/backchannel\r\n\r\n"[..],
+                551,
+                true,
+            ),
+            (
+                true,
+                b"RTSP/1.0 404 Not Found\r\nCSeq: 0\r\n\r\n",
+                404,
+                false,
+            ),
+            (
+                false,
+                b"RTSP/1.0 551 Option not supported\r\nCSeq: 0\r\n\r\n",
+                551,
+                false,
+            ),
+        ] {
+            let (conn, mut server) = connect_to_mock().await;
+            let (session, _) = tokio::join!(
+                Session::describe_with_conn(
+                    conn,
+                    SessionOptions::default().backchannel(backchannel),
+                    Url::parse(BACKCHANNEL_URL).unwrap(),
+                ),
+                req_response(&mut server, msg::Method::DESCRIBE, response(raw)),
+            );
+            let e = session.map(|_| ()).unwrap_err();
+            assert_eq!(e.status_code(), Some(status));
+            let msg = e.to_string();
+            assert_eq!(msg.contains("ONVIF backchannel"), hint, "{msg}");
+        }
+    }
+
+    /// `SETUP` of a sending stream over UDP fails without a request, and with
+    /// TCP carries the `Require` header.
+    #[tokio::test]
+    async fn backchannel_setup() {
+        init_logging();
+        let (conn, mut server) = connect_to_mock().await;
+        let (session, _) = tokio::join!(
+            Session::describe_with_conn(
+                conn,
+                SessionOptions::default().backchannel(true),
+                Url::parse(BACKCHANNEL_URL).unwrap(),
+            ),
+            req_response(
+                &mut server,
+                msg::Method::DESCRIBE,
+                response(BACKCHANNEL_DESCRIBE)
+            ),
+        );
+        let mut session = session.unwrap();
+        let e = session
+            .setup(
+                2,
+                SetupOptions::default().transport(Transport::Udp(UdpTransportOptions::default())),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(*e.0, ErrorInt::Unsupported(_)), "{e}");
+
+        // The next request the server sees is the TCP `SETUP`.
+        let (r, req) = tokio::join!(
+            session.setup(2, SetupOptions::default()),
+            req_response_returning_req(
+                &mut server,
+                msg::Method::SETUP,
+                response(BACKCHANNEL_SETUP_BACK)
+            ),
+        );
+        r.unwrap();
+        assert_eq!(
+            req.request_uri.as_ref().unwrap().as_str(),
+            "rtsp://192.168.0.1/audioback"
+        );
+        assert_eq!(require(&req), Some("www.onvif.org/ver20/backchannel"));
+        assert_eq!(
+            req.headers.get("Transport").map(|v| &**v),
+            Some("RTP/AVP/TCP;unicast;interleaved=0-1")
+        );
+    }
+
+    /// A refused `SETUP` of the backchannel leaves the session usable: it
+    /// plays the other streams, and as no sending stream was set up, `PLAY`
+    /// and `TEARDOWN` go without the `Require` header and sending fails.
+    #[tokio::test]
+    async fn backchannel_setup_refused() {
+        init_logging();
+        let (conn, mut server) = connect_to_mock().await;
+        let (session, _) = tokio::join!(
+            Session::describe_with_conn(
+                conn,
+                SessionOptions::default().backchannel(true),
+                Url::parse(BACKCHANNEL_URL).unwrap(),
+            ),
+            req_response(
+                &mut server,
+                msg::Method::DESCRIBE,
+                response(BACKCHANNEL_DESCRIBE)
+            ),
+        );
+        let mut session = session.unwrap();
+        let (r, _) = tokio::join!(
+            session.setup(0, SetupOptions::default()),
+            req_response(
+                &mut server,
+                msg::Method::SETUP,
+                response(BACKCHANNEL_SETUP_VIDEO)
+            ),
+        );
+        r.unwrap();
+        let (r, _) = tokio::join!(
+            session.setup(2, SetupOptions::default()),
+            req_response(
+                &mut server,
+                msg::Method::SETUP,
+                response(b"RTSP/1.0 453 Not Enough Bandwidth\r\nCSeq: 0\r\n\r\n")
+            ),
+        );
+        assert_eq!(r.unwrap_err().status_code(), Some(453));
+        let (session, req) = tokio::join!(
+            session.play(PlayOptions::default()),
+            req_response_returning_req(&mut server, msg::Method::PLAY, response(BACKCHANNEL_PLAY)),
+        );
+        assert_eq!(require(&req), None);
+        let mut session = session.unwrap();
+        let e = session
+            .send(crate::rtp::SendingPacket::new(
+                2,
+                0,
+                Bytes::from_static(&[0xff; 160]),
+            ))
+            .await
+            .unwrap_err();
+        assert!(matches!(*e.0, ErrorInt::FailedPrecondition(_)), "{e}");
+        drop(session);
+        let req = req_response_returning_req(
+            &mut server,
+            msg::Method::TEARDOWN,
+            response(BACKCHANNEL_TEARDOWN),
+        )
+        .await;
+        assert_eq!(require(&req), None);
+    }
+
+    /// Plays a video stream and a backchannel on one connection: checks the
+    /// `Require` headers and the exact interleaved RTP and RTCP bytes sent,
+    /// receives on both streams, and checks errors for bad packets.
+    #[tokio::test]
+    async fn backchannel_send() {
+        init_logging();
+        let (conn, mut server) = connect_to_mock().await;
+
+        // DESCRIBE.
+        let (session, req) = tokio::join!(
+            Session::describe_with_conn(
+                conn,
+                SessionOptions::default().backchannel(true),
+                Url::parse(BACKCHANNEL_URL).unwrap(),
+            ),
+            req_response_returning_req(
+                &mut server,
+                msg::Method::DESCRIBE,
+                response(BACKCHANNEL_DESCRIBE)
+            ),
+        );
+        assert_eq!(require(&req), Some("www.onvif.org/ver20/backchannel"));
+        let mut session = session.unwrap();
+
+        // SETUP video, without `Require`, then the backchannel, with it.
+        let (r, req) = tokio::join!(
+            session.setup(0, SetupOptions::default()),
+            req_response_returning_req(
+                &mut server,
+                msg::Method::SETUP,
+                response(BACKCHANNEL_SETUP_VIDEO)
+            ),
+        );
+        r.unwrap();
+        assert_eq!(require(&req), None);
+        let (r, req) = tokio::join!(
+            session.setup(2, SetupOptions::default()),
+            req_response_returning_req(
+                &mut server,
+                msg::Method::SETUP,
+                response(BACKCHANNEL_SETUP_BACK)
+            ),
+        );
+        r.unwrap();
+        assert_eq!(require(&req), Some("www.onvif.org/ver20/backchannel"));
+
+        // PLAY, with `Require`. `RTP-Info` describes only the video stream.
+        let (session, req) = tokio::join!(
+            session.play(PlayOptions::default()),
+            req_response_returning_req(&mut server, msg::Method::PLAY, response(BACKCHANNEL_PLAY)),
+        );
+        assert_eq!(require(&req), Some("www.onvif.org/ver20/backchannel"));
+        let mut session = session.unwrap();
+
+        // Replace the random SSRC, sequence number, timestamp offset, and
+        // CNAME so the bytes are predictable. Start near wraparound.
+        {
+            let StreamState::Playing {
+                sender: Some(sender),
+                ..
+            } = &mut session.0.presentation.streams[2].state
+            else {
+                panic!("backchannel stream should be playing with a sender");
+            };
+            sender.ssrc = 0x0102_0304;
+            sender.next_seq = 0xfffe;
+            sender.timestamp_offset = 0xffff_ff00;
+            sender.cname = "abcdefghijklmnop".into();
+        }
+
+        // Packet 1 is followed by a sender report and SDES CNAME. The report
+        // describes the instant packet 1 was sent, so its RTP timestamp is
+        // packet 1's.
+        let ntp_before = crate::NtpTimestamp::now();
+        session
+            .send(crate::rtp::SendingPacket::new(2, 0, Bytes::from_static(&[0xff; 160])).mark(true))
+            .await
+            .unwrap();
+        let ntp_after = crate::NtpTimestamp::now();
+        let (channel, rtp) = next_data(&mut server).await;
+        assert_eq!(channel, 2);
+        let mut expected = b"\x80\x80\xff\xfe\xff\xff\xff\x00\x01\x02\x03\x04".to_vec();
+        expected.extend_from_slice(&[0xff; 160]);
+        crate::testutil::assert_eq_hex!(rtp, expected);
+        let (channel, rtcp) = next_data(&mut server).await;
+        assert_eq!(channel, 3);
+        let ntp = crate::NtpTimestamp(u64::from_be_bytes(rtcp[8..16].try_into().unwrap()));
+        assert!(
+            ntp_before <= ntp && ntp <= ntp_after,
+            "{ntp:?} not in [{ntp_before:?}, {ntp_after:?}]"
+        );
+        let mut expected = b"\x80\xc8\x00\x06\x01\x02\x03\x04".to_vec(); // SR header, SSRC.
+        expected.extend_from_slice(&ntp.0.to_be_bytes());
+        expected.extend_from_slice(b"\xff\xff\xff\x00"); // RTP timestamp.
+        expected.extend_from_slice(b"\x00\x00\x00\x01\x00\x00\x00\xa0"); // 1 packet, 160 octets.
+        expected.extend_from_slice(b"\x81\xca\x00\x06\x01\x02\x03\x04"); // SDES header, SSRC.
+        expected.extend_from_slice(b"\x01\x10abcdefghijklmnop\x00\x00"); // CNAME, end.
+        crate::rtcp::ReceivedCompoundPacket::validate(&rtcp).unwrap();
+        crate::testutil::assert_eq_hex!(rtcp, expected);
+
+        // Packet 2 comes soon after, so no sender report follows.
+        session
+            .send(crate::rtp::SendingPacket::new(
+                2,
+                160,
+                Bytes::from_static(&[0xff; 160]),
+            ))
+            .await
+            .unwrap();
+        let (channel, rtp) = next_data(&mut server).await;
+        assert_eq!(channel, 2);
+        assert_eq!(
+            &rtp[..12],
+            b"\x80\x00\xff\xff\xff\xff\xff\xa0\x01\x02\x03\x04"
+        );
+
+        // Bad packets fail without sending anything or advancing the sequence number.
+        for (pkt, want) in [
+            (
+                crate::rtp::SendingPacket::new(0, 0, Bytes::new()),
+                "isn't an ONVIF backchannel",
+            ),
+            (
+                crate::rtp::SendingPacket::new(1, 0, Bytes::new()),
+                "isn't an ONVIF backchannel",
+            ),
+            (
+                crate::rtp::SendingPacket::new(3, 0, Bytes::new()),
+                "has only 3 streams",
+            ),
+            (
+                crate::rtp::SendingPacket::new(2, 0, Bytes::from(vec![0; 65_524])),
+                "at most 65523 bytes",
+            ),
+        ] {
+            let e = session.send(pkt).await.unwrap_err();
+            assert!(matches!(*e.0, ErrorInt::InvalidArgument(_)), "{e}");
+            assert!(e.to_string().contains(want), "{e} should contain {want:?}");
+        }
+
+        // When the report interval has passed, packet 3 is followed by another
+        // sender report. (`client::rtp::tests::sender_report_schedule` checks
+        // the interval.) The sequence number and timestamp wrap. The report is
+        // built as packet 3 is sent, so its RTP timestamp, extrapolated from the
+        // most recent packet, is packet 3's.
+        {
+            let StreamState::Playing {
+                sender: Some(sender),
+                ..
+            } = &mut session.0.presentation.streams[2].state
+            else {
+                unreachable!();
+            };
+            sender.next_report = Some(tokio::time::Instant::now());
+        }
+        session
+            .send(crate::rtp::SendingPacket::new(
+                2,
+                320,
+                Bytes::from_static(&[0xff; 160]),
+            ))
+            .await
+            .unwrap();
+        let (channel, rtp) = next_data(&mut server).await;
+        assert_eq!(channel, 2);
+        assert_eq!(
+            &rtp[..12],
+            b"\x80\x00\x00\x00\x00\x00\x00\x40\x01\x02\x03\x04"
+        );
+        let (channel, rtcp) = next_data(&mut server).await;
+        assert_eq!(channel, 3);
+        assert_eq!(
+            &rtcp[16..28],
+            b"\x00\x00\x00\x40\x00\x00\x00\x03\x00\x00\x01\xe0"
+        );
+
+        // Receive while sending: RTP on the backchannel's channel is ignored;
+        // video RTP and the server's RTCP receiver report come through.
+        for (channel_id, body) in [
+            (2, &b"\x80\x00\x00\x01\x00\x00\x00\x00\xaa\xbb\xcc\xdd?"[..]),
+            (
+                0,
+                &b"\x80\x1a\x00\x01\x00\x00\x00\x00\x11\x22\x33\x44hello"[..],
+            ),
+            (3, &b"\x80\xc9\x00\x01\xaa\xbb\xcc\xdd"[..]),
+        ] {
+            server
+                .send(OwnedMessage::Data {
+                    channel_id,
+                    body: Bytes::from_static(body),
+                })
+                .await
+                .unwrap();
+        }
+        match session.next().await {
+            Some(Ok(PacketItem::Rtp(p))) => {
+                assert_eq!(p.stream_id(), 0);
+                assert_eq!(p.payload(), b"hello");
+            }
+            o => panic!("unexpected item: {o:#?}"),
+        }
+        match session.next().await {
+            Some(Ok(PacketItem::Rtcp(p))) => {
+                assert_eq!(p.stream_id(), 2);
+                assert_eq!(p.raw(), b"\x80\xc9\x00\x01\xaa\xbb\xcc\xdd");
+            }
+            o => panic!("unexpected item: {o:#?}"),
+        }
+
+        // TEARDOWN carries `Require`, as in the ONVIF spec's example.
+        drop(session);
+        let req = req_response_returning_req(
+            &mut server,
+            msg::Method::TEARDOWN,
+            response(BACKCHANNEL_TEARDOWN),
+        )
+        .await;
+        assert_eq!(require(&req), Some("www.onvif.org/ver20/backchannel"));
+    }
+
+    /// Describes [`BACKCHANNEL_DESCRIBE`] with the backchannel option, sets up
+    /// only the backchannel (stream 2), and plays, with keepalives disabled.
+    async fn play_backchannel(
+        conn: RtspConnection,
+        server: &mut crate::tokio::Connection,
+    ) -> Session<Playing> {
+        let (session, _) = tokio::join!(
+            Session::describe_with_conn(
+                conn,
+                SessionOptions::default().backchannel(true),
+                Url::parse(BACKCHANNEL_URL).unwrap(),
+            ),
+            req_response(
+                server,
+                msg::Method::DESCRIBE,
+                response(BACKCHANNEL_DESCRIBE)
+            ),
+        );
+        let mut session = session.unwrap();
+        let (r, _) = tokio::join!(
+            session.setup(2, SetupOptions::default()),
+            req_response(server, msg::Method::SETUP, response(BACKCHANNEL_SETUP_BACK)),
+        );
+        r.unwrap();
+        let (session, _) = tokio::join!(
+            session.play(PlayOptions::default()),
+            req_response(server, msg::Method::PLAY, response(BACKCHANNEL_PLAY)),
+        );
+        session.unwrap()
+    }
+
+    /// Sends `server` a response to a keepalive request with the given `CSeq`.
+    async fn send_keepalive_response(server: &mut crate::tokio::Connection, cseq: u32) {
+        let mut response = response(BACKCHANNEL_TEARDOWN).0;
+        response.headers.insert(
+            msg::HeaderName::CSEQ,
+            msg::HeaderValue::try_from(cseq.to_string()).unwrap(),
+        );
+        server
+            .send(OwnedMessage::Response {
+                head: response,
+                body: Bytes::new(),
+            })
+            .await
+            .unwrap();
+    }
+
+    /// The `Sink` impl's flush may write a keepalive request before the
+    /// `Stream` impl sees it, so the response can arrive while the keepalive
+    /// is still marked as flushing. It's accepted.
+    #[tokio::test]
+    async fn keepalive_response_while_flushing() {
+        init_logging();
+        let (conn, mut server) = connect_to_mock().await;
+        let mut session = play_backchannel(conn, &mut server).await;
+        session.0.keepalive_state = KeepaliveState::Flushing {
+            cseq: 1000,
+            method: KeepaliveMethod::GetParameter,
+            end: u64::MAX,
+        };
+        send_keepalive_response(&mut server, 1000).await;
+        server
+            .send(OwnedMessage::Data {
+                channel_id: 3,
+                body: Bytes::from_static(b"\x80\xc9\x00\x01\xaa\xbb\xcc\xdd"),
+            })
+            .await
+            .unwrap();
+
+        // Let the response arrive, so the session reads it before it next
+        // tries to flush.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        match session.next().await {
+            Some(Ok(PacketItem::Rtcp(p))) => assert_eq!(p.stream_id(), 2),
+            o => panic!("unexpected item: {o:#?}"),
+        }
+        assert!(matches!(session.0.keepalive_state, KeepaliveState::Idle));
+    }
+
+    /// The [`Demuxed`] wrapper sends via the session's `Sink` impl.
+    #[tokio::test]
+    async fn backchannel_send_demuxed() {
+        init_logging();
+        let (conn, mut server) = connect_to_mock().await;
+        let mut demuxed = play_backchannel(conn, &mut server).await.demuxed().unwrap();
+        demuxed
+            .send(crate::rtp::SendingPacket::new(2, 0, Bytes::from_static(&[0xff; 160])).mark(true))
+            .await
+            .unwrap();
+        let (channel, rtp) = next_data(&mut server).await;
+        assert_eq!(channel, 2);
+        assert_eq!(rtp.len(), 12 + 160);
+        assert_eq!(rtp[1], 0x80); // marker, payload type 0.
+        let (channel, rtcp) = next_data(&mut server).await;
+        assert_eq!(channel, 3);
+        assert_eq!(rtcp[1], 200); // sender report.
+        let e = demuxed
+            .send(crate::rtp::SendingPacket::new(0, 0, Bytes::new()))
+            .await
+            .unwrap_err();
+        assert!(matches!(*e.0, ErrorInt::InvalidArgument(_)), "{e}");
+        demuxed.close().await.unwrap();
+    }
+
+    /// With receiver reports enabled, a video stream gets receiver reports on
+    /// its RTCP channel while the backchannel gets none: Retina sends rather
+    /// than receives its media, and describes it in sender reports instead.
+    #[tokio::test]
+    async fn backchannel_with_receiver_reports() {
+        init_logging();
+        let (conn, mut server) = connect_to_mock().await;
+        let (session, _) = tokio::join!(
+            Session::describe_with_conn(
+                conn,
+                SessionOptions::default()
+                    .backchannel(true)
+                    .receiver_reports(ReceiverReportPolicy::Always),
+                Url::parse(BACKCHANNEL_URL).unwrap(),
+            ),
+            req_response(
+                &mut server,
+                msg::Method::DESCRIBE,
+                response(BACKCHANNEL_DESCRIBE)
+            ),
+        );
+        let mut session = session.unwrap();
+        let (r, _) = tokio::join!(
+            session.setup(0, SetupOptions::default()),
+            req_response(
+                &mut server,
+                msg::Method::SETUP,
+                response(BACKCHANNEL_SETUP_VIDEO)
+            ),
+        );
+        r.unwrap();
+        let (r, _) = tokio::join!(
+            session.setup(2, SetupOptions::default()),
+            req_response(
+                &mut server,
+                msg::Method::SETUP,
+                response(BACKCHANNEL_SETUP_BACK)
+            ),
+        );
+        r.unwrap();
+        let (session, _) = tokio::join!(
+            session.play(PlayOptions::default()),
+            req_response(&mut server, msg::Method::PLAY, response(BACKCHANNEL_PLAY)),
+        );
+        let session = session.unwrap();
+        tokio::pin!(session);
+        assert!(matches!(
+            session.0.presentation.streams[0].state,
+            StreamState::Playing {
+                reception: Some(_),
+                sender: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            session.0.presentation.streams[2].state,
+            StreamState::Playing {
+                reception: None,
+                sender: Some(_),
+                ..
+            }
+        ));
+
+        // Make a report due now. Only the video stream's goes out.
+        let reports = session.0.reports.as_mut().unwrap();
+        let (ssrc, cname) = (reports.writer.ssrc, reports.writer.cname.clone());
+        reports.timer.as_mut().reset(tokio::time::Instant::now());
+        let report = recv_data_while_polling(&mut session, &mut server, 1).await;
+        receiver_report::tests::parse_report(&report, ssrc, 0, &cname);
+
+        // Backchannel media and its sender report follow directly, on the
+        // backchannel's channels.
+        session
+            .send(crate::rtp::SendingPacket::new(2, 0, Bytes::from_static(&[0xff; 160])).mark(true))
+            .await
+            .unwrap();
+        let (channel, rtp) = next_data(&mut server).await;
+        assert_eq!(channel, 2);
+        assert_eq!(rtp.len(), 12 + 160);
+        let (channel, rtcp) = next_data(&mut server).await;
+        assert_eq!(channel, 3);
+        assert_eq!(rtcp[1], 200); // sender report.
+    }
+
+    /// Backchannel media queued after a keepalive request can keep the write
+    /// buffer from emptying past the keepalive interval. The keepalive counts
+    /// as written once its own bytes are out, so the session waits for the
+    /// response rather than timing out writing it. A keepalive that really
+    /// can't be written still times out.
+    #[tokio::test]
+    async fn keepalive_written_while_media_queued() {
+        init_logging();
+        let (conn, mut server) = connect_to_mock().await;
+        let mut session = play_backchannel(conn, &mut server).await;
+        session.0.flags |= SessionFlag::GetParameterSupported as u8;
+
+        /// Queues 16 MiB of media on the backchannel: far more than the
+        /// mock connection holds (`MOCK_BUF_SIZE`), so writes block until the
+        /// server reads.
+        fn queue_media(session: &mut Session<Playing>) {
+            let conn = &mut session.0.conn.as_mut().unwrap().inner;
+            for _ in 0..1024 {
+                conn.queue_data(2, |out| out.resize(out.len() + 16_384, 0xd5))
+                    .unwrap();
+            }
+        }
+
+        /// Makes the keepalive timer fire on the next poll.
+        fn fire_keepalive_timer(session: &mut Session<Playing>) {
+            session.0.keepalive_timer =
+                Some(Box::pin(tokio::time::sleep(std::time::Duration::ZERO)));
+        }
+
+        /// Polls `session` until `done`, failing if it yields an item.
+        async fn poll_until(
+            session: &mut Session<Playing>,
+            done: impl Fn(&KeepaliveState) -> bool,
+        ) {
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while !done(&session.0.keepalive_state) {
+                    match futures::poll!(session.next()) {
+                        Poll::Pending => tokio::task::yield_now().await,
+                        Poll::Ready(o) => panic!("unexpected item: {o:#?}"),
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        }
+
+        // The keepalive is queued behind media and can't be written yet. More
+        // media is queued behind it.
+        queue_media(&mut session);
+        fire_keepalive_timer(&mut session);
+        poll_until(&mut session, |s| {
+            matches!(s, KeepaliveState::Flushing { .. })
+        })
+        .await;
+        queue_media(&mut session);
+
+        // The server reads up to the keepalive request, which is then written,
+        // while media remains queued behind it.
+        let (cseq, ()) = tokio::join!(
+            async {
+                loop {
+                    let msg = server.next().await.unwrap().unwrap();
+                    if let msg::Message::Request(r) = msg.msg {
+                        assert_eq!(r.method, msg::Method::GET_PARAMETER);
+                        break r.headers.get("CSeq").unwrap().parse::<u32>().unwrap();
+                    }
+                }
+            },
+            poll_until(&mut session, |s| matches!(
+                s,
+                KeepaliveState::Waiting { .. }
+            )),
+        );
+        let conn = &session.0.conn.as_ref().unwrap().inner;
+        assert!(conn.written() < conn.queued_end());
+
+        // The response arrives, and the next keepalive is sent without error.
+        send_keepalive_response(&mut server, cseq).await;
+        poll_until(&mut session, |s| matches!(s, KeepaliveState::Idle)).await;
+        fire_keepalive_timer(&mut session);
+        poll_until(&mut session, |s| {
+            matches!(s, KeepaliveState::Flushing { .. })
+        })
+        .await;
+
+        // The server isn't reading, so that keepalive is never written.
+        fire_keepalive_timer(&mut session);
+        let e = loop {
+            match futures::poll!(session.next()) {
+                Poll::Pending => tokio::task::yield_now().await,
+                Poll::Ready(Some(Err(e))) => break e,
+                Poll::Ready(o) => panic!("unexpected item: {o:#?}"),
+            }
+        };
+        match &*e.0 {
+            ErrorInt::WriteError { source, .. } => {
+                assert_eq!(source.kind(), std::io::ErrorKind::TimedOut);
+                assert!(
+                    source.to_string().contains("Unable to write keepalive"),
+                    "{e}"
+                );
+            }
+            _ => panic!("unexpected error: {e}"),
+        }
     }
 
     // See with: cargo test -- --nocapture client::tests::print_sizes

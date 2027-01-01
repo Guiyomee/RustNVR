@@ -320,3 +320,39 @@ where
         .map_err(|e| e.to_string())?;
     Ok(values.to_vec())
 }
+
+/// Runs `session` once on one input of `shape` and returns the values of each
+/// output named in `names`, in that order (a model with several outputs, such
+/// as the face detector's per-stride heads). Blocking.
+#[cfg(feature = "onnx")]
+pub(crate) fn run_named(
+    session: &mut Session,
+    shape: [usize; 4],
+    input: Vec<f32>,
+    names: &[&str],
+) -> Result<Vec<Vec<f32>>, String> {
+    let indices = names
+        .iter()
+        .map(|name| {
+            session
+                .outputs()
+                .iter()
+                .position(|o| o.name() == *name)
+                .ok_or_else(|| format!("the model has no output {name:?}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let tensor =
+        Tensor::from_array((shape, input.into_boxed_slice())).map_err(|e| e.to_string())?;
+    let outputs = session
+        .run(ort::inputs![tensor])
+        .map_err(|e| format!("inference: {e}"))?;
+    indices
+        .into_iter()
+        .map(|i| {
+            outputs[i]
+                .try_extract_tensor::<f32>()
+                .map(|(_, v)| v.to_vec())
+                .map_err(|e| e.to_string())
+        })
+        .collect()
+}

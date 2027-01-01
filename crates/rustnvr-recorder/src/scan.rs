@@ -153,14 +153,14 @@ fn parse_moof(body: &[u8]) -> Option<MoofInfo> {
     let mfhd = find_box(body, &[b"mfhd"])?;
     let sequence = be32(mfhd, 4)?;
     let mut video: Option<MoofInfo> = None;
-    let (mut data_len, mut all_samples) = (0, 0);
+    let (mut data_len, mut all_samples) = (0u64, 0u32);
     for (fourcc, traf) in children(body) {
         if &fourcc != b"traf" {
             continue;
         }
         let info = parse_traf(traf, sequence)?;
         data_len += info.data_len;
-        all_samples += info.samples;
+        all_samples = all_samples.saturating_add(info.samples);
         let track_id = find_box(traf, &[b"tfhd"]).and_then(|t| be32(t, 4));
         if video.is_none() || track_id == Some(crate::fmp4::TRACK_ID) {
             video = Some(info);
@@ -193,9 +193,19 @@ fn parse_traf(traf: &[u8], sequence: u32) -> Option<MoofInfo> {
     } else {
         None
     };
+    // The fields of every sample must be there: the count alone, in a corrupt
+    // box, must not set how long this takes.
+    let fields = (flags & 0xf00).count_ones() as usize;
+    let table = usize::try_from(samples).ok()?.checked_mul(4 * fields)?;
+    if trun.len().checked_sub(pos)? < table {
+        return None;
+    }
     let (mut duration, mut data_len, mut key_samples, mut starts_with_key) =
         (0u64, 0u64, 0u32, false);
-    for i in 0..samples {
+    // Without any field, samples after the first are all alike (no flags: key).
+    let read = if fields == 0 { samples.min(1) } else { samples };
+    key_samples += samples - read;
+    for i in 0..read {
         let mut sample_flags = 0;
         if flags & 0x100 != 0 {
             duration += u64::from(be32(trun, pos)?);
@@ -376,4 +386,56 @@ pub fn scan<R: Read + Seek>(r: &mut R) -> io::Result<ScanReport> {
         pos += h.size;
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Builds a box with an 8-byte header wrapping `body`.
+    fn mp4box(fourcc: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let size = u32::try_from(8 + body.len()).expect("box fits in u32");
+        let mut v = Vec::with_capacity(8 + body.len());
+        v.extend_from_slice(&size.to_be_bytes());
+        v.extend_from_slice(fourcc);
+        v.extend_from_slice(body);
+        v
+    }
+
+    /// A `traf` whose `trun` has `flags`, claims `samples` and holds `table`.
+    fn traf_with_trun(flags: u32, samples: u32, table: &[u8]) -> Vec<u8> {
+        let mut trun = flags.to_be_bytes().to_vec();
+        trun.extend_from_slice(&samples.to_be_bytes());
+        trun.extend_from_slice(table);
+        let mut body = mp4box(b"tfdt", &[0; 8]);
+        body.extend_from_slice(&mp4box(b"trun", &trun));
+        body
+    }
+
+    #[test]
+    fn parse_traf_takes_no_longer_for_a_huge_sample_count() {
+        let start = std::time::Instant::now();
+        // No field per sample: nothing to read, however many are claimed.
+        for _ in 0..1000 {
+            let info = parse_traf(&traf_with_trun(0, u32::MAX, &[]), 1).expect("info");
+            assert_eq!((info.samples, info.key_samples), (u32::MAX, u32::MAX));
+        }
+        // Fields announced but missing, the last kind being skipped unread.
+        for flags in [0x100, 0x200, 0x400, 0x800, 0xf00] {
+            assert!(parse_traf(&traf_with_trun(flags, u32::MAX, &[0; 16]), 1).is_none());
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn parse_traf_reads_every_sample() {
+        // Durations and flags of three samples, the first one a key frame.
+        let table: Vec<u8> = [10u32, 0, 20, 0x0001_0000, 30, 0x0001_0000]
+            .iter()
+            .flat_map(|v| v.to_be_bytes())
+            .collect();
+        let info = parse_traf(&traf_with_trun(0x500, 3, &table), 1).expect("info");
+        assert_eq!((info.duration, info.samples, info.key_samples), (60, 3, 1));
+        assert!(info.starts_with_key);
+    }
 }

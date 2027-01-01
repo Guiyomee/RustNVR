@@ -95,6 +95,8 @@ export interface SystemInfo {
   user: string | null
   cpu_percent: number | null
   cpu_history: number[]
+  /** Processor cores RustNVR may use (absent from an older server). */
+  cores?: number
   memory_total_bytes: number | null
   memory_used_bytes: number | null
   process_cpu_percent: number | null
@@ -240,8 +242,8 @@ export interface MotionState {
   active: boolean
   /** Last decoder failure. */
   error: string | null
-  /** What is wrong with the picture while the stream flows: `frozen` (the same picture for 5 min) or `covered` (uniform at once for 1 min). */
-  picture?: 'frozen' | 'covered' | null
+  /** What is wrong with the picture while the stream flows: `frozen` (the same picture for 5 min), `covered` (uniform at once for 1 min) or `moved` (the whole view changed in structure and stayed that way). */
+  picture?: 'frozen' | 'covered' | 'moved' | null
 }
 
 /** Polygon in picture fractions (0..1). */
@@ -435,6 +437,8 @@ export interface AiSettings {
   plates?: boolean
   /** When what moves is small and nothing recognized on the whole picture covers it, analyse a square of the main stream around it too. Absent (older server): off. */
   zoom?: boolean
+  /** Recognize enrolled faces live on event pictures (built-in face recognition): a recognized person labels the event. Needs the face models and at least one enrolled person. Absent (older server) or false: off. */
+  faces?: boolean
   /**
    * A higher confidence at night: from `from` to `to` (local time of the
    * server, `HH:MM`, across midnight when `from` is later), or with
@@ -544,6 +548,8 @@ export interface AiView {
   models: AiModel[]
   /** The two plate models (detector, reader), both needed for `settings.plates`. Absent: older server. */
   plate_models?: AiModel[]
+  /** The two face models (YuNet detector, SFace fingerprint), both needed for the face scan. Absent: older server. */
+  face_models?: AiModel[]
   /** Recognition on a Google Coral compiled in. Absent: older server. */
   edgetpu_available?: boolean
   /** Models for the Coral that can be downloaded. */
@@ -921,7 +927,7 @@ export interface SpeechStatus {
 }
 
 export interface TalkState {
-  /** The camera announces a loudspeaker RustNVR can use (ONVIF backchannel, G.711). */
+  /** The camera announces a loudspeaker RustNVR can use (ONVIF backchannel, or the protocol of Reolink). */
   available: boolean
   /** What the camera takes (`G.711 µ-law`), when available. */
   codec: string | null
@@ -981,6 +987,10 @@ export interface NvrEvent {
   journey?: string | null
   /** A sentence describing the event, by the vision model; null or absent: none. */
   description?: string | null
+  /** Person recognized during the event by the built-in face recognition; null or absent: nobody. */
+  person?: string | null
+  /** Cosine similarity of the recognized person's match (0..1), with `person`. */
+  person_score?: number | null
 }
 
 /** Body of `POST /api/v1/events/delete` and `…/delete/preview`: the events that started in `[from_ms, to_ms)` and match every filter given. */
@@ -1213,7 +1223,7 @@ export interface ProtectedRange {
 export type WebhookKind = 'json' | 'discord' | 'ntfy' | 'telegram'
 
 /** What a webhook is called for. */
-export type WebhookEvent = 'motion' | 'objects' | 'end' | 'crossing' | 'storage' | 'camera' | 'recording' | 'ai' | 'clip' | 'timelapse' | 'description'
+export type WebhookEvent = 'motion' | 'objects' | 'end' | 'crossing' | 'storage' | 'camera' | 'recording' | 'ai' | 'clip' | 'timelapse' | 'description' | 'face'
 
 /** The message chosen for one kind of call (Discord, ntfy, Telegram); absent fields keep the default. */
 export interface WebhookMessage {
@@ -1254,6 +1264,8 @@ export interface Webhook {
   schedule?: TimeRange[]
   /** Discord, ntfy, Telegram: a short video of each event called, about a minute after it. */
   clip?: boolean
+  /** With `clip`: the video alone, without the motion, objects and end messages (the alert goes when the video cannot). */
+  clip_only?: boolean
   /** Journeys between cameras: the next cameras of a journey are silent, one message sums it up at its end. */
   journeys?: boolean
 }
@@ -1477,6 +1489,106 @@ export interface ReplayResult {
   changed: number
   /** Pictures of the day left out (beyond 200). */
   skipped: number
+}
+
+/** Scan the kept pictures of a period for faces (`POST /ai/faces/scan`). */
+export interface FaceScanRequest {
+  /** One camera; null: all of them. */
+  camera: string | null
+  /** Pictures taken at or after (ms); null: the oldest. */
+  from_ms: number | null
+  /** Pictures taken before (ms); null: now. */
+  to_ms: number | null
+  /** Cosine similarity to group two faces; null: the default (~0.363). */
+  similarity?: number | null
+  /** Minimum detection confidence to keep a face; null: the default (~0.7). */
+  min_score?: number | null
+  /** Minimum face side as a fraction of the picture; null: the default (~0.04). */
+  min_face?: number | null
+}
+
+/** One face found by a scan, pointing at the kept picture it is in. */
+export interface ScannedFace {
+  camera: string
+  /** `YYYY-MM-DD` (UTC) folder of the picture. */
+  day: string
+  file: string
+  /** When the picture was taken (ms since the Unix epoch). */
+  at_ms: number
+  /** Face box as fractions of the picture, `[x0, y0, x1, y1]`. */
+  bbox: [number, number, number, number]
+  /** Detection confidence, 0..1. */
+  score: number
+}
+
+/** A group of faces that look like the same person. */
+export interface FaceGroup {
+  /** The face to show for the group (biggest, most confident). */
+  representative: ScannedFace
+  /** Every face in the group, the most confident first. */
+  faces: ScannedFace[]
+}
+
+/** What a face scan found (`POST /ai/faces/scan`). */
+export interface FaceScanResult {
+  /** Pictures looked at. */
+  pictures: number
+  /** Faces found in all. */
+  faces: number
+  /** The groups, the largest first. */
+  groups: FaceGroup[]
+  /** Whether the scan stopped at its limit. */
+  truncated: boolean
+}
+
+/** An enrolled person (`GET /ai/faces/people`). */
+export interface Person {
+  id: number
+  name: string
+  /** When created (ms since the Unix epoch). */
+  created_ms: number
+  /** How many reference faces they have. */
+  faces: number
+  /** Present if they have at least one face (fetch the picture by face id). */
+  thumbnail?: string
+}
+
+/** One reference face of a person (`GET /ai/faces/people/{id}`). */
+export interface PersonFace {
+  id: number
+  /** Face id, for `GET /ai/faces/thumb/{id}`. */
+  thumbnail: string
+  camera: string
+  day: string
+  file: string
+  at_ms: number
+}
+
+/** Enrol faces picked in a scan (`POST /ai/faces/people`). */
+export interface EnrollRequest {
+  /** New person's name; omit (or null) with `person`. */
+  name?: string | null
+  /** Add to this existing person instead of creating one. */
+  person?: number | null
+  /** The faces to learn, as the scan returned them (`score` ignored). */
+  faces: ScannedFace[]
+}
+
+/** What an enrolment added (`POST /ai/faces/people`). */
+export interface Enrolled {
+  person: Person
+  /** Faces actually learned (one not found again at its box is skipped). */
+  added: number
+  /** Ids of the reference faces just created, to undo a wrong assignment. */
+  face_ids: number[]
+}
+
+/** What removing a person or a face did (`DELETE /ai/faces/…`). */
+export interface FaceRemoval {
+  /** Past events the name was erased from. */
+  events_cleared: number
+  /** Thumbnail files not deleted yet (storage unreachable…), tried again later. */
+  thumbnails_left: number
 }
 
 /** Settings of the video wall, the same on every device (`GET` / `PUT /wall`). */

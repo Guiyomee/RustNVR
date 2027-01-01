@@ -85,6 +85,13 @@ pub(crate) async fn index_page(index: &Path, headers: &HeaderMap) -> Response {
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (header::VARY, "x-ingress-path"),
+            // The desktop mode shows the interface in its own windows: framed
+            // by the same origin only. The API keeps `DENY` / `'none'`.
+            (header::X_FRAME_OPTIONS, "SAMEORIGIN"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                crate::routes::CONTENT_SECURITY_POLICY_SAME_ORIGIN,
+            ),
         ],
         page,
     )
@@ -93,7 +100,8 @@ pub(crate) async fn index_page(index: &Path, headers: &HeaderMap) -> Response {
 
 /// Under ingress, Home Assistant shows the page in a frame of its own origin:
 /// allowed there only (`SAMEORIGIN`, `frame-ancestors 'self'`). Without the
-/// header the outer layers keep `DENY` / `frame-ancestors 'none'`.
+/// header only the interface page allows it (see `index_page`); the outer
+/// layers keep `DENY` / `frame-ancestors 'none'` for everything else.
 pub(crate) async fn framing(req: Request, next: Next) -> Response {
     let ingress = ingress_path(req.headers()).is_some();
     let mut res = next.run(req).await;
@@ -105,7 +113,7 @@ pub(crate) async fn framing(req: Request, next: Next) -> Response {
         );
         h.insert(
             header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static(crate::routes::CONTENT_SECURITY_POLICY_INGRESS),
+            HeaderValue::from_static(crate::routes::CONTENT_SECURITY_POLICY_SAME_ORIGIN),
         );
     }
     res

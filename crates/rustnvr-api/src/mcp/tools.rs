@@ -288,8 +288,8 @@ fn camera_detail(state: &ApiState, c: &crate::state::CameraSource) -> Result<Val
     Ok(value)
 }
 
-/// What a change of motion settings would hide less, notify less or
-/// delete more: such a change is only made with `confirm: true`.
+/// What a change of motion settings would hide less, notify less, delete
+/// more or send to the vision model (maybe a cloud service): such a change is only made with `confirm: true`.
 fn risky_motion_changes(
     before: &rustnvr_core::detection::MotionSettings,
     after: &rustnvr_core::detection::MotionSettings,
@@ -307,21 +307,53 @@ fn risky_motion_changes(
     if after.drop_video_without_objects && !before.drop_video_without_objects {
         risky.push("drop_video_without_objects");
     }
+    if after.vision && !before.vision {
+        risky.push("vision");
+    }
+    // Pictures already sent: of more objects than before (none named: all).
+    let widened = !before.vision_objects.is_empty()
+        && (after.vision_objects.is_empty()
+            || after
+                .vision_objects
+                .iter()
+                .any(|o| !before.vision_objects.contains(o)));
+    if after.vision && before.vision && widened {
+        risky.push("vision_objects");
+    }
+    if after.vision_check && !before.vision_check {
+        risky.push("vision_check");
+    }
     risky
 }
 
-/// Removes the plates read and their owners, below the `admin` level.
-fn hide_plates(ctx: &Ctx<'_>, value: &mut Value) {
-    if ctx.level == McpLevel::Admin {
+/// Same for the recognition settings: recognizing faces (biometric data) is
+/// the choice of the user.
+fn risky_ai_changes(
+    before: &rustnvr_core::config::AiConfig,
+    after: &rustnvr_core::config::AiConfig,
+) -> Vec<&'static str> {
+    if after.faces && !before.faces {
+        vec!["faces"]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Removes the plates read, their owners and the names of the people
+/// recognized, below the `admin` level.
+fn hide_identities(level: McpLevel, value: &mut Value) {
+    if level == McpLevel::Admin {
         return;
     }
     match value {
         Value::Object(map) => {
             map.remove("plate");
             map.remove("plate_owner");
-            map.values_mut().for_each(|v| hide_plates(ctx, v));
+            map.remove("person");
+            map.remove("person_score");
+            map.values_mut().for_each(|v| hide_identities(level, v));
         }
-        Value::Array(items) => items.iter_mut().for_each(|v| hide_plates(ctx, v)),
+        Value::Array(items) => items.iter_mut().for_each(|v| hide_identities(level, v)),
         _ => {}
     }
 }
@@ -839,7 +871,7 @@ pub(crate) static TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
         tool(
             "update_camera_motion",
             "Change motion detection",
-            "Changes motion detection settings of a camera: the keys given in `changes` replace those of get_camera_motion (including detected_by, onvif_detections, no_ai, camera_photo, keep_counts, confirm_people, ignore_parked and motion_while_turning, described there); detection restarts. A change of privacy masks, or one that turns on mute_notifications, objects_required or drop_video_without_objects, is not made without confirm: true: the first call says so (applied: false, needs_confirm); ask the user before confirming.",
+            "Changes motion detection settings of a camera: the keys given in `changes` replace those of get_camera_motion (including detected_by, onvif_detections, no_ai, camera_photo, keep_counts, confirm_people, ignore_parked and motion_while_turning, described there); detection restarts. A change of privacy masks, or one that turns on mute_notifications, objects_required, drop_video_without_objects, vision (pictures sent to the vision model) or vision_check, or adds vision_objects, is not made without confirm: true: the first call says so (applied: false, needs_confirm); ask the user before confirming.",
             Admin,
             true,
             true,
@@ -870,15 +902,22 @@ pub(crate) static TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
         tool(
             "set_ai_settings",
             "Change object recognition",
-            "Changes object recognition settings: the keys given in `changes` replace those of get_ai_settings.settings; applied without restart. The recognition service (`provider`) cannot be changed here, only in the web interface.",
+            "Changes object recognition settings: the keys given in `changes` replace those of get_ai_settings.settings; applied without restart. The recognition service (`provider`) and the vision model (`vision`) cannot be changed here, only in the web interface. Turning on `faces` (face recognition, biometric data) is not made without confirm: true: the first call says so (applied: false, needs_confirm); ask the user before confirming.",
             Admin,
             false,
             true,
             object(
-                json!({ "changes": { "type": "object", "description": "Keys of the settings to replace" } }),
+                json!({
+                    "changes": { "type": "object", "description": "Keys of the settings to replace" },
+                    "confirm": { "type": "boolean", "description": "The user agreed to the changes listed in needs_confirm" },
+                }),
                 &["changes"],
             ),
-            output(json!({ "settings": { "type": "object" } })),
+            output(json!({
+                "applied": { "type": "boolean" },
+                "needs_confirm": { "type": "array", "items": { "type": "string" } },
+                "settings": { "type": "object" },
+            })),
         ),
         tool(
             "reboot_camera",
@@ -1107,6 +1146,8 @@ struct MotionArgs {
 #[serde(deny_unknown_fields)]
 struct AiArgs {
     changes: Map<String, Value>,
+    #[serde(default)]
+    confirm: bool,
 }
 
 #[derive(Deserialize)]
@@ -1200,12 +1241,13 @@ pub(crate) async fn run(
                 objects: join(a.objects),
                 zones: join(a.zones),
                 plate: a.plate,
+                person: None,
             };
             let events =
                 crate::detection::find_events(state, ctx.principal.cameras.clone(), q).await?;
             let count = events.len();
             let mut events = to_value(events)?;
-            hide_plates(ctx, &mut events);
+            hide_identities(ctx.level, &mut events);
             Ok(ToolOutput::new(
                 format!("{count} événement(s), du plus récent au plus ancien."),
                 json!({ "events": events, "count": count }),
@@ -1216,7 +1258,7 @@ pub(crate) async fn run(
             let e =
                 crate::detection::find_event(state, Some(ctx.principal), a.event_id.id()?).await?;
             let mut e = to_value(e)?;
-            hide_plates(ctx, &mut e);
+            hide_identities(ctx.level, &mut e);
             Ok(ToolOutput::new("Événement.", json!({ "event": e })))
         }
         "get_event_thumbnail" => {
@@ -1581,7 +1623,7 @@ pub(crate) async fn run(
             if !risky.is_empty() && !a.confirm {
                 return Ok(ToolOutput::new(
                     format!(
-                        "Rien n'est enregistré : ce changement touche à {} (masques de confidentialité, notifications ou suppression d'événements et de vidéos). Demandez l'accord de l'utilisateur, puis rappelez avec confirm: true.",
+                        "Rien n'est enregistré : ce changement touche à {} (masques de confidentialité, notifications, suppression d'événements et de vidéos, ou images envoyées au modèle de vision). Demandez l'accord de l'utilisateur, puis rappelez avec confirm: true.",
                         risky.join(", ")
                     ),
                     json!({ "applied": false, "needs_confirm": risky }),
@@ -1628,10 +1670,21 @@ pub(crate) async fn run(
                 });
             }
             let settings = merged(&current.settings, a.changes)?;
+            let risky = risky_ai_changes(&current.settings, &settings);
+            if !risky.is_empty() && !a.confirm {
+                return Ok(ToolOutput::new(
+                    "Rien n'est enregistré : ce changement active la reconnaissance de visages (données biométriques). Demandez l'accord de l'utilisateur, puis rappelez avec confirm: true.",
+                    json!({ "applied": false, "needs_confirm": risky }),
+                ));
+            }
             let view = crate::detection::apply_ai(state, settings).await?;
+            let mut view = to_value(view)?;
+            if let Value::Object(map) = &mut view {
+                map.insert("applied".to_owned(), Value::Bool(true));
+            }
             Ok(ToolOutput::new(
                 "Réglages de reconnaissance enregistrés.",
-                to_value(view)?,
+                view,
             ))
         }
         "reboot_camera" => {
@@ -1757,6 +1810,58 @@ mod tests {
             assert!(t.name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
             // Destructive tools are never in the reading level.
             assert!(!(t.destructive && t.level == McpLevel::Read), "{}", t.name);
+        }
+    }
+
+    #[test]
+    fn sending_pictures_and_recognizing_faces_need_an_agreement() {
+        use rustnvr_core::config::AiConfig;
+        use rustnvr_core::detection::MotionSettings;
+        let with = |vision, objects: &[&str], check| MotionSettings {
+            vision,
+            vision_objects: objects.iter().map(|o| (*o).to_owned()).collect(),
+            vision_check: check,
+            ..MotionSettings::default()
+        };
+        let off = with(false, &[], false);
+        let person = with(true, &["person"], false);
+        assert_eq!(risky_motion_changes(&off, &person), ["vision"]);
+        for wider in [
+            with(true, &["person", "car"], false),
+            with(true, &[], false),
+        ] {
+            assert_eq!(risky_motion_changes(&person, &wider), ["vision_objects"]);
+            assert!(risky_motion_changes(&wider, &person).is_empty());
+        }
+        let check = with(true, &["person"], true);
+        assert_eq!(risky_motion_changes(&person, &check), ["vision_check"]);
+        assert!(risky_motion_changes(&check, &off).is_empty());
+        let none = AiConfig::default();
+        let faces = AiConfig {
+            faces: true,
+            ..AiConfig::default()
+        };
+        assert_eq!(risky_ai_changes(&none, &faces), ["faces"]);
+        assert!(risky_ai_changes(&faces, &faces).is_empty());
+        assert!(risky_ai_changes(&faces, &none).is_empty());
+    }
+
+    #[test]
+    fn names_and_plates_are_for_the_admin_level() {
+        let event = json!({ "events": [{
+            "id": 1, "person": "Julie", "person_score": 0.7,
+            "objects": [{ "label": "car", "plate": "AB123CD", "plate_owner": "Julie" }],
+        }]});
+        for (level, hidden) in [
+            (McpLevel::Read, true),
+            (McpLevel::Act, true),
+            (McpLevel::Admin, false),
+        ] {
+            let mut seen = event.clone();
+            hide_identities(level, &mut seen);
+            assert_eq!(!seen.to_string().contains("Julie"), hidden, "{seen}");
+            assert_eq!(!seen.to_string().contains("AB123CD"), hidden, "{seen}");
+            assert_eq!(seen["events"][0]["objects"][0]["label"], "car");
         }
     }
 

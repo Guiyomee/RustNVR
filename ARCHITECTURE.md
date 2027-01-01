@@ -160,7 +160,9 @@ Les mots de passe peuvent être fournis par variable d'environnement
   au démarrage et bandeau dans l'interface si elle est désactivée ; refus de
   démarrer sur une adresse réseau sans authentification sauf dérogation
   explicite ; chemins de fichiers validés composant par composant ; en-têtes
-  `nosniff`, `X-Frame-Options: DENY`, `no-referrer` ; l'API n'expose jamais
+  `nosniff`, `X-Frame-Options: DENY` (`SAMEORIGIN` pour la page de
+  l'interface, affichée dans les fenêtres du mode « Bureau »),
+  `no-referrer` ; l'API n'expose jamais
   chemins RTSP ni identifiants.
 - Prévu : TLS intégré, sessions et comptes, limitation des tentatives,
   contrôle d'accès par rôle.

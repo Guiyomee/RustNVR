@@ -416,6 +416,8 @@ mod tests {
             }],
             journey: None,
             description: None,
+            person: None,
+            person_score: None,
         }
     }
 

@@ -16,9 +16,23 @@ import { t } from '../../lib/i18n'
 const inputCls = 'mt-1 h-9 w-full rounded-md border border-line bg-bg-2 px-3 text-sm text-fg outline-none focus:border-accent'
 const MIN = 8
 
+/** With a new password: whether the API tokens of the account are revoked too. */
+function RevokeTokens({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <div className="max-w-lg">
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+        {t('usersSettings.alsoRevokeTokens')}
+      </label>
+      <p className="mt-1 text-xs text-muted">{t('usersSettings.alsoRevokeTokensHelp')}</p>
+    </div>
+  )
+}
+
 function OwnPassword() {
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
+  const [revokeTokens, setRevokeTokens] = useState(true)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null)
   const { signOut } = useAuth()
@@ -26,7 +40,7 @@ function OwnPassword() {
     setBusy(true)
     setMessage(null)
     try {
-      await changePassword(current, next)
+      await changePassword(current, next, revokeTokens)
       setMessage({ ok: true, text: t('usersSettings.passwordChangedSignInAgain') })
       window.setTimeout(() => void signOut(), 1500)
     } catch (e) {
@@ -48,6 +62,7 @@ function OwnPassword() {
           <input className={inputCls} type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />
         </label>
       </div>
+      <RevokeTokens checked={revokeTokens} onChange={setRevokeTokens} />
       <Button size="sm" icon={<KeyRound className="size-3.5" />} disabledReason={!current || next.length < MIN ? t('usersSettings.currentAndNewPasswordAt') : busy ? t('common.saving') : null} onClick={() => void save()}>
         {t('usersSettings.change')}
       </Button>
@@ -117,7 +132,7 @@ function Accounts({ me }: { me: string | null }) {
   const [error, setError] = useState<string | null>(null)
   const [toDelete, setToDelete] = useState<UserAccount | null>(null)
   const [toUnsecure, setToUnsecure] = useState<UserAccount | null>(null)
-  const [reset, setReset] = useState<{ user: string; password: string } | null>(null)
+  const [reset, setReset] = useState<{ user: string; password: string; revokeTokens: boolean } | null>(null)
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true)
     setError(null)
@@ -167,7 +182,7 @@ function Accounts({ me }: { me: string | null }) {
             )}
             <span className="ml-auto flex gap-1">
               {u.totp && <IconButton label={t('usersSettings.removeTheTwoStepLogin')} icon={<ShieldOff className="size-4" />} onClick={() => setToUnsecure(u)} />}
-              <IconButton label={t('usersSettings.newPassword')} icon={<KeyRound className="size-4" />} onClick={() => setReset({ user: u.username, password: '' })} />
+              <IconButton label={t('usersSettings.newPassword')} icon={<KeyRound className="size-4" />} onClick={() => setReset({ user: u.username, password: '', revokeTokens: true })} />
               <IconButton label={t('common.delete')} icon={<Trash className="size-4" />} disabledReason={u.username === me ? t('usersSettings.youCannotDeleteYourOwn') : null} onClick={() => setToDelete(u)} />
             </span>
           </li>
@@ -190,11 +205,14 @@ function Accounts({ me }: { me: string | null }) {
             {t('usersSettings.newPasswordFor')}{reset.user}
             <input className={inputCls} type="password" autoComplete="new-password" value={reset.password} onChange={(e) => setReset({ ...reset, password: e.target.value })} />
           </label>
+          <div className="w-full">
+            <RevokeTokens checked={reset.revokeTokens} onChange={(revokeTokens) => setReset({ ...reset, revokeTokens })} />
+          </div>
           <Button
             size="sm"
             variant="primary"
             disabledReason={reset.password.length < MIN ? t('usersSettings.atLeast8Characters') : busy ? t('common.saving') : null}
-            onClick={() => void run(() => updateUser(reset.user, { password: reset.password })).then((ok) => ok && setReset(null))}
+            onClick={() => void run(() => updateUser(reset.user, { password: reset.password, revoke_tokens: reset.revokeTokens })).then((ok) => ok && setReset(null))}
           >
             {t('common.save')}
           </Button>

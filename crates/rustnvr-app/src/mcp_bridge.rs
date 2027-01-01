@@ -70,7 +70,10 @@ impl Bridge {
         };
         let mut builder = reqwest::Client::builder()
             .timeout(TIMEOUT)
-            .connect_timeout(Duration::from_secs(10));
+            .connect_timeout(Duration::from_secs(10))
+            // The token and the messages go to this RustNVR only.
+            .redirect(reqwest::redirect::Policy::none())
+            .referer(false);
         if let Some(path) = ca_file {
             let pem = std::fs::read(path)
                 .map_err(|e| anyhow::anyhow!("{} illisible : {e}", path.display()))?;
@@ -192,6 +195,9 @@ impl Bridge {
             404 => {
                 "serveur MCP désactivé (Paramètres → Intelligence artificielle → MCP)".to_owned()
             }
+            code @ 300..=399 => format!(
+                "RustNVR redirige vers une autre adresse (réponse {code}) : donnez l'adresse finale à --url (souvent https:// au lieu de http://)"
+            ),
             _ => format!("erreur HTTP {status} : {detail}"),
         };
         tracing::warn!(%status, "request refused by RustNVR");

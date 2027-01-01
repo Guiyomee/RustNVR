@@ -108,6 +108,35 @@ pub const MODELS: &[ModelInfo] = &[
 /// is about 2 Mbit/s).
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
+/// The two models of face recognition (`crate::faces`): the first finds the
+/// faces (YuNet), the second turns a face into a fingerprint (SFace). Both are
+/// needed. From the OpenCV Zoo (mirrored on Hugging Face, URL pinned to a
+/// commit), all on the processor. The training set of SFace includes
+/// MS-Celeb-1M; RustNVR only downloads the weights, it does not redistribute
+/// any dataset (see docs/AI.md and CONCEPTION_VISAGES.md). Off by default.
+pub const FACE_MODELS: &[ModelInfo] = &[
+    ModelInfo {
+        id: "face_detector",
+        name: "Visages : détecteur YuNet",
+        file: "yunet.onnx",
+        url: "https://huggingface.co/opencv/face_detection_yunet/resolve/3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/face_detection_yunet_2023mar.onnx",
+        sha256: "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+        bytes: 232_589,
+        license: "BSD-3-Clause (YuNet / libfacedetection)",
+        hint: "Trouve les visages dans l'image. Très léger (≈ 227 Ko), ≈ 22 ms par image sur un cœur de processeur. Entraîné sur WIDER Face.",
+    },
+    ModelInfo {
+        id: "face_recognizer",
+        name: "Visages : empreinte SFace",
+        file: "sface.onnx",
+        url: "https://huggingface.co/opencv/face_recognition_sface/resolve/3d7082438a6e4551e840c9b2bb60b71e8da4b524/face_recognition_sface_2021dec.onnx",
+        sha256: "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+        bytes: 38_696_353,
+        license: "Apache-2.0 (OpenCV Zoo)",
+        hint: "Transforme un visage en empreinte à comparer. ≈ 6 ms par visage. Son jeu d'entraînement contient MS-Celeb-1M (voir docs/AI.md) ; seuls les poids sont téléchargés, aucune image de ce jeu n'est distribuée.",
+    },
+];
+
 /// The two models of plate reading (`crate::plates`): the first finds the
 /// plate on a vehicle, the second reads it. Both are needed.
 pub const PLATE_MODELS: &[ModelInfo] = &[
@@ -153,6 +182,7 @@ pub fn find(id: &str) -> Option<&'static ModelInfo> {
         .iter()
         .chain(PLATE_MODELS)
         .chain(EDGETPU_MODELS)
+        .chain(FACE_MODELS)
         .find(|m| m.id == id)
 }
 

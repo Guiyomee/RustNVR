@@ -22,7 +22,14 @@ pub(crate) async fn handler(
     ws: WebSocketUpgrade,
 ) -> Response {
     let who = principal.map(|p| p.0);
-    ws.on_upgrade(move |socket| client(state, socket, who))
+    listening(ws).on_upgrade(move |socket| client(state, socket, who))
+}
+
+/// A connection whose client has nothing to say: its messages are small or
+/// end it.
+pub(crate) fn listening(ws: WebSocketUpgrade) -> WebSocketUpgrade {
+    const MAX: usize = 4096;
+    ws.max_message_size(MAX).max_frame_size(MAX)
 }
 
 /// Whether the account of this connection sees `camera` (no account: yes).
@@ -189,7 +196,8 @@ async fn client(state: Arc<ApiState>, mut socket: WebSocket, mut who: Option<Pri
                     }
                 }
                 // The state of the destinations comes with `system`; the presence counts with `GET /crossings`.
-                Ok(NvrEvent::Snapshot { .. } | NvrEvent::ObjectSnapshot { .. } | NvrEvent::StorageState { .. } | NvrEvent::Presence { .. } | NvrEvent::EventClip { .. } | NvrEvent::Timelapse(_) | NvrEvent::Described { .. }) => true,
+                // Face recognition reaches integrations through MQTT and webhooks; the event's `person` reaches the UI with the event itself.
+                Ok(NvrEvent::Snapshot { .. } | NvrEvent::ObjectSnapshot { .. } | NvrEvent::StorageState { .. } | NvrEvent::Presence { .. } | NvrEvent::EventClip { .. } | NvrEvent::Timelapse(_) | NvrEvent::Described { .. } | NvrEvent::Face { .. } | NvrEvent::FacesChanged) => true,
                 // Missed events: resend the full state.
                 Err(RecvError::Lagged(_)) => send_snapshot(&state, &mut socket, who.as_ref()).await,
                 Err(RecvError::Closed) => return,

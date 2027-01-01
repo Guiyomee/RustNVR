@@ -21,7 +21,12 @@
 //! - Logins, failed ones too, and every request that changes something are
 //!   written to the activity log (`GET /audit`, administrators).
 //! - Five failed logins in 15 minutes from one address or for one account
-//!   block further attempts for 15 minutes.
+//!   block further attempts for 15 minutes. Attempts sent together do not
+//!   pass the limit: a login is counted before it is checked, and Basic
+//!   credentials look at the counter again just before the password hash
+//!   (see [`LoginGuard`]). The routes of a signed-in account
+//!   that check its password or a code have their own counters, by session
+//!   (see [`OwnCheck`]).
 //! - Without any account and without `web.username`, access is open (the
 //!   interface then offers to create the first administrator); RustNVR only
 //!   listens on loopback in that case (see `WebConfig`).
@@ -65,6 +70,21 @@ pub(crate) const API_TOKEN_PREFIX: &str = "rnvr_";
 /// The last use of a token is written at most this often.
 const TOKEN_TOUCH_MS: i64 = 60_000;
 
+/// What a request was accepted with, checked again by the long connections.
+/// Hashes only: never a secret.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Credential {
+    /// Open access, or the credentials of the configuration file.
+    #[default]
+    Open,
+    /// A login session (hash of its cookie).
+    Session(String),
+    /// An API token (its hash).
+    Token(String),
+    /// HTTP Basic with the password (digest of its stored hash).
+    Password(String),
+}
+
 /// Who is making a request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Principal {
@@ -80,6 +100,9 @@ pub struct Principal {
     /// Signed in with an API token (not with the password).
     #[serde(skip)]
     pub token: bool,
+    /// What it signed in with.
+    #[serde(skip)]
+    pub credential: Credential,
 }
 
 impl Principal {
@@ -96,7 +119,14 @@ impl Principal {
             cameras: cameras.filter(|_| role != "admin"),
             read_only: false,
             token: false,
+            credential: Credential::Open,
         }
+    }
+
+    /// The same, signed in with `credential`.
+    fn with(mut self, credential: Credential) -> Self {
+        self.credential = credential;
+        self
     }
 
     /// Whether this account may see `camera`.
@@ -126,32 +156,113 @@ pub(crate) fn scope(principal: Option<&axum::Extension<Principal>>) -> Option<Ve
 /// the rights of their account again.
 pub(crate) const RIGHTS_PERIOD: Duration = Duration::from_secs(5);
 
-/// Whether the account of a live view may still watch `camera`: false once
-/// the account is removed or limited to other cameras.
-pub(crate) async fn still_sees(state: &ApiState, principal: &Principal, camera: &str) -> bool {
-    refreshed(state, principal)
-        .await
-        .is_some_and(|p| p.sees(camera))
-}
+/// Tries of [`refreshed`] before an unreadable database counts as a refusal.
+const RIGHTS_TRIES: u32 = 3;
+/// Pause between two of these tries.
+const RIGHTS_RETRY: Duration = Duration::from_millis(300);
 
-/// The rights of `principal` as they are now, for a long connection (the
-/// WebSocket) opened before an administrator changed them; `None` when the
-/// account no longer exists.
+/// The rights of `principal` as they are now, for a long connection (state
+/// WebSocket, live view) opened before they changed. `None` when what opened
+/// it is no longer valid: signed out, session ended, token revoked, password
+/// changed, account removed, or accounts created since an open access.
 pub(crate) async fn refreshed(state: &ApiState, principal: &Principal) -> Option<Principal> {
-    let (Some(db), Some(name)) = (state.database.get(), principal.username.as_deref()) else {
+    let Some(db) = state.database.get() else {
         return Some(principal.clone());
     };
     if !state.has_users.load(std::sync::atomic::Ordering::Relaxed) {
         return Some(principal.clone());
     }
-    match db.user_secret(name).await {
-        Ok(Some((_, role))) => {
-            let cameras = db.user_cameras(name).await.ok().flatten();
-            Some(Principal::new(Some(name.to_owned()), &role, cameras))
+    for attempt in 1..=RIGHTS_TRIES {
+        match current_rights(db, principal).await {
+            Ok(now) => return now,
+            Err(error) if attempt == RIGHTS_TRIES => {
+                tracing::warn!(%error, "rights unreadable, long connection closed");
+            }
+            Err(_) => tokio::time::sleep(RIGHTS_RETRY).await,
         }
-        Ok(None) => None,
-        // A database error is not a reason to cut a connection.
-        Err(_) => Some(principal.clone()),
+    }
+    None
+}
+
+/// Checks again the credential `principal` came with.
+async fn current_rights(
+    db: &rustnvr_storage::Database,
+    principal: &Principal,
+) -> Result<Option<Principal>, rustnvr_storage::DbError> {
+    let now = match &principal.credential {
+        // Accounts exist now: an access without one is over.
+        Credential::Open => None,
+        Credential::Session(hash) => db
+            .session_user(hash, unix_ms(SystemTime::now()))
+            .await?
+            .map(|(username, role, cameras)| Principal::new(Some(username), &role, cameras)),
+        Credential::Token(hash) => db.api_token_user(hash).await?.map(token_rights),
+        Credential::Password(digest) => {
+            let Some(name) = principal.username.as_deref() else {
+                return Ok(None);
+            };
+            match db.user_secret(name).await? {
+                Some((hash, role)) if token_hash(&hash) == *digest => {
+                    let cameras = db.user_cameras(name).await?;
+                    Some(Principal::new(Some(name.to_owned()), &role, cameras))
+                }
+                _ => None,
+            }
+        }
+    };
+    Ok(now.map(|p| p.with(principal.credential.clone())))
+}
+
+/// Watches the rights of a long connection on one camera, in a task of its
+/// own: the traffic of the connection cannot delay or cut short a check.
+/// Stops when dropped.
+pub(crate) struct RightsWatch {
+    withdrawn: tokio_util::sync::CancellationToken,
+    _stop: tokio_util::sync::DropGuard,
+}
+
+impl RightsWatch {
+    /// Watches `who` on `camera`; `talking`: the right to talk too.
+    pub(crate) fn start(
+        state: Arc<ApiState>,
+        who: Option<Principal>,
+        camera: String,
+        talking: bool,
+    ) -> Self {
+        let withdrawn = tokio_util::sync::CancellationToken::new();
+        let stop = tokio_util::sync::CancellationToken::new();
+        if let Some(who) = who {
+            let (withdrawn, stop) = (withdrawn.clone(), stop.clone());
+            tokio::spawn(async move {
+                let watch = async {
+                    loop {
+                        tokio::time::sleep(RIGHTS_PERIOD).await;
+                        let allowed = match refreshed(&state, &who).await {
+                            Some(p) if p.sees(&camera) => {
+                                !talking || crate::talk::may_talk(&state, Some(&p)).await
+                            }
+                            _ => false,
+                        };
+                        if !allowed {
+                            return;
+                        }
+                    }
+                };
+                tokio::select! {
+                    () = stop.cancelled() => {}
+                    () = watch => withdrawn.cancel(),
+                }
+            });
+        }
+        Self {
+            withdrawn,
+            _stop: stop.drop_guard(),
+        }
+    }
+
+    /// Resolves once the connection must end.
+    pub(crate) async fn withdrawn(&self) {
+        self.withdrawn.cancelled().await;
     }
 }
 
@@ -186,14 +297,41 @@ fn password_slots() -> &'static tokio::sync::Semaphore {
     &SLOTS
 }
 
-/// [`verify_password`] on a blocking thread, a few at a time.
-pub(crate) async fn check_password(hash: String, password: String) -> bool {
-    let Ok(_slot) = password_slots().acquire().await else {
+/// One of the [`PASSWORD_CHECKS`] places to compute a password hash.
+type PasswordSlot = tokio::sync::SemaphorePermit<'static>;
+
+/// Whether `password` is the one of `hash`, checked on a blocking thread, a
+/// few at a time.
+pub(crate) async fn check_password(hash: Option<String>, password: String) -> bool {
+    let Ok(slot) = password_slots().acquire().await else {
         return false;
     };
-    tokio::task::spawn_blocking(move || verify_password(&hash, &password))
-        .await
-        .unwrap_or(false)
+    check_password_in(slot, hash, password).await.0
+}
+
+/// [`check_password`] with a slot already taken, given back with the answer
+/// for the caller to release. The hash keeps the slot until it is computed,
+/// even when nobody waits for it any more (client gone).
+///
+/// Without a `hash` (unknown account) the answer is no, at the same cost as
+/// a real check: it does not reveal which accounts exist.
+async fn check_password_in(
+    slot: PasswordSlot,
+    hash: Option<String>,
+    password: String,
+) -> (bool, Option<PasswordSlot>) {
+    tokio::task::spawn_blocking(move || {
+        let right = match hash {
+            Some(hash) => verify_password(&hash, &password),
+            None => {
+                let _ = hash_password(&password);
+                false
+            }
+        };
+        (right, Some(slot))
+    })
+    .await
+    .unwrap_or((false, None))
 }
 
 /// Checks a password against its stored hash. CPU-bound.
@@ -252,7 +390,8 @@ async fn token_principal(
     token: &str,
     basic_user: Option<&str>,
 ) -> Option<Principal> {
-    let user = db.api_token_user(&token_hash(token)).await.ok()??;
+    let hash = token_hash(token);
+    let user = db.api_token_user(&hash).await.ok()??;
     if basic_user.is_some_and(|name| name != user.username) {
         return None;
     }
@@ -260,10 +399,15 @@ async fn token_principal(
     if user.last_used_ms.is_none_or(|t| now - t >= TOKEN_TOUCH_MS) {
         let _ = db.touch_api_token(user.id, now).await;
     }
+    Some(token_rights(user).with(Credential::Token(hash)))
+}
+
+/// The rights an API token gives.
+fn token_rights(user: rustnvr_storage::TokenUser) -> Principal {
     let mut principal = Principal::new(Some(user.username), &user.role, user.cameras);
     principal.read_only = user.read_only;
     principal.token = true;
-    Some(principal)
+    principal
 }
 
 fn basic_credentials(headers: &HeaderMap) -> Option<(String, String)> {
@@ -305,11 +449,37 @@ fn guard_key(key: &str) -> &str {
     &key[..end]
 }
 
-/// Failed login attempts, by client address and by account.
+/// Seconds before failures counted since `since` are forgotten.
+fn seconds_left(since: Instant) -> u64 {
+    FAILURE_WINDOW
+        .saturating_sub(since.elapsed())
+        .as_secs()
+        .max(1)
+}
+
+/// Failed attempts: logins by client address and by account
+/// (`ApiState::login_guard`), checks of a signed-in account by session
+/// (`ApiState::account_guard`, see [`OwnCheck`]).
+///
+/// Checking a password is slow, so looking at the counter before and counting
+/// after lets every attempt sent meanwhile pass. Two ways around it:
+/// - [`Self::attempt`] and [`Self::attempt_all`] count first: exact, but right
+///   attempts sent together may be refused. For people, who send one at a
+///   time;
+/// - [`Self::blocked`] again once a password slot is obtained, then
+///   [`Self::failed`] before releasing it: right attempts are never refused
+///   because of the ones being checked, and at most [`PASSWORD_CHECKS`] - 1
+///   wrong ones pass the limit. For the Basic credentials of scripts, which
+///   send several requests at once.
 #[derive(Default)]
 pub(crate) struct LoginGuard {
     failures: std::sync::Mutex<HashMap<String, (u32, Instant)>>,
 }
+
+/// An attempt counted by [`LoginGuard::attempt_all`] before its check: the
+/// keys it was counted under, with the start of their count.
+#[must_use = "an attempt that is neither right nor wrong is given back"]
+struct Attempt(Vec<(String, Instant)>);
 
 impl LoginGuard {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, (u32, Instant)>> {
@@ -318,36 +488,90 @@ impl LoginGuard {
 
     /// Seconds before `keys` may try again, if blocked.
     fn blocked(&self, keys: &[String]) -> Option<u64> {
-        let mut map = self.lock();
+        Self::wait(&mut self.lock(), keys)
+    }
+
+    /// Forgets the old failures, then [`Self::blocked`].
+    fn wait(map: &mut HashMap<String, (u32, Instant)>, keys: &[String]) -> Option<u64> {
         map.retain(|_, (_, since)| since.elapsed() < FAILURE_WINDOW);
         keys.iter()
             .map(|k| guard_key(k))
             .filter_map(|k| map.get(k).map(|v| (k, v)))
             .filter(|(k, (n, _))| *n >= limit(k))
-            .map(|(_, (_, since))| {
-                FAILURE_WINDOW
-                    .saturating_sub(since.elapsed())
-                    .as_secs()
-                    .max(1)
-            })
+            .map(|(_, (_, since))| seconds_left(*since))
             .max()
     }
 
-    fn failed(&self, keys: &[String]) {
+    /// Counts an attempt under `key` before it is checked, or gives the
+    /// seconds to wait. Unlike [`Self::blocked`] then [`Self::failed`],
+    /// parallel attempts cannot all pass while the first ones are still being
+    /// checked. A right one is then cleared with [`Self::succeeded`]; one cut
+    /// short (client gone) stays counted.
+    fn attempt(&self, key: &str) -> Result<(), u64> {
+        let key = guard_key(key);
         let mut map = self.lock();
+        map.retain(|_, (_, since)| since.elapsed() < FAILURE_WINDOW);
+        let (count, since) = map.entry(key.to_owned()).or_insert((0, Instant::now()));
+        if *count >= limit(key) {
+            return Err(seconds_left(*since));
+        }
+        *count += 1;
+        Ok(())
+    }
+
+    /// [`Self::attempt`] under all of `keys` or none: refused by one of them,
+    /// it is not counted under the others.
+    fn attempt_all(&self, keys: &[String]) -> Result<Attempt, u64> {
+        // One lock for both steps: nothing is counted in between.
+        let mut map = self.lock();
+        match Self::wait(&mut map, keys) {
+            Some(wait) => Err(wait),
+            None => Ok(Attempt(Self::count(&mut map, keys))),
+        }
+    }
+
+    /// Takes back `attempt`, and only it: it turned out to be neither right
+    /// nor wrong. Earlier failures stay; a count started again since (cleared
+    /// by a right attempt, or expired) is left alone.
+    fn give_back(&self, attempt: Attempt) {
+        let mut map = self.lock();
+        for (key, start) in attempt.0 {
+            if let Some((count, since)) = map.get_mut(&key)
+                && *since == start
+            {
+                *count -= 1;
+                if *count == 0 {
+                    map.remove(&key);
+                }
+            }
+        }
+    }
+
+    fn failed(&self, keys: &[String]) {
+        Self::count(&mut self.lock(), keys);
+    }
+
+    /// Adds one under each of `keys`; those counted, with the start of their
+    /// count.
+    fn count(map: &mut HashMap<String, (u32, Instant)>, keys: &[String]) -> Vec<(String, Instant)> {
         if map.len() >= MAX_GUARD_KEYS {
             map.retain(|_, (_, since)| since.elapsed() < FAILURE_WINDOW);
         }
+        let mut counted = Vec::with_capacity(keys.len());
         for k in keys {
             let k = guard_key(k);
-            if let Some(e) = map.get_mut(k) {
-                e.0 += 1;
+            if let Some((count, since)) = map.get_mut(k) {
+                *count += 1;
+                counted.push((k.to_owned(), *since));
             } else if map.len() < MAX_GUARD_KEYS {
-                map.insert(k.to_owned(), (1, Instant::now()));
+                let now = Instant::now();
+                map.insert(k.to_owned(), (1, now));
+                counted.push((k.to_owned(), now));
             } else {
                 tracing::debug!("login failure counter full, attempt not counted");
             }
         }
+        counted
     }
 
     fn succeeded(&self, keys: &[String]) {
@@ -356,6 +580,94 @@ impl LoginGuard {
             map.remove(guard_key(k));
         }
     }
+}
+
+/// What a route of a signed-in account checks again, so that a stolen
+/// session is not enough to take the account over. [`MAX_FAILURES`] wrong
+/// ones in [`FAILURE_WINDOW`], then 429.
+///
+/// Counted by session, in a guard of their own:
+/// - not under the `ip:` and `user:` keys of the login: whoever holds a
+///   stolen session would lock the owner out of the login page, or clear the
+///   login failures with a right answer here;
+/// - not by account either: they would keep the owner from changing the
+///   password, which is what ends the stolen session. The owner signs in
+///   again and has a counter of their own; the thief cannot get another
+///   session without the password;
+/// - not by address, which can be changed at will.
+///
+/// Passwords and codes are counted apart: the thief can start a two-step
+/// setup and give its right code, which must not clear the wrong passwords.
+/// All the routes checking the password share one counter.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum OwnCheck {
+    /// The current password.
+    Password,
+    /// A code of the authenticator app.
+    Code,
+}
+
+impl OwnCheck {
+    /// The key counting the wrong answers of `principal`.
+    fn key(self, principal: &Principal) -> String {
+        let check = match self {
+            Self::Password => "password",
+            Self::Code => "code",
+        };
+        match &principal.credential {
+            Credential::Session(hash) => format!("{check}:session:{hash}"),
+            // Basic with the password: its holder has nothing left to guess.
+            // API tokens are refused on these routes (`refused_to_tokens`).
+            Credential::Password(_) | Credential::Token(_) | Credential::Open => {
+                let name = principal.username.as_deref().unwrap_or_default();
+                format!("{check}:account:{name}")
+            }
+        }
+    }
+}
+
+impl ApiState {
+    /// Counts an attempt of a signed-in account, before checking it; 429
+    /// after too many wrong ones.
+    pub(crate) fn own_attempt(
+        &self,
+        principal: &Principal,
+        check: OwnCheck,
+    ) -> Result<(), ApiError> {
+        self.account_guard
+            .attempt(&check.key(principal))
+            .map_err(too_many_attempts)
+    }
+
+    /// The attempt was right: forgets the wrong ones of the same kind, and
+    /// those only.
+    pub(crate) fn own_success(&self, principal: &Principal, check: OwnCheck) {
+        self.account_guard.succeeded(&[check.key(principal)]);
+    }
+}
+
+/// Whether `password` is the one of the signed-in account `username`, for a
+/// route that asks for it again; 429 after too many wrong ones.
+pub(crate) async fn check_own_password(
+    state: &ApiState,
+    db: &rustnvr_storage::Database,
+    principal: &Principal,
+    username: &str,
+    password: String,
+) -> Result<bool, ApiError> {
+    let (hash, _) = db
+        .user_secret(username)
+        .await
+        .map_err(|e| ApiError::unavailable(e.to_string()))?
+        .ok_or_else(|| ApiError::bad_request("ce compte n'existe pas dans la base"))?;
+    state.own_attempt(principal, OwnCheck::Password)?;
+    let right = check_password(Some(hash), password).await;
+    if right {
+        state.own_success(principal, OwnCheck::Password);
+    } else {
+        tracing::warn!(user = %username, "wrong password given by a signed-in account");
+    }
+    Ok(right)
 }
 
 impl ApiState {
@@ -388,17 +700,22 @@ enum Identified {
 /// counter of the login page (by address and by account) on every route
 /// that reads them, `/auth/status` included. Only the credentials actually
 /// checked count: Basic ones next to a valid session are not looked at.
+///
+/// Right requests sent together are never refused because of the others being
+/// checked, unlike at the login page: see [`LoginGuard`].
 async fn identify(state: &ApiState, headers: &HeaderMap, client: &str) -> Identified {
     if !state.auth_required() {
         return Identified::Yes(Principal::new(None, "admin", None));
     }
     let db = state.database.get();
     if let (Some(db), Some(token)) = (db, cookie(headers, SESSION_COOKIE))
-        && let Ok(Some((username, role, cameras))) = db
-            .session_user(&token_hash(&token), unix_ms(SystemTime::now()))
-            .await
+        && let hash = token_hash(&token)
+        && let Ok(Some((username, role, cameras))) =
+            db.session_user(&hash, unix_ms(SystemTime::now())).await
     {
-        return Identified::Yes(Principal::new(Some(username), &role, cameras));
+        return Identified::Yes(
+            Principal::new(Some(username), &role, cameras).with(Credential::Session(hash)),
+        );
     }
     let has_users = state.has_users.load(std::sync::atomic::Ordering::Relaxed);
     if let (Some(db), true) = (db, has_users)
@@ -415,56 +732,92 @@ async fn identify(state: &ApiState, headers: &HeaderMap, client: &str) -> Identi
     if let Some(wait) = state.login_guard.blocked(&keys) {
         return Identified::Blocked(wait);
     }
-    match basic_principal(state, user.clone(), password).await {
-        Some(principal) => {
+    match basic_principal(state, &keys, user.clone(), password).await {
+        BasicCheck::Right(principal) => {
             state.login_guard.succeeded(&keys);
             Identified::Yes(principal)
         }
-        None => {
-            state.login_guard.failed(&keys);
+        BasicCheck::Wrong => {
             tracing::warn!(%client, "failed Basic authentication");
             state.audit(Some(&user), client, "login_failed", 401).await;
             Identified::No
         }
+        BasicCheck::Blocked(wait) => Identified::Blocked(wait),
     }
 }
 
-/// The account of Basic credentials, if they are right: a password or an
-/// API token of an account, or the credentials of the configuration file.
-async fn basic_principal(state: &ApiState, user: String, password: String) -> Option<Principal> {
+/// Result of [`basic_principal`].
+enum BasicCheck {
+    /// The account, or the credentials of the configuration file.
+    Right(Principal),
+    /// Wrong credentials, already counted.
+    Wrong,
+    /// Not checked: too many failures while it was waiting for its turn.
+    /// Seconds to wait.
+    Blocked(u64),
+}
+
+/// Checks Basic credentials: a password or an API token of an account, or the
+/// credentials of the configuration file. Wrong ones are counted under `keys`.
+async fn basic_principal(
+    state: &ApiState,
+    keys: &[String],
+    user: String,
+    password: String,
+) -> BasicCheck {
+    let wrong = || {
+        state.login_guard.failed(keys);
+        BasicCheck::Wrong
+    };
     let has_users = state.has_users.load(std::sync::atomic::Ordering::Relaxed);
     if let Some(db) = state.database.get()
         && has_users
     {
         if password.starts_with(API_TOKEN_PREFIX) {
-            return token_principal(db, &password, Some(&user)).await;
+            return token_principal(db, &password, Some(&user))
+                .await
+                .map_or_else(wrong, BasicCheck::Right);
         }
-        let Some((hash, role)) = db.user_secret(&user).await.ok().flatten() else {
-            // Same cost as a real check: do not reveal which accounts exist.
-            if let Ok(_slot) = password_slots().acquire().await {
-                let _ = tokio::task::spawn_blocking(move || hash_password(&password)).await;
-            }
-            return None;
+        let (hash, role) = db.user_secret(&user).await.ok().flatten().unzip();
+        let digest = hash.as_deref().map(token_hash);
+        let Ok(slot) = password_slots().acquire().await else {
+            return wrong();
         };
-        if !check_password(hash, password).await {
-            return None;
+        // The requests sent together all passed the first look at the counter:
+        // look again now that it is this one's turn. The slot is held until
+        // a failure is counted, so that the next request sees it.
+        if let Some(wait) = state.login_guard.blocked(keys) {
+            return BasicCheck::Blocked(wait);
         }
+        let (right, slot) = check_password_in(slot, hash, password).await;
+        let (true, Some(digest), Some(role)) = (right, digest, role) else {
+            return wrong();
+        };
         // The password alone is not enough for an account with a second
         // step, and Basic cannot carry its code: a token is needed.
         if !matches!(db.user_totp(&user).await, Ok(None)) {
             tracing::warn!(%user, "HTTP Basic refused: this account has a two-step login, use an API token");
-            return None;
+            return wrong();
         }
+        drop(slot);
         // Unreadable rights: no camera rather than all of them.
         let cameras = db.user_cameras(&user).await.unwrap_or(Some(Vec::new()));
-        return Some(Principal::new(Some(user), &role, cameras));
+        return BasicCheck::Right(
+            Principal::new(Some(user), &role, cameras).with(Credential::Password(digest)),
+        );
     }
     // Configuration credentials (no database, or no account yet).
-    let (u, p) = state.auth.as_ref()?;
+    let Some((u, p)) = state.auth.as_ref() else {
+        return wrong();
+    };
     // Evaluate both comparisons to avoid revealing which one failed.
     let ok = constant_time_eq(user.as_bytes(), u.as_bytes())
         & constant_time_eq(password.as_bytes(), p.expose().as_bytes());
-    ok.then(|| Principal::new(Some(user), "admin", None))
+    if ok {
+        BasicCheck::Right(Principal::new(Some(user), "admin", None))
+    } else {
+        wrong()
+    }
 }
 
 /// The address a request comes from: the peer of the connection, or, when
@@ -609,7 +962,39 @@ fn admin_only_read(path: &str) -> bool {
             | "/api/v1/devices/video"
             | "/api/v1/audit"
             | "/api/v1/mcp/settings"
+            // Known plates with the name of their owner, address of the server.
+            | "/api/v1/ai"
     )
+    // Face recognition: enrolled people and their thumbnails are biometric
+    // data, for administrators only (people, their faces, a thumbnail).
+    || biometric(path)
+}
+
+/// Enrolled people, their faces and thumbnails: refused to read-only tokens
+/// too, whatever their account (they are often given to scripts).
+fn biometric(path: &str) -> bool {
+    path.starts_with("/api/v1/ai/faces/")
+}
+
+/// Why an API token may not use a route, whatever its account: a token is
+/// given to a script or another program, and must not be enough to take
+/// over the accounts, every stored password or the program itself.
+fn refused_to_tokens(path: &str) -> Option<&'static str> {
+    let under = |root: &str| {
+        path.strip_prefix(root)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    if path.starts_with("/api/v1/auth/") || path.starts_with("/api/v1/users") {
+        Some("un jeton d'API ne peut pas gérer les comptes, les mots de passe ni les jetons")
+    } else if under("/api/v1/backup") {
+        Some(
+            "un jeton d'API ne peut ni faire ni restaurer de sauvegarde : elle contient tous les mots de passe",
+        )
+    } else if path == "/api/v1/updates/install" {
+        Some("un jeton d'API ne peut pas installer de version")
+    } else {
+        None
+    }
 }
 
 /// Path of the MCP endpoint.
@@ -748,6 +1133,62 @@ fn hostname(authority: &str) -> &str {
         .map_or(authority, |(name, _)| name)
 }
 
+/// Whether `host` (`Host` header) can only be this server: an address, or a
+/// name nobody can register on the Internet, or one of `names`.
+///
+/// Without accounts, anyone reaching RustNVR is its administrator. A web page
+/// could then reach it from the browser of someone at home, by making its own
+/// domain point to the address of RustNVR (« DNS rebinding »): the browser
+/// takes both for the same site, but still sends the name of that domain.
+fn own_host(host: &str, names: &[String]) -> bool {
+    let name = hostname(host.trim()).trim_end_matches('.');
+    let name = name.to_ascii_lowercase();
+    if name.is_empty() {
+        return false;
+    }
+    name.parse::<std::net::IpAddr>().is_ok()
+        || !name.contains('.')
+        || [
+            ".local",
+            ".localhost",
+            ".localdomain",
+            ".lan",
+            ".home",
+            ".home.arpa",
+            ".internal",
+        ]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+        || names.iter().any(|n| n.eq_ignore_ascii_case(&name))
+}
+
+/// Whether a request must be refused because RustNVR has no account yet and
+/// is called by a name that is not known to be its own.
+fn foreign_host(state: &ApiState, req: &Request) -> bool {
+    if state.auth_required() {
+        return false;
+    }
+    // A reverse proxy declared by the user answers for its names.
+    let proxied = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .is_some_and(|c| {
+            let peer = c.0.ip().to_canonical();
+            state
+                .trusted_proxies
+                .get()
+                .is_some_and(|p| p.iter().any(|p| p.contains(peer)))
+        });
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        // HTTP/2 names it in the address.
+        .or_else(|| req.uri().authority().map(|a| a.as_str()));
+    !proxied
+        && host.is_some_and(|h| !own_host(h, state.host_names.get().map_or(&[], Vec::as_slice)))
+}
+
 /// Middleware: authenticates `/api/` requests and enforces roles.
 pub(crate) async fn require_auth(
     State(state): State<Arc<ApiState>>,
@@ -774,6 +1215,14 @@ pub(crate) async fn require_auth(
     // The container health check, with or without accounts.
     if path == HEALTH_PATH {
         return next.run(req).await;
+    }
+    if path.starts_with("/api/") && foreign_host(&state, &req) {
+        return ApiError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "tant que RustNVR n'a pas de compte, ouvrez-le par son adresse IP, ou ajoutez ce nom à web.tls_names (ou votre reverse proxy à web.trusted_proxies) dans config.toml",
+        )
+        .into_response();
     }
     // Without accounts there is no login page: everything stays behind Basic.
     if public(&path) && state.database.get().is_some() {
@@ -810,14 +1259,9 @@ pub(crate) async fn require_auth(
     let method = req.method().clone();
     let username = principal.username.clone();
     let response = if principal.token
-        && (path.starts_with("/api/v1/auth/") || path.starts_with("/api/v1/users"))
+        && let Some(reason) = refused_to_tokens(&path)
     {
-        ApiError::new(
-            StatusCode::FORBIDDEN,
-            "forbidden",
-            "un jeton d'API ne peut pas gérer les comptes, les mots de passe ni les jetons",
-        )
-        .into_response()
+        ApiError::new(StatusCode::FORBIDDEN, "forbidden", reason).into_response()
     } else if principal.read_only && !viewer_may(&method, &path) {
         ApiError::new(
             StatusCode::FORBIDDEN,
@@ -837,6 +1281,13 @@ pub(crate) async fn require_auth(
             StatusCode::FORBIDDEN,
             "forbidden",
             "ces réglages sont réservés aux administrateurs",
+        )
+        .into_response()
+    } else if principal.read_only && biometric(&path) {
+        ApiError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "un jeton d'API en lecture seule ne peut pas lire les visages",
         )
         .into_response()
     } else if let Some(camera) = path_camera(&path)
@@ -984,6 +1435,41 @@ async fn open_session(
     Ok(response)
 }
 
+/// Result of [`check_login`].
+enum LoginCheck {
+    /// Everything is right: the role of the account.
+    Right(String),
+    /// Unknown account or wrong password.
+    BadCredentials,
+    /// Right password; the account has a second step and no code came.
+    CodeMissing,
+    /// Right password, wrong code or one already used.
+    BadCode,
+}
+
+/// Checks the credentials of a login. An error: they could not be checked.
+async fn check_login(
+    db: &rustnvr_storage::Database,
+    input: &LoginInput,
+) -> Result<LoginCheck, ApiError> {
+    let unavailable = |e: rustnvr_storage::DbError| ApiError::unavailable(e.to_string());
+    let secret = db.user_secret(&input.username).await.map_err(unavailable)?;
+    let (hash, role) = secret.unzip();
+    let right = check_password(hash, input.password.clone()).await;
+    let (true, Some(role)) = (right, role) else {
+        return Ok(LoginCheck::BadCredentials);
+    };
+    if let Some(secret) = db.user_totp(&input.username).await.map_err(unavailable)? {
+        let Some(code) = input.code.as_deref().filter(|c| !c.trim().is_empty()) else {
+            return Ok(LoginCheck::CodeMissing);
+        };
+        if !second_step(db, &input.username, &secret, code).await? {
+            return Ok(LoginCheck::BadCode);
+        }
+    }
+    Ok(LoginCheck::Right(role))
+}
+
 /// `POST /auth/login`.
 pub(crate) async fn login(
     State(state): State<Arc<ApiState>>,
@@ -997,64 +1483,45 @@ pub(crate) async fn login(
         .ok_or_else(|| ApiError::unavailable("accounts need the database"))?;
     let client = state.client_ip(peer.ip(), &headers).to_string();
     let keys = [format!("ip:{client}"), format!("user:{}", input.username)];
-    if let Some(wait) = state.login_guard.blocked(&keys) {
-        return Err(too_many_attempts(wait));
-    }
-    let secret = db
-        .user_secret(&input.username)
-        .await
-        .map_err(|e| ApiError::unavailable(e.to_string()))?;
-    let password = input.password.clone();
-    let verified = match secret {
-        Some((hash, role)) => check_password(hash, password).await.then_some(role),
-        None => {
-            // Same cost as a real check: do not reveal which accounts exist.
-            let _slot = password_slots().acquire().await;
-            let _ = tokio::task::spawn_blocking(move || hash_password(&password)).await;
-            None
+    // Counted before the check, which is slow: attempts sent together must
+    // not all pass. One cut short (client gone) stays counted.
+    let attempt = state
+        .login_guard
+        .attempt_all(&keys)
+        .map_err(too_many_attempts)?;
+    let (code, message) = match check_login(db, &input).await {
+        Ok(LoginCheck::Right(role)) => {
+            state.login_guard.succeeded(&keys);
+            tracing::info!(user = %input.username, %client, "login");
+            return open_session(&state, &input.username, &role, &headers, &client).await;
         }
-    };
-    let Some(role) = verified else {
-        state.login_guard.failed(&keys);
-        tracing::warn!(user = %input.username, %client, "failed login");
-        state
-            .audit(Some(&input.username), &client, "login_failed", 401)
-            .await;
-        return Err(ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "bad_credentials",
-            "identifiant ou mot de passe incorrect",
-        ));
-    };
-    if let Some(secret) = db
-        .user_totp(&input.username)
-        .await
-        .map_err(|e| ApiError::unavailable(e.to_string()))?
-    {
-        let Some(code) = input.code.as_deref().filter(|c| !c.trim().is_empty()) else {
-            // The password was right: the interface asks for the code.
+        Ok(LoginCheck::CodeMissing) => {
+            // The password was right: the interface asks for the code. Not a
+            // failure, but not a login that clears the earlier ones either.
+            state.login_guard.give_back(attempt);
             return Err(ApiError::new(
                 StatusCode::UNAUTHORIZED,
                 "totp_required",
                 "code de vérification requis",
             ));
-        };
-        if !second_step(db, &input.username, &secret, code).await? {
-            state.login_guard.failed(&keys);
-            tracing::warn!(user = %input.username, %client, "failed login (code)");
-            state
-                .audit(Some(&input.username), &client, "login_failed", 401)
-                .await;
-            return Err(ApiError::new(
-                StatusCode::UNAUTHORIZED,
-                "bad_code",
-                "code incorrect ou déjà utilisé",
-            ));
         }
-    }
-    state.login_guard.succeeded(&keys);
-    tracing::info!(user = %input.username, %client, "login");
-    open_session(&state, &input.username, &role, &headers, &client).await
+        Err(e) => {
+            state.login_guard.give_back(attempt);
+            return Err(e);
+        }
+        Ok(LoginCheck::BadCredentials) => {
+            tracing::warn!(user = %input.username, %client, "failed login");
+            ("bad_credentials", "identifiant ou mot de passe incorrect")
+        }
+        Ok(LoginCheck::BadCode) => {
+            tracing::warn!(user = %input.username, %client, "failed login (code)");
+            ("bad_code", "code incorrect ou déjà utilisé")
+        }
+    };
+    state
+        .audit(Some(&input.username), &client, "login_failed", 401)
+        .await;
+    Err(ApiError::new(StatusCode::UNAUTHORIZED, code, message))
 }
 
 /// Checks the second step of a login: a code of the authenticator app (each
@@ -1187,9 +1654,22 @@ pub(crate) async fn setup(
 pub(crate) struct PasswordInput {
     current: String,
     new: String,
+    /// Revoke the API tokens of the account too (absent: yes).
+    #[serde(default)]
+    revoke_tokens: Option<bool>,
 }
 
-/// `PUT /auth/password`: changes one's own password (other sessions end).
+/// The signed-in account of a request and its name (not open access).
+pub(crate) fn signed_in(
+    principal: Option<axum::Extension<Principal>>,
+) -> Result<(Principal, String), ApiError> {
+    principal
+        .and_then(|p| p.0.username.clone().map(|name| (p.0, name)))
+        .ok_or_else(|| ApiError::bad_request("aucun compte connecté"))
+}
+
+/// `PUT /auth/password`: changes one's own password. The sessions of the
+/// account end and its API tokens are revoked, unless asked to keep them.
 pub(crate) async fn change_password(
     State(state): State<Arc<ApiState>>,
     principal: Option<axum::Extension<Principal>>,
@@ -1199,17 +1679,8 @@ pub(crate) async fn change_password(
         .database
         .get()
         .ok_or_else(|| ApiError::unavailable("accounts need the database"))?;
-    let username = principal
-        .and_then(|p| p.0.username)
-        .ok_or_else(|| ApiError::bad_request("aucun compte connecté"))?;
-    let (stored, _) = db
-        .user_secret(&username)
-        .await
-        .map_err(|e| ApiError::unavailable(e.to_string()))?
-        .ok_or_else(|| ApiError::bad_request("ce compte n'existe pas dans la base"))?;
-    let current = input.current;
-    let ok = check_password(stored, current).await;
-    if !ok {
+    let (principal, username) = signed_in(principal)?;
+    if !check_own_password(&state, db, &principal, &username, input.current).await? {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "forbidden",
@@ -1218,13 +1689,15 @@ pub(crate) async fn change_password(
     }
     check_new_password(&input.new)?;
     let hash = hash(input.new).await?;
-    db.update_user(&username, Some(&hash), None)
+    let revoke_tokens = input.revoke_tokens.unwrap_or(true);
+    let password = rustnvr_storage::NewPassword {
+        hash: &hash,
+        revoke_tokens,
+    };
+    db.update_user(&username, Some(password), None)
         .await
         .map_err(|e| ApiError::unavailable(e.to_string()))?;
-    db.delete_sessions_of(&username)
-        .await
-        .map_err(|e| ApiError::unavailable(e.to_string()))?;
-    tracing::info!(user = %username, "password changed");
+    tracing::info!(user = %username, revoke_tokens, "password changed");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1292,6 +1765,10 @@ pub(crate) struct UserInput {
     /// account).
     #[serde(default)]
     talk: Option<bool>,
+    /// With a new password: revoke the API tokens of the account too
+    /// (absent: yes). Without one, tokens are never touched.
+    #[serde(default)]
+    revoke_tokens: Option<bool>,
 }
 
 /// A field that was sent, `null` included (told apart from an absent one).
@@ -1398,6 +1875,8 @@ pub(crate) async fn create_user(
 }
 
 /// `PUT /users/{name}` (admin): new password, role and/or visible cameras.
+/// A new password revokes the API tokens of the account, unless asked to
+/// keep them.
 pub(crate) async fn update_user(
     State(state): State<Arc<ApiState>>,
     Path(name): Path<String>,
@@ -1433,8 +1912,13 @@ pub(crate) async fn update_user(
         }
         None => None,
     };
+    let revoke_tokens = input.revoke_tokens.unwrap_or(true);
+    let password = hash.as_deref().map(|hash| rustnvr_storage::NewPassword {
+        hash,
+        revoke_tokens,
+    });
     if !db
-        .update_user(&name, hash.as_deref(), role)
+        .update_user(&name, password, role)
         .await
         .map_err(|e| ApiError::unavailable(e.to_string()))?
     {
@@ -1452,9 +1936,13 @@ pub(crate) async fn update_user(
             .await
             .map_err(|e| ApiError::unavailable(e.to_string()))?;
     }
-    if hash.is_some() || role.is_some() {
-        // Sessions carry the old rights: log the account out everywhere.
+    if role.is_some() {
+        // Sessions carry the old rights: log the account out everywhere (a
+        // new password already did).
         let _ = db.delete_sessions_of(&name).await;
+    }
+    if hash.is_some() {
+        tracing::info!(user = %name, revoke_tokens, "password changed by an administrator");
     }
     tracing::info!(user = %name, "account changed");
     Ok(StatusCode::NO_CONTENT)
@@ -1796,6 +2284,158 @@ mod tests {
         assert!(guard.blocked(&keys).is_none());
     }
 
+    /// Counted before being checked: attempts still being checked count too.
+    /// Each session, and each kind of check, has its own counter.
+    #[test]
+    fn own_checks_are_counted_first_and_by_session() {
+        let session = |hash: &str| {
+            Principal::new(Some("anne".to_owned()), "viewer", None)
+                .with(Credential::Session(hash.to_owned()))
+        };
+        let (stolen, owner) = (session(&"a".repeat(64)), session(&"b".repeat(64)));
+        let guard = LoginGuard::default();
+        let password = OwnCheck::Password.key(&stolen);
+        assert!(password.len() <= MAX_GUARD_KEY_LEN, "the key is not cut");
+        for _ in 0..MAX_FAILURES {
+            assert!(guard.attempt(&password).is_ok());
+        }
+        assert!(guard.attempt(&password).is_err_and(|wait| wait > 0));
+        assert!(guard.attempt(&OwnCheck::Password.key(&owner)).is_ok());
+        let code = OwnCheck::Code.key(&stolen);
+        assert!(guard.attempt(&code).is_ok());
+        guard.succeeded(&[code]);
+        assert!(guard.attempt(&password).is_err(), "a right code clears it");
+        guard.succeeded(std::slice::from_ref(&password));
+        assert!(guard.attempt(&password).is_ok());
+    }
+
+    fn login_keys(ip: u8, user: &str) -> [String; 2] {
+        [format!("ip:10.0.0.{ip}"), format!("user:{user}")]
+    }
+
+    fn counted(guard: &LoginGuard, key: &str) -> u32 {
+        guard.lock().get(key).map_or(0, |(n, _)| *n)
+    }
+
+    /// A login refused by one of its keys is not counted under the other: a
+    /// blocked address cannot use up the attempts of an account, nor can
+    /// attempts on a blocked account block the address.
+    #[test]
+    fn logins_are_counted_first_under_both_keys_or_none() {
+        let guard = LoginGuard::default();
+        for _ in 0..40 {
+            let _ = guard.attempt_all(&login_keys(1, "admin"));
+        }
+        assert_eq!(counted(&guard, "ip:10.0.0.1"), MAX_FAILURES);
+        assert_eq!(counted(&guard, "user:admin"), MAX_FAILURES);
+        for ip in 2..=4 {
+            for _ in 0..40 {
+                let _ = guard.attempt_all(&login_keys(ip, "admin"));
+            }
+        }
+        assert_eq!(counted(&guard, "user:admin"), MAX_ACCOUNT_FAILURES);
+        assert!(guard.attempt_all(&login_keys(5, "admin")).is_err());
+        assert_eq!(counted(&guard, "ip:10.0.0.5"), 0);
+        assert!(guard.attempt_all(&login_keys(5, "anne")).is_ok());
+    }
+
+    /// Threads racing on the counter get exactly the limit.
+    #[test]
+    fn racing_logins_get_exactly_the_limit() {
+        let guard = LoginGuard::default();
+        let passed = std::sync::atomic::AtomicU32::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..50 {
+                        if guard.attempt_all(&login_keys(1, "admin")).is_ok() {
+                            passed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(passed.into_inner(), MAX_FAILURES);
+    }
+
+    /// Giving an attempt back takes that one only, and never touches a count
+    /// started again since.
+    #[test]
+    fn an_attempt_given_back_leaves_the_other_failures() {
+        let guard = LoginGuard::default();
+        let keys = login_keys(1, "admin");
+        let give_one_back = || match guard.attempt_all(&keys) {
+            Ok(attempt) => guard.give_back(attempt),
+            Err(_) => panic!("blocked"),
+        };
+        give_one_back();
+        assert!(guard.lock().is_empty(), "nothing left behind");
+        for _ in 0..MAX_FAILURES - 1 {
+            guard.failed(&keys);
+        }
+        for _ in 0..10 {
+            give_one_back();
+        }
+        assert_eq!(counted(&guard, "ip:10.0.0.1"), MAX_FAILURES - 1);
+        assert_eq!(counted(&guard, "user:admin"), MAX_FAILURES - 1);
+
+        let Ok(old) = guard.attempt_all(&keys) else {
+            panic!("blocked");
+        };
+        guard.succeeded(&keys);
+        std::thread::sleep(Duration::from_millis(2));
+        guard.failed(&keys);
+        guard.give_back(old);
+        assert_eq!(counted(&guard, "ip:10.0.0.1"), 1);
+        assert_eq!(counted(&guard, "user:admin"), 1);
+    }
+
+    /// Logins counted first keep the table bounded too; one that found no
+    /// room gives back nothing.
+    #[test]
+    fn counted_logins_are_bounded() {
+        let guard = LoginGuard::default();
+        for i in 0..MAX_GUARD_KEYS {
+            guard.failed(&[format!("user:u{i}")]);
+        }
+        let Ok(attempt) = guard.attempt_all(&login_keys(1, "u0")) else {
+            panic!("blocked");
+        };
+        assert_eq!(guard.lock().len(), MAX_GUARD_KEYS);
+        assert_eq!(counted(&guard, "user:u0"), 2);
+        guard.give_back(attempt);
+        assert_eq!(counted(&guard, "user:u0"), 1);
+        assert_eq!(guard.lock().len(), MAX_GUARD_KEYS);
+    }
+
+    #[test]
+    fn without_accounts_only_known_names_are_served() {
+        let names = ["nvr.example.com".to_owned()];
+        for host in [
+            "192.168.1.20:8080",
+            "[fd00::1]:8080",
+            "[::1]",
+            "localhost:8080",
+            "nas",
+            "NAS.local:8080",
+            "rustnvr.home.arpa.",
+            "nvr.example.com:443",
+            "NVR.example.com",
+        ] {
+            assert!(own_host(host, &names), "{host}");
+        }
+        for host in [
+            "evil.example",
+            "evil.example:8080",
+            "192.168.1.20.evil.example",
+            "local.evil.example",
+            "a.nvr.example.com",
+            "",
+        ] {
+            assert!(!own_host(host, &names), "{host}");
+        }
+    }
+
     #[test]
     fn detects_cross_origin_requests() {
         let mut h = HeaderMap::new();
@@ -1811,6 +2451,26 @@ mod tests {
             HeaderValue::from_static("https://evil.example"),
         );
         assert!(cross_origin(&h));
+        for path in [
+            "/api/v1/backup",
+            "/api/v1/backup/restore",
+            "/api/v1/backup/auto/run",
+            "/api/v1/updates/install",
+            "/api/v1/users/anne",
+            "/api/v1/auth/tokens",
+        ] {
+            assert!(refused_to_tokens(path).is_some(), "{path}");
+        }
+        for path in ["/api/v1/updates", "/api/v1/cameras", "/api/v1/mcp"] {
+            assert!(refused_to_tokens(path).is_none(), "{path}");
+        }
+        assert!(admin_only_read("/api/v1/ai"));
+        assert!(!admin_only_read("/api/v1/ai/captures"));
+        // Face recognition (biometric): people, faces and thumbnails are
+        // administrators-only even on GET.
+        assert!(admin_only_read("/api/v1/ai/faces/people"));
+        assert!(admin_only_read("/api/v1/ai/faces/people/7"));
+        assert!(admin_only_read("/api/v1/ai/faces/thumb/42"));
         assert!(viewer_may(&Method::GET, "/api/v1/cameras"));
         assert!(viewer_may(&Method::POST, "/api/v1/journeys/41/export"));
         assert!(!viewer_may(&Method::POST, "/api/v1/journeys/41/x/export"));

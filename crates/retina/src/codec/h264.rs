@@ -23,7 +23,7 @@ use crate::{
     rtp::{ReceivedPacket, ReceivedPacketBuilder},
 };
 
-use super::{CodecItem, VideoFrame, VideoParameters};
+use super::{CodecItem, FmtpParser, VideoFrame, VideoParameters};
 
 /// Produce [`VideoParameters`] from SPS and PPS NAL units.
 ///
@@ -57,8 +57,8 @@ pub fn parameters_from_sps_and_pps(
 /// logging. In particular, it doesn't completely enforce/verify compliance with
 /// H.264 section 7.4.1.2.3 "Order of NAL units and coded pictures and
 /// association to access units". For compatibility with some broken cameras
-/// that change timestamps mid-AU, it does extend AUs if they end with parameter
-/// sets. See `can_end_au`.
+/// that change timestamps or set the mark bit mid-AU, it does extend AUs if
+/// they end with parameter sets or SEI. See `can_end_au`.
 ///
 /// Currently expects that the stream starts at an access unit boundary unless
 /// packet loss is indicated.
@@ -389,6 +389,8 @@ impl Depacketizer {
             panic!("push with data already pending: {p:?}");
         }
 
+        // A stream joined mid-NAL has no earlier packet to count the loss from.
+        let joining = matches!(self.input_state, DepacketizerInputState::New);
         let mut access_unit =
             match std::mem::replace(&mut self.input_state, DepacketizerInputState::New) {
                 DepacketizerInputState::New => {
@@ -446,10 +448,12 @@ impl Depacketizer {
                                         n.hdr
                                     );
                                     access_unit.timestamp.timestamp = meta.timestamp.timestamp;
+                                    access_unit.same_ts_as_prev = false;
                                     access_unit
                                 }
                                 None => {
                                     access_unit.timestamp.timestamp = meta.timestamp.timestamp;
+                                    access_unit.same_ts_as_prev = false;
                                     access_unit
                                 }
                             }
@@ -493,6 +497,28 @@ impl Depacketizer {
         // Pin the payload data in the ring buffer.
         if self.mark.is_none() {
             self.mark = Some(pkt.mark());
+        }
+
+        // RustNVR patch: cap the memory a single access unit may pin in the
+        // ring buffer. A camera that keeps sending data for an access unit
+        // that never finalizes (e.g. an endless FU-A fragmentation) would
+        // otherwise grow memory without bound until the stall timeout. Treat
+        // an oversized access unit like interior packet loss: drop what was
+        // accumulated and ignore the rest of it until a mark or a new
+        // timestamp, so the next key frame restarts cleanly. The mark pins the
+        // access unit's first byte, so `end - mark` is what it holds open.
+        let pinned = self
+            .mark
+            .as_ref()
+            .map_or(0, |m| buf.end().saturating_sub(m.pos()));
+        if pinned > super::h26x::MAX_ACCESS_UNIT_BYTES {
+            self.input_state = DepacketizerInputState::Loss {
+                timestamp,
+                pkts: access_unit.loss,
+            };
+            return Err(format!(
+                "access unit too large: {pinned} bytes pinned without finalizing"
+            ));
         }
 
         let payload = pkt.payload();
@@ -631,7 +657,7 @@ impl Depacketizer {
                         }
                     }
                     (false, None) => {
-                        if loss > 0 {
+                        if loss > 0 || joining {
                             self.discard_au();
                             self.input_state = DepacketizerInputState::Loss {
                                 timestamp,
@@ -739,7 +765,8 @@ impl Depacketizer {
 
         let mut piece_idx = 0;
         let mut retained_len = 0usize;
-        let mut is_random_access_point = true;
+        let mut has_non_idr_slice = false;
+        let mut has_recovery_point = false;
         let mut is_disposable = true;
         let mut new_sps = None;
         let mut new_pps = None;
@@ -769,10 +796,13 @@ impl Depacketizer {
                 {
                     new_pps = Some(to_bytes(nal.hdr, nal.len, nal_pieces, buf));
                 }
+                UnitType::SEI if !has_recovery_point => {
+                    has_recovery_point = has_recovery_point_sei(nal_pieces, buf);
+                }
                 UnitType::SliceDataPartitionALayer
                 | UnitType::SliceDataPartitionBLayer
                 | UnitType::SliceDataPartitionCLayer
-                | UnitType::SliceLayerWithoutPartitioningNonIdr => is_random_access_point = false,
+                | UnitType::SliceLayerWithoutPartitioningNonIdr => has_non_idr_slice = true,
                 _ => {}
             }
             if nal.hdr.nal_ref_idc() != 0 {
@@ -788,6 +818,9 @@ impl Depacketizer {
             }
             piece_idx = next_piece_idx;
         }
+
+        // An IDR picture or an open GOP's I picture (see `has_recovery_point_sei`).
+        let is_random_access_point = !has_non_idr_slice || has_recovery_point;
 
         // Update parameters before building the frame, so prepended params
         // reflect the latest SPS/PPS.
@@ -824,12 +857,11 @@ impl Depacketizer {
         };
 
         // Determine whether to prepend parameter sets.
-        let prepend_params = is_random_access_point
-            && match self.frame_format.parameter_set_insertion {
-                ParameterSetInsertion::EachKeyFrame => true,
-                ParameterSetInsertion::OnChange => has_new_parameters,
-                ParameterSetInsertion::Never => false,
-            };
+        let prepend_params = match self.frame_format.parameter_set_insertion {
+            ParameterSetInsertion::EachKeyFrame => is_random_access_point || has_new_parameters,
+            ParameterSetInsertion::OnChange => has_new_parameters,
+            ParameterSetInsertion::Never => false,
+        };
         if prepend_params && let Some(ref p) = self.parameters {
             // 4-byte prefix + SPS NAL + 4-byte prefix + PPS NAL
             retained_len += 4 + p.sps_nal.len() + 4 + p.pps_nal.len();
@@ -892,6 +924,38 @@ impl Depacketizer {
             is_disposable,
             data,
         })
+    }
+}
+
+/// Returns true if the given SEI NAL unit (as pieces excluding the header)
+/// contains a recovery point SEI message with `recovery_frame_cnt == 0`.
+///
+/// H.264 section D.2.8: this means the picture is a random access point whose
+/// output (and that of all following pictures in output order) is correct
+/// when decoding starts here. Encoders such as `libx264` with `open-gop=1`
+/// use this on the non-IDR I pictures that start each GOP. Leading pictures
+/// may still reference pictures before it. Non-zero values indicate gradual
+/// decoding refresh, which is not treated as a random access point.
+fn has_recovery_point_sei(pieces: &[BufRange], buf: &MarkBuf) -> bool {
+    use h264_reader::nal::sei::{HeaderType, SeiReader, recovery_point::RecoveryPoint};
+    use h264_reader::rbsp::ByteReader;
+    let rbsp = ByteReader::without_skip(super::h26x::PiecesReader::new(buf, pieces));
+    let mut scratch = Vec::new();
+    let mut r = SeiReader::from_rbsp_bytes(rbsp, &mut scratch);
+    loop {
+        match r.next() {
+            Ok(Some(msg)) if msg.payload_type == HeaderType::RecoveryPoint => {
+                return matches!(
+                    RecoveryPoint::read(&msg),
+                    Ok(RecoveryPoint {
+                        recovery_frame_cnt: 0,
+                        ..
+                    })
+                );
+            }
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => return false,
+        }
     }
 }
 
@@ -985,11 +1049,9 @@ impl InternalParameters {
     /// Parses metadata from the `format-specific-params` of a SDP `fmtp` media attribute.
     fn parse_format_specific_params(format_specific_params: &str) -> Result<Self, String> {
         let mut sprop_parameter_sets = None;
-        for p in format_specific_params.split(';') {
-            match p.trim().split_once('=') {
-                Some(("sprop-parameter-sets", value)) => sprop_parameter_sets = Some(value),
-                None => return Err("key without value".into()),
-                _ => (),
+        for (attr, value) in FmtpParser::new(format_specific_params) {
+            if attr == "sprop-parameter-sets" {
+                sprop_parameter_sets = Some(value);
             }
         }
         let sprop_parameter_sets = sprop_parameter_sets
@@ -1559,6 +1621,103 @@ mod tests {
         buf.advance_unparsed(buf.end());
         d.push(&PacketRef::new(meta, buf, pos, payload.len() as u16))
     }
+
+    /// RustNVR patch: an access unit that never finalizes (an endless FU-A
+    /// fragmentation) is dropped once it reaches `MAX_ACCESS_UNIT_BYTES`,
+    /// rather than growing memory without bound, and the depacketizer stays
+    /// usable afterwards.
+    #[test]
+    fn access_unit_byte_cap_drops_endless_fragment() {
+        init_logging();
+        let mut buf = MarkBuf::new(65536);
+        let mut d = super::Depacketizer::new(
+            90_000,
+            Some("packetization-mode=1;profile-level-id=64001E;sprop-parameter-sets=Z2QAHqwsaoLA9puCgIKgAAADACAAAAMD0IAA,aO4xshsA"),
+        )
+        .unwrap();
+        let timestamp = crate::Timestamp {
+            timestamp: 0,
+            clock_rate: NonZeroU32::new(90_000).unwrap(),
+            start: 0,
+        };
+        // A ~60 KiB fragment body. The first packet carries the FU-A start bit,
+        // the rest continue without ever setting the end bit. Non-zero bytes so
+        // the Annex B scanner finds no start codes.
+        let body = vec![0xAAu8; 60_000];
+        let frag = |start: bool| {
+            let mut v = vec![0x7cu8, if start { 0x81 } else { 0x01 }];
+            v.extend_from_slice(&body);
+            v
+        };
+        let start_frag = frag(true);
+        let mid_frag = frag(false);
+
+        let mut dropped_at = None;
+        for seq in 0..2_000u16 {
+            let payload = if seq == 0 { &start_frag } else { &mid_frag };
+            let pkt = ReceivedPacketBuilder {
+                ctx: crate::PacketContext::dummy(),
+                stream_id: 0,
+                timestamp,
+                ssrc: 0,
+                sequence_number: seq,
+                loss: 0,
+                mark: false,
+                payload_type: 0,
+            }
+            .build(payload.iter().copied())
+            .unwrap();
+            let r = push_via_buf(
+                &mut d,
+                crate::rtp::PacketMeta::from_received(&pkt),
+                pkt.payload(),
+                &mut buf,
+            );
+            assert_eq!(d.pull(), None, "an unfinished access unit yields no frame");
+            if let Err(e) = r {
+                assert!(
+                    e.starts_with("access unit too large"),
+                    "unexpected error: {e}"
+                );
+                dropped_at = Some(seq);
+                break;
+            }
+        }
+        let dropped_at = dropped_at.expect("the endless access unit must be dropped");
+        // Dropped around the 64 MiB cap (~1118 packets of ~60 KiB), not after
+        // gigabytes.
+        assert!(
+            (1_000..1_300).contains(&dropped_at),
+            "dropped at an unexpected packet count: {dropped_at}"
+        );
+        // The depacketizer recovers: a fresh fragment at a new timestamp is
+        // accepted rather than rejected.
+        let later = crate::Timestamp {
+            timestamp: 3_000,
+            clock_rate: NonZeroU32::new(90_000).unwrap(),
+            start: 0,
+        };
+        let pkt = ReceivedPacketBuilder {
+            ctx: crate::PacketContext::dummy(),
+            stream_id: 0,
+            timestamp: later,
+            ssrc: 0,
+            sequence_number: 2_001,
+            loss: 0,
+            mark: false,
+            payload_type: 0,
+        }
+        .build(start_frag.iter().copied())
+        .unwrap();
+        push_via_buf(
+            &mut d,
+            crate::rtp::PacketMeta::from_received(&pkt),
+            pkt.payload(),
+            &mut buf,
+        )
+        .expect("a new access unit is accepted after the oversized one is dropped");
+    }
+
 
     /*
      * This test requires
@@ -2181,6 +2340,82 @@ mod tests {
                 assert_eq!(v.pixel_dimensions(), (640, 480));
             }
             _ => unreachable!(),
+        }
+    }
+
+    /// Tests that a parameter change on a non-IDR frame is prepended to that
+    /// frame, as `ParameterSetInsertion` documents.
+    #[test]
+    fn parameter_change_on_non_idr() {
+        use crate::codec::{FrameFormat, ParameterSetInsertion};
+        init_logging();
+        let new_sps = b"\x67\x4d\x40\x1e\x9a\x64\x05\x01\xef\xf3\x50\x10\x10\x14\x00\x00\x0f\xa0\x00\x01\x38\x80\x10";
+        let pps = b"\x68\xee\x3c\x80";
+        let slice = b"\x41slice";
+        for (insertion, expect_params) in [
+            (ParameterSetInsertion::EachKeyFrame, true),
+            (ParameterSetInsertion::OnChange, true),
+            (ParameterSetInsertion::Never, false),
+        ] {
+            let mut buf = MarkBuf::new(65536);
+            let mut d = super::Depacketizer::new(90_000, Some("a=fmtp:96 packetization-mode=1;profile-level-id=4d002a;sprop-parameter-sets=Z00AKp2oHgCJ+WbgICAoAAADAAgAAAMAfCA=,aO48gA==")).unwrap();
+            d.set_frame_format(FrameFormat {
+                parameter_set_insertion: insertion,
+                ..FrameFormat::MP4
+            });
+            let mut push_frame = |seq: u16, nals: &[&[u8]]| {
+                for (i, nal) in nals.iter().enumerate() {
+                    let pkt = ReceivedPacketBuilder {
+                        ctx: crate::PacketContext::dummy(),
+                        stream_id: 0,
+                        timestamp: crate::Timestamp {
+                            timestamp: i64::from(seq),
+                            clock_rate: NonZeroU32::new(90_000).unwrap(),
+                            start: 0,
+                        },
+                        ssrc: 0,
+                        sequence_number: seq + i as u16,
+                        loss: 0,
+                        mark: i == nals.len() - 1,
+                        payload_type: 0,
+                    }
+                    .build(nal.iter().copied())
+                    .unwrap();
+                    push_via_buf(
+                        &mut d,
+                        crate::rtp::PacketMeta::from_received(&pkt),
+                        pkt.payload(),
+                        &mut buf,
+                    )
+                    .unwrap();
+                }
+                match d.pull() {
+                    Some(Ok(CodecItem::VideoFrame(frame))) => frame,
+                    o => panic!("unexpected pull result {o:#?}"),
+                }
+            };
+            let frame = push_frame(0, &[&new_sps[..], &pps[..], &slice[..]]);
+            assert!(frame.has_new_parameters());
+            assert!(!frame.is_random_access_point());
+            let mut expected = Vec::new();
+            let nals: &[&[u8]] = if expect_params {
+                &[&new_sps[..], &pps[..], &slice[..]]
+            } else {
+                &[&slice[..]]
+            };
+            for nal in nals {
+                expected.extend_from_slice(&u32::try_from(nal.len()).unwrap().to_be_bytes());
+                expected.extend_from_slice(nal);
+            }
+            assert_eq_hex!(frame.data(), &expected);
+
+            // A following non-IDR frame without a change gets no parameters.
+            let frame = push_frame(3, &[&slice[..]]);
+            assert!(!frame.has_new_parameters());
+            let mut expected = Vec::new();
+            expected.extend_from_slice(&u32::try_from(slice.len()).unwrap().to_be_bytes());
+            expected.extend_from_slice(slice);
+            assert_eq_hex!(frame.data(), &expected);
         }
     }
 
@@ -3061,6 +3296,40 @@ mod tests {
         );
         assert!(d.seen_inconsistent_fu_a_nal_hdr);
     }
+    /// Tests that a stream joined mid-NAL drops the partial access unit.
+    #[test]
+    fn join_mid_fu_a() {
+        init_logging();
+        let mut buf = MarkBuf::new(65536);
+        let mut d = super::Depacketizer::new(90_000, Some("packetization-mode=1;profile-level-id=64001E;sprop-parameter-sets=Z2QAHqwsaoLA9puCgIKgAAADACAAAAMD0IAA,aO4xshsA")).unwrap();
+        d.set_frame_format(crate::codec::FrameFormat {
+            parameter_set_insertion: crate::codec::ParameterSetInsertion::Never,
+            ..Default::default()
+        });
+        let meta = |timestamp, sequence_number| crate::rtp::PacketMeta {
+            ctx: crate::PacketContext::dummy(),
+            stream_id: 0,
+            timestamp: crate::Timestamp {
+                timestamp,
+                clock_rate: NonZeroU32::new(90_000).unwrap(),
+                start: 0,
+            },
+            ssrc: 0,
+            sequence_number,
+            loss: 0,
+            mark: true,
+        };
+        // FU-A end fragment (S=0 E=1, non-IDR slice) as the first packet.
+        push_via_buf(&mut d, meta(0, 0), b"\x7c\x41tail", &mut buf).unwrap();
+        assert_eq!(d.pull(), None);
+        // The next access unit comes through.
+        push_via_buf(&mut d, meta(3000, 1), b"\x01next", &mut buf).unwrap();
+        let frame = match d.pull() {
+            Some(Ok(CodecItem::VideoFrame(frame))) => frame,
+            o => panic!("unexpected pull result: {o:?}"),
+        };
+        assert_eq_hex!(frame.data(), b"\x00\x00\x00\x05\x01next");
+    }
 
     /// Tests that a FU-A with both S and E bits set is treated as a complete NAL
     /// rather than rejected. RFC 6184 section 5.8 forbids this, but some cameras
@@ -3466,5 +3735,156 @@ mod tests {
         );
         assert!(frame.is_random_access_point());
         assert_eq!(d.pull(), None);
+    }
+
+    /// Tests that a non-IDR picture with a recovery point SEI message with
+    /// `recovery_frame_cnt == 0` (as in `libx264`'s `open-gop=1` output) is a
+    /// random access point, and so gets the parameter sets prepended in
+    /// `SIMPLE` mode. This matches H.265 CRA pictures.
+    #[test]
+    fn recovery_point_random_access() {
+        init_logging();
+        let sps_nal = b"\x67\x4d\x00\x2a\x95\xa8\x1e\x00\x89\xf9\x61\
+                        \x00\x00\x03\x00\x01\x00\x00\x03\x00\x32\x84";
+        let pps_nal = b"\x68\xee\x3c\x80";
+
+        // recovery_point: recovery_frame_cnt=0, exact_match_flag=1,
+        // broken_link_flag=0, changing_slice_group_idc=0.
+        let rp0_sei = &b"\x06\x06\x01\xc4\x80"[..];
+        // As above but recovery_frame_cnt=2 (gradual decoding refresh).
+        let rp2_sei = &b"\x06\x06\x01\x71\x80"[..];
+        // Reserved payload type 229, as in `depacketize_sei_with_mark`.
+        let other_sei = &b"\x06\xe5\x01\xa7\x80"[..];
+        let idr = &b"\x65idr"[..];
+        let non_idr = &b"\x41non_idr"[..];
+
+        for (nals, want_rap) in [
+            (&[idr][..], true),
+            (&[non_idr][..], false),
+            (&[rp0_sei, non_idr][..], true),
+            (&[other_sei, rp0_sei, non_idr][..], true),
+            (&[rp2_sei, non_idr][..], false),
+            (&[other_sei, non_idr][..], false),
+        ] {
+            let mut buf = MarkBuf::new(65536);
+            let mut d = super::Depacketizer::new(
+                90_000,
+                Some(
+                    "packetization-mode=1;profile-level-id=4d002a;\
+                      sprop-parameter-sets=Z00AKpWoHgCJ+WEAAAMAAQAAAwAyhA==,aO48gA==",
+                ),
+            )
+            .unwrap();
+            d.set_frame_format(crate::codec::FrameFormat::SIMPLE);
+            for (i, nal) in nals.iter().enumerate() {
+                let pkt = ReceivedPacketBuilder {
+                    ctx: crate::PacketContext::dummy(),
+                    stream_id: 0,
+                    timestamp: crate::Timestamp {
+                        timestamp: 0,
+                        clock_rate: NonZeroU32::new(90_000).unwrap(),
+                        start: 0,
+                    },
+                    ssrc: 0,
+                    sequence_number: i as u16,
+                    loss: 0,
+                    mark: i == nals.len() - 1,
+                    payload_type: 96,
+                }
+                .build(nal.iter().copied())
+                .unwrap();
+                push_via_buf(
+                    &mut d,
+                    crate::rtp::PacketMeta::from_received(&pkt),
+                    pkt.payload(),
+                    &mut buf,
+                )
+                .unwrap();
+            }
+            let frame = match d.pull() {
+                Some(Ok(CodecItem::VideoFrame(frame))) => frame,
+                o => panic!("{o:#?}"),
+            };
+            assert_eq!(frame.is_random_access_point(), want_rap, "{nals:02x?}");
+            let mut expected = Vec::new();
+            let param_nals: &[&[u8]] = if want_rap { &[sps_nal, pps_nal] } else { &[] };
+            for nal in param_nals.iter().chain(nals) {
+                expected.extend_from_slice(&super::super::h26x::ANNEX_B_START_CODE);
+                expected.extend_from_slice(nal);
+            }
+            assert_eq_hex!(frame.data(), &expected);
+        }
+    }
+
+    /// Tests finding a recovery point SEI message in a NAL fragmented via
+    /// FU-A, with an `emulation_prevention_three_byte` straddling the fragment
+    /// boundary.
+    #[test]
+    fn recovery_point_fu_a() {
+        init_logging();
+        let mut buf = MarkBuf::new(65536);
+        let mut d = super::Depacketizer::new(
+            90_000,
+            Some(
+                "packetization-mode=1;profile-level-id=4d002a;\
+                  sprop-parameter-sets=Z00AKpWoHgCJ+WEAAAMAAQAAAwAyhA==,aO48gA==",
+            ),
+        )
+        .unwrap();
+
+        // SEI NAL: reserved payload type 229 with RBSP payload `00 00 01`
+        // (escaped as `00 00 03 01`), then the recovery point message as in
+        // `recovery_point_random_access`, then trailing bits. If the escape is
+        // mishandled, the recovery point message isn't found.
+        let sei_nal = b"\x06\xe5\x03\x00\x00\x03\x01\x06\x01\xc4\x80";
+        let non_idr = b"\x41non_idr";
+        for (i, payload) in [
+            &b"\x1c\x86\xe5\x03\x00\x00"[..], // FU-A start: indicator, header, data.
+            &b"\x1c\x46\x03\x01\x06\x01\xc4\x80"[..], // FU-A end.
+            &non_idr[..],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let pkt = ReceivedPacketBuilder {
+                ctx: crate::PacketContext::dummy(),
+                stream_id: 0,
+                timestamp: crate::Timestamp {
+                    timestamp: 0,
+                    clock_rate: NonZeroU32::new(90_000).unwrap(),
+                    start: 0,
+                },
+                ssrc: 0,
+                sequence_number: i as u16,
+                loss: 0,
+                mark: i == 2,
+                payload_type: 96,
+            }
+            .build(payload.iter().copied())
+            .unwrap();
+            push_via_buf(
+                &mut d,
+                crate::rtp::PacketMeta::from_received(&pkt),
+                pkt.payload(),
+                &mut buf,
+            )
+            .unwrap();
+        }
+        let frame = match d.pull() {
+            Some(Ok(CodecItem::VideoFrame(frame))) => frame,
+            o => panic!("{o:#?}"),
+        };
+        // The default `ParameterSetInsertion::EachKeyFrame` prepends the
+        // parameters to random access points.
+        let sps_nal = b"\x67\x4d\x00\x2a\x95\xa8\x1e\x00\x89\xf9\x61\
+                        \x00\x00\x03\x00\x01\x00\x00\x03\x00\x32\x84";
+        let pps_nal = b"\x68\xee\x3c\x80";
+        let mut expected = Vec::new();
+        for nal in [&sps_nal[..], &pps_nal[..], &sei_nal[..], &non_idr[..]] {
+            expected.extend_from_slice(&u32::try_from(nal.len()).unwrap().to_be_bytes());
+            expected.extend_from_slice(nal);
+        }
+        assert_eq_hex!(frame.data(), &expected);
+        assert!(frame.is_random_access_point());
     }
 }

@@ -1,8 +1,9 @@
 import { Trash } from 'lucide-react'
 import { useRef, useState, type PointerEvent, type ReactNode } from 'react'
-import type { CrossingLine } from '../../types/api'
+import type { CrossingLine, DetectedObject } from '../../types/api'
 import { objectLabel } from '../../lib/objects'
 import { Button } from '../ui/Button'
+import { DetectionBoxes } from './DetectionBoxes'
 import { t } from '../../lib/i18n'
 
 const MAX_LINES = 4
@@ -45,7 +46,7 @@ function Arrow({ l, H }: { l: CrossingLine; H: number }) {
  * `objects`: labels the object recognition (optional AI) offers; empty when it
  * is off — the object choice of a line is then not offered.
  */
-export function LineEditor({ background, lines, onChange, objects = [], disabled = false, aspect = 16 / 9 }: { background: ReactNode; lines: CrossingLine[]; onChange: (lines: CrossingLine[]) => void; objects?: string[]; disabled?: boolean; /** Width / height of the camera picture. */ aspect?: number }) {
+export function LineEditor({ background, lines, onChange, objects = [], detections = [], disabled = false, aspect = 16 / 9 }: { background: ReactNode; lines: CrossingLine[]; onChange: (lines: CrossingLine[]) => void; objects?: string[]; /** Boxes the AI found on the current picture (optional). */ detections?: (DetectedObject & { kept?: boolean })[]; disabled?: boolean; /** Width / height of the camera picture. */ aspect?: number }) {
   const H = W / aspect
   const offered = LINE_OBJECTS.filter((l) => objects.includes(l))
   const svgRef = useRef<SVGSVGElement>(null)
@@ -64,6 +65,7 @@ export function LineEditor({ background, lines, onChange, objects = [], disabled
     <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_280px]">
       <div className="relative overflow-hidden rounded-md border border-line bg-bg-2" style={{ aspectRatio: aspect }}>
         <div className="absolute inset-0">{background}</div>
+        <DetectionBoxes objects={detections} />
         <svg
           ref={svgRef}
           viewBox={`0 0 ${W} ${H}`}

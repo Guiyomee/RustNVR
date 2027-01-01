@@ -518,6 +518,78 @@ pub(crate) fn nvr_configs(
     ]
 }
 
+/// How long (seconds) a face binary sensor stays `ON` after the person (or an
+/// unknown face) was last seen, before Home Assistant turns it off on its own
+/// (`off_delay`). RustNVR only ever publishes `ON`; HA does the auto-off, so
+/// no per-sensor timer is needed in RustNVR.
+pub(crate) const FACE_OFF_DELAY_SECONDS: u64 = 300;
+
+/// Discovery config of the live face-recognition binary sensors on the NVR
+/// device: one per enrolled person (`people` = `(id, name)`), plus one for an
+/// unknown face. `ON` with an `off_delay`; `/last` carries the details as
+/// JSON attributes.
+pub(crate) fn face_configs(
+    prefix: &str,
+    client_id: &str,
+    topics: &Topics,
+    n: &Names,
+    people: &[(i64, String)],
+) -> Vec<(String, String)> {
+    let node = node_id(client_id);
+    let availability = json!([{ "topic": topics.availability() }]);
+    let mut out = Vec::with_capacity(people.len() + 1);
+    for (id, name) in people {
+        out.push((
+            config_topic(prefix, "binary_sensor", client_id, &format!("face_{id}")),
+            json!({
+                "name": format!("{} ({})", n.get("homeAssistant.faceSeen"), name),
+                "unique_id": format!("{node}_face_{id}"),
+                "object_id": format!("{node}_face_{id}"),
+                "device_class": "occupancy",
+                "icon": "mdi:account-check",
+                "state_topic": topics.system(&format!("face/person/{id}")),
+                "json_attributes_topic": topics.system(&format!("face/person/{id}/last")),
+                "payload_on": "ON",
+                "payload_off": "OFF",
+                "off_delay": FACE_OFF_DELAY_SECONDS,
+                "device": nvr_device(client_id),
+                "availability": availability,
+            })
+            .to_string(),
+        ));
+    }
+    out.push((
+        config_topic(prefix, "binary_sensor", client_id, "face_unknown"),
+        json!({
+            "name": n.get("homeAssistant.faceUnknown"),
+            "unique_id": format!("{node}_face_unknown"),
+            "object_id": format!("{node}_face_unknown"),
+            "device_class": "occupancy",
+            "icon": "mdi:account-question",
+            "state_topic": topics.system("face/unknown"),
+            "json_attributes_topic": topics.system("face/unknown/last"),
+            "payload_on": "ON",
+            "payload_off": "OFF",
+            "off_delay": FACE_OFF_DELAY_SECONDS,
+            "device": nvr_device(client_id),
+            "availability": availability,
+        })
+        .to_string(),
+    ));
+    out
+}
+
+/// Discovery config topic of one person's face binary sensor, to clear it
+/// (retained empty payload) when the person is removed.
+pub(crate) fn face_config_topic(prefix: &str, client_id: &str, person_id: i64) -> String {
+    config_topic(
+        prefix,
+        "binary_sensor",
+        client_id,
+        &format!("face_{person_id}"),
+    )
+}
+
 /// Discovery topics of the presence entities of line `label` (sensor and
 /// reset button) of camera `cam`.
 pub(crate) fn presence_config_topics(

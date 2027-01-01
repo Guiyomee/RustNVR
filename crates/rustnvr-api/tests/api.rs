@@ -345,22 +345,32 @@ async fn serves_interface_under_home_assistant_ingress() {
          <script type=\"module\" src=\"./assets/app.js\"></script></head></html>",
     )
     .unwrap();
-    // Without ingress: absolute addresses, frames refused.
+    // Without ingress: absolute addresses, frames of the same origin only (desktop mode).
     for path in ["/", "/index.html", "/cameras/cam"] {
         let (status, headers, body) = get(&app, path, &[]).await;
         assert_eq!(status, StatusCode::OK, "{path}");
         let page = String::from_utf8_lossy(&body);
         assert!(page.contains("src=\"/assets/app.js\""), "{path}: {page}");
         assert!(!page.contains("rustnvr-base"));
-        assert_eq!(headers["x-frame-options"], "DENY");
+        assert_eq!(headers["x-frame-options"], "SAMEORIGIN");
+        assert_eq!(headers.get_all("content-security-policy").iter().count(), 1);
         assert!(
             headers["content-security-policy"]
                 .to_str()
                 .unwrap()
-                .ends_with("frame-ancestors 'none'")
+                .ends_with("frame-ancestors 'self'")
         );
         assert_eq!(headers["vary"], "x-ingress-path");
     }
+    // The API is never framed.
+    let (_, headers, _) = get(&app, "/api/v1/health", &[]).await;
+    assert_eq!(headers["x-frame-options"], "DENY");
+    assert!(
+        headers["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .ends_with("frame-ancestors 'none'")
+    );
     // Under ingress: the prefix in the page, frames of the same origin allowed.
     let ingress = [("x-ingress-path", "/api/hassio_ingress/abc".to_owned())];
     for path in ["/", "/cameras/cam"] {
@@ -391,7 +401,7 @@ async fn serves_interface_under_home_assistant_ingress() {
     let (_, headers, body) = get(&app, "/", &bad).await;
     let page = String::from_utf8_lossy(&body);
     assert!(page.contains("src=\"/assets/app.js\"") && !page.contains("script>\""));
-    assert_eq!(headers["x-frame-options"], "DENY");
+    assert_eq!(headers["x-frame-options"], "SAMEORIGIN");
 }
 
 #[tokio::test]

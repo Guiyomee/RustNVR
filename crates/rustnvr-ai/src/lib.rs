@@ -11,6 +11,8 @@ pub mod cuda;
 #[cfg(feature = "edgetpu")]
 pub mod edgetpu;
 #[cfg(feature = "onnx")]
+pub mod faces;
+#[cfg(feature = "onnx")]
 pub mod intel_driver;
 #[cfg(any(feature = "onnx", feature = "edgetpu"))]
 mod labels;
@@ -54,6 +56,11 @@ pub enum AiError {
     /// No answer within the configured delay.
     #[error("no answer within {0:?}")]
     Timeout(Duration),
+    /// The provider answered with a redirect (its HTTP status), not followed.
+    #[error(
+        "the provider redirects to another address (HTTP {0}), not followed: set the final one"
+    )]
+    Redirected(u16),
 }
 
 /// Recognizes objects in a JPEG picture.
@@ -429,6 +436,11 @@ impl DeepStackHttp {
         let client = reqwest::Client::builder()
             .timeout(timeout)
             .connect_timeout(timeout.min(Duration::from_secs(5)))
+            // The address is set by an administrator: no redirection to
+            // somewhere else, which would also get this address (it may
+            // hold a key) as the referer.
+            .redirect(reqwest::redirect::Policy::none())
+            .referer(false)
             .build()
             .map_err(|e| format!("HTTP client: {}", e.without_url()))?;
         Ok(Self {
@@ -462,9 +474,11 @@ impl DeepStackHttp {
             .multipart(form)
             .send()
             .await
-            .map_err(http)?
-            .error_for_status()
             .map_err(http)?;
+        if response.status().is_redirection() {
+            return Err(AiError::Redirected(response.status().as_u16()));
+        }
+        let response = response.error_for_status().map_err(http)?;
         // A list of objects fits in a few KiB; a longer reply is refused.
         let (body, cut) = read_capped(response, MAX_REPLY)
             .await
@@ -869,6 +883,7 @@ mod tests {
             night: None,
             known_plates: Vec::new(),
             vision: None,
+            faces: false,
         };
         let analyzer = Analyzer::from_config(&config, |_| Some("s3cret".into()))
             .expect("config")
@@ -944,6 +959,27 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn redirects_are_not_followed() {
+        // The server a redirect leads to: it must never be called.
+        let other = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let target = other.local_addr().expect("addr");
+        for status in ["302 Found", "307 Temporary Redirect"] {
+            let status = format!("{status}\r\nlocation: http://{target}/k3y");
+            let (url, server) = one_shot_server(status.leak(), "{}").await;
+            let err = probe(&url, Some(Secret::new("k3y")), Duration::from_secs(5))
+                .await
+                .expect_err("a redirect is a failure");
+            server.await.expect("server");
+            assert!(matches!(err, AiError::Redirected(302 | 307)), "{err}");
+            assert!(!err.to_string().contains("k3y"), "{err}");
+        }
+        let called = tokio::time::timeout(Duration::from_millis(300), other.accept()).await;
+        assert!(called.is_err(), "the other server was called");
     }
 
     #[test]

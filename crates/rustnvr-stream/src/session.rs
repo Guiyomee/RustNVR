@@ -27,6 +27,12 @@ pub struct SessionOptions {
     pub connect_timeout: Duration,
     /// Maximum time without a video frame once playing.
     pub stall_timeout: Duration,
+    /// Maximum time to wait for the video parameters (SPS, PPS…) while video
+    /// arrives, for a camera that leaves them out of the SDP and only sends
+    /// them with its key frames. Longer than the usual interval between key
+    /// frames: connecting again would only rejoin the stream at another
+    /// random place, not sooner at a key frame.
+    pub params_timeout: Duration,
     /// `User-Agent` header.
     pub user_agent: String,
     /// Also receive the camera's audio stream: AAC as is, G.711 converted
@@ -55,6 +61,7 @@ impl Default for SessionOptions {
             transport: RtspTransport::Tcp,
             connect_timeout: Duration::from_secs(10),
             stall_timeout: Duration::from_secs(10),
+            params_timeout: Duration::from_secs(60),
             user_agent: concat!("RustNVR/", env!("CARGO_PKG_VERSION")).to_owned(),
             audio: false,
             audio_recheck: Duration::from_secs(60),
@@ -176,7 +183,14 @@ pub struct RtspSession {
     session_id: u64,
     next_seq: u64,
     params: Option<Arc<VideoParams>>,
+    /// Set the first time a frame is skipped because the parameter sets have
+    /// not reached the stream yet (a camera that leaves them out of the SDP):
+    /// the moment the wait began, to bound it by `params_timeout`.
+    waiting_params_since: Option<Instant>,
     stall_timeout: Duration,
+    /// Maximum time to wait for the parameters from the stream (see
+    /// [`SessionOptions::params_timeout`]).
+    params_timeout: Duration,
     last_frame_at: Instant,
     /// Audio stream, when set up and its parameters are usable.
     audio_index: Option<usize>,
@@ -303,7 +317,9 @@ impl RtspSession {
             session_id,
             next_seq: 0,
             params: None,
+            waiting_params_since: None,
             stall_timeout: opts.stall_timeout,
+            params_timeout: opts.params_timeout,
             last_frame_at: Instant::now(),
             audio_index,
             audio_params: None,
@@ -353,9 +369,9 @@ impl RtspSession {
                 }
             }
         }
-        // Parameters are often known from the SDP already; if not, they will
-        // be after the first frame.
-        s.params = s.current_params().ok();
+        // Parameters are often known from the SDP already; if not, they come
+        // with the first key frame.
+        s.params = s.current_params().ok().flatten();
         Ok(s)
     }
 
@@ -369,10 +385,12 @@ impl RtspSession {
         self.params.as_ref()
     }
 
-    fn current_params(&self) -> Result<Arc<VideoParams>, StreamError> {
+    /// Parameters Retina knows now: `None` until the camera gives them (in the
+    /// SDP or with a key frame); `Err` only on an actual problem.
+    fn current_params(&self) -> Result<Option<Arc<VideoParams>>, StreamError> {
         let stream = &self.demuxed.streams()[self.stream_index];
         let Some(ParametersRef::Video(vp)) = stream.parameters() else {
-            return Err(StreamError::MissingParameters);
+            return Ok(None);
         };
         let codec = match vp.codec_params() {
             VideoParametersCodec::H264 { .. } => VideoCodec::H264,
@@ -388,14 +406,14 @@ impl RtspSession {
         }
         let sample_entry = entry.build().map_err(StreamError::SampleEntry)?;
         let (width, height) = vp.pixel_dimensions();
-        Ok(Arc::new(VideoParams {
+        Ok(Some(Arc::new(VideoParams {
             codec,
             rfc6381_codec: vp.rfc6381_codec().to_owned(),
             width,
             height,
             clock_rate: stream.clock_rate_hz(),
             sample_entry: Bytes::from(sample_entry),
-        }))
+        })))
     }
 
     /// Timestamp of an audio frame on the video timeline (in the camera's
@@ -488,17 +506,33 @@ impl RtspSession {
                 }
                 Some(Ok(_)) => continue,
             };
-            self.last_frame_at = Instant::now();
-            if frame.has_new_parameters() || self.params.is_none() {
-                let params = self.current_params()?;
-                if self.params.as_deref() != Some(&*params) {
-                    tracing::debug!(codec = %params.codec, width = params.width, height = params.height, "video parameters");
-                    self.params = Some(params);
-                }
+            if (frame.has_new_parameters() || self.params.is_none())
+                && let Some(params) = self.current_params()?
+                && self.params.as_deref() != Some(&*params)
+            {
+                tracing::debug!(codec = %params.codec, width = params.width, height = params.height, "video parameters");
+                self.params = Some(params);
             }
+            self.last_frame_at = Instant::now();
             let Some(params) = self.params.clone() else {
-                return Err(StreamError::MissingParameters);
+                // Some cameras (LIVE555 servers such as the Aqara G100, some
+                // Foscam) leave the parameter sets out of the SDP and only send
+                // them with a key frame. Joined between two key frames, skip
+                // pictures until the next one brings them, bounded by
+                // `params_timeout` (a dedicated budget, longer than the usual
+                // key-frame interval; reconnecting would only rejoin elsewhere).
+                let since = *self.waiting_params_since.get_or_insert_with(|| {
+                    tracing::info!(
+                        "the camera has not given its video parameters yet: waiting for its next key frame"
+                    );
+                    Instant::now()
+                });
+                if since.elapsed() >= self.params_timeout {
+                    return Err(StreamError::MissingParameters(self.params_timeout));
+                }
+                continue;
             };
+            self.waiting_params_since = None;
             if self.first_video.is_none() {
                 self.first_video = Some((frame.timestamp().elapsed(), Instant::now()));
             }
@@ -550,7 +584,13 @@ fn first_line(error: &retina::Error) -> String {
 /// packet is missing without a gap in the sequence numbers). Other errors
 /// (connection, SSRC change, reordering over TCP, timestamps) end the
 /// session.
+///
+/// `access unit too large` is RustNVR's own cap in the vendored Retina
+/// depacketizer: an access unit that never finalizes (an endless fragmented
+/// NAL) is dropped before it exhausts memory, and resynchronizes on the next
+/// key frame — so it is handled like a lost picture too.
 const MALFORMED_PACKET: &[&str] = &[
+    "access unit too large",
     "FU-A has start bit unset while no frag in progress",
     "FU-A with start bit while frag in progress",
     "FU-A pkt with MARK && !END",
@@ -611,9 +651,42 @@ fn h265_has_irap(mut data: &[u8]) -> bool {
     false
 }
 
+/// True if a length-prefixed H.265 access unit holds a RASL picture (NAL
+/// unit types 8 and 9), which may refer to pictures before the CRA it
+/// follows.
+pub fn h265_is_rasl(mut data: &[u8]) -> bool {
+    while data.len() > 4 {
+        let len = u32::from_be_bytes([data[0], data[1], data[2], data[3]]) as usize;
+        let Some(nal) = data.get(4..4 + len) else {
+            return false;
+        };
+        if let Some(&header) = nal.first()
+            && matches!((header >> 1) & 0x3f, 8 | 9)
+        {
+            return true;
+        }
+        data = &data[4 + len..];
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{audio_choice, h265_has_irap, unsupported_audio};
+    use super::{MALFORMED_PACKET, audio_choice, h265_has_irap, unsupported_audio};
+
+    #[test]
+    fn oversized_access_unit_counts_as_malformed() {
+        // The vendored Retina depacketizer drops an access unit that never
+        // finalizes (an endless fragmented NAL) once it reaches its byte cap,
+        // with an error whose first line starts with this prefix. It must be
+        // recognized here so it is counted as a lost picture and the session
+        // continues, like any other malformed packet.
+        let line = "access unit too large: 67142238 bytes pinned without finalizing";
+        assert!(
+            MALFORMED_PACKET.iter().any(|m| line.starts_with(m)),
+            "the access-unit cap error must be treated as a malformed packet"
+        );
+    }
 
     fn au(nal_types: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();

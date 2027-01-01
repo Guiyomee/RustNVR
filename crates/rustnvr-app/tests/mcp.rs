@@ -510,6 +510,26 @@ async fn mcp_tools_follow_the_rights_of_the_account() {
     assert!(r.to_string().contains("provider"), "{r}");
     let r = call(addr, &admin_token, "get_ai_settings", json!({})).await;
     assert!(!r.to_string().contains("ailleurs.example"), "{r}");
+    // Recognizing faces waits for the user's agreement; the rest does not.
+    let faces = json!({ "changes": { "faces": true } });
+    let r = call(addr, &admin_token, "set_ai_settings", faces.clone()).await;
+    let s = &r["result"]["structuredContent"];
+    assert_eq!(s["applied"], false, "{r}");
+    assert_eq!(s["needs_confirm"], json!(["faces"]), "{r}");
+    let r = call(addr, &admin_token, "get_ai_settings", json!({})).await;
+    let s = &r["result"]["structuredContent"];
+    assert_eq!(s["settings"]["faces"], false, "not applied: {r}");
+    let other = json!({ "changes": { "interval_seconds": 7 } });
+    let r = call(addr, &admin_token, "set_ai_settings", other).await;
+    let s = &r["result"]["structuredContent"];
+    assert_eq!(s["applied"], true, "{r}");
+    assert_eq!(s["settings"]["interval_seconds"], 7, "{r}");
+    let mut confirmed = faces;
+    confirmed["confirm"] = json!(true);
+    let r = call(addr, &admin_token, "set_ai_settings", confirmed).await;
+    let s = &r["result"]["structuredContent"];
+    assert_eq!(s["applied"], true, "{r}");
+    assert_eq!(s["settings"]["faces"], true, "{r}");
     let started = Instant::now();
     let event = loop {
         let r = call(

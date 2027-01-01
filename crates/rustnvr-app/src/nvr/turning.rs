@@ -12,7 +12,7 @@
 //! (`GetStatus`), only motorised cameras whose detection uses it.
 
 use super::Shared;
-use rustnvr_core::{CameraId, DetectedBy};
+use rustnvr_core::DetectedBy;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -161,19 +161,22 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
     }
 }
 
-/// `camera` is still again: a new view for its motion detection and its
-/// parked vehicles.
+/// `camera` is still again: its motion detection learns the new view again.
+///
+/// The parked vehicles are kept: their places are boxes in the picture, so a
+/// vehicle is marked parked again only where one overlaps it ([`super::parked`]
+/// `same_place`). A camera back to the same framing (its rest position, a
+/// preset) finds its parked car as before, instead of counting it as a new
+/// one at every return; a camera looking elsewhere matches no box, and a place
+/// not seen again is forgotten on its own after `GONE_AFTER_MS`.
 async fn still_again(shared: &Shared, camera: &str) {
     let state = shared.state.lock().await;
-    let Some((id, rt)) = state.running.iter().find(|(id, _)| id.as_str() == camera) else {
+    let Some((_, rt)) = state.running.iter().find(|(id, _)| id.as_str() == camera) else {
         return;
     };
     if let Some(motion) = &rt.motion {
         motion.relearn();
     }
-    let id: CameraId = id.clone();
-    drop(state);
-    shared.parked.forget(&id);
     info!(camera, "camera still again: motion background learnt again");
 }
 

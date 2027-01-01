@@ -122,6 +122,21 @@ function UpdateBanner() {
   )
 }
 
+/** What everyone must know, over every page (and on the desktop). */
+export function Banners() {
+  const { mode } = useData()
+  return mode === 'demo' ? (
+    <DemoBanner />
+  ) : (
+    <>
+      <RestartBanner />
+      <UpdateBanner />
+      <PausedBanner />
+      <NoAuthBanner />
+    </>
+  )
+}
+
 export function AppLayout({ children }: { children: ReactNode }) {
   const { mode } = useData()
   const [collapsed, setCollapsed] = useStoredFlag('rustnvr.sidebar.collapsed', true)
@@ -130,16 +145,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
     <div className="flex min-h-screen">
       <Sidebar collapsed={collapsed} onToggleCollapsed={() => setCollapsed(!collapsed)} mobileOpen={mobileOpen} onCloseMobile={() => setMobileOpen(false)} />
       <div className="flex min-w-0 flex-1 flex-col">
-        {mode === 'demo' ? (
-          <DemoBanner />
-        ) : (
-          <>
-            <RestartBanner />
-            <UpdateBanner />
-            <PausedBanner />
-            <NoAuthBanner />
-          </>
-        )}
+        <Banners />
         <Topbar />
         {/* Bottom room for the phone bar. */}
         <main className="mx-auto w-full max-w-[1920px] flex-1 p-4 pb-24 lg:p-6">{children}</main>

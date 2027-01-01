@@ -9,6 +9,7 @@ import { useIsViewer } from '../auth/AuthGate'
 import { useIsDemo, useLive } from '../data/DataContext'
 import { useAsync } from '../hooks/useAsync'
 import { useNow } from '../hooks/useUi'
+import { IN_WINDOW } from '../lib/desktop'
 import { formatTime } from '../lib/format'
 import { Link, navigate, useLocation } from '../lib/router'
 import type { Camera, WallSettings } from '../types/api'
@@ -127,7 +128,12 @@ export function WallPage() {
     navigate(`/mur?${p.toString()}`)
   }
   const closeSolo = () => {
-    if (openedHere.current) window.history.back()
+    if (IN_WINDOW) {
+      // The desktop's windows have no history of their own.
+      const p = new URLSearchParams(window.location.search)
+      p.delete('solo')
+      navigate(`/mur${p.size > 0 ? `?${p.toString()}` : ''}`, { replace: true })
+    } else if (openedHere.current) window.history.back()
     else setParams({})
     openedHere.current = false
   }
@@ -233,9 +239,11 @@ export function WallPage() {
           <button type="button" title={t('wall.wallSettings')} aria-label={t('wall.wallSettings')} aria-pressed={panel} className="rounded-md bg-black/70 p-2 text-white hover:bg-black" onClick={() => setPanel(!panel)}>
             <Settings2 className="size-4" />
           </button>
-          <Link to="/" className="rounded-md bg-black/70 p-2 text-white hover:bg-black" aria-label={t('wall.leaveTheVideoWall')}>
-            <LogOut className="size-4" />
-          </Link>
+          {!IN_WINDOW && (
+            <Link to="/" className="rounded-md bg-black/70 p-2 text-white hover:bg-black" aria-label={t('wall.leaveTheVideoWall')}>
+              <LogOut className="size-4" />
+            </Link>
+          )}
         </div>
       )}
 

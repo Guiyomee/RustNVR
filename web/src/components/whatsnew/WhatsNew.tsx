@@ -74,7 +74,8 @@ export function useWhatsNew(): WhatsNewState | null {
   return useContext(Ctx)
 }
 
-export function WhatsNewProvider({ children }: { children: ReactNode }) {
+/** `quiet`: the releases for « About » only, nothing told (a window of the desktop). */
+export function WhatsNewProvider({ children, quiet = false }: { children: ReactNode; quiet?: boolean }) {
   // A new version after a reconnection (update from the interface): ask again.
   const version = useLive((s) => s.system?.version ?? null)
   const [data, setData] = useState<WhatsNew | null>(null)
@@ -120,7 +121,7 @@ export function WhatsNewProvider({ children }: { children: ReactNode }) {
 
   // Only fixes: seen without a word; something to do: the window at once.
   useEffect(() => {
-    if (unread.length === 0 || dialogOpen) return
+    if (quiet || unread.length === 0 || dialogOpen) return
     if (unread.every((r) => r.entries.every((e) => e.kind === 'fixed'))) {
       markSeen()
       setData((d) => d && { ...d, unread: [] })
@@ -128,7 +129,7 @@ export function WhatsNewProvider({ children }: { children: ReactNode }) {
       markSeen()
       setDialogOpen(true)
     }
-  }, [unread, dialogOpen, markSeen])
+  }, [quiet, unread, dialogOpen, markSeen])
 
   const value = useMemo<WhatsNewState>(
     () => ({
@@ -158,8 +159,8 @@ export function WhatsNewProvider({ children }: { children: ReactNode }) {
   return (
     <Ctx.Provider value={value}>
       {children}
-      <WhatsNewBanner />
-      <WhatsNewDialog />
+      {!quiet && <WhatsNewBanner />}
+      {!quiet && <WhatsNewDialog />}
     </Ctx.Provider>
   )
 }

@@ -260,9 +260,17 @@ pub fn clock(ms: i64) -> String {
 
 /// `GET /journeys/settings`: the arrows between cameras, without those of
 /// a camera deleted since (they would make every save of the page refused).
-pub(crate) async fn settings(State(state): State<Arc<ApiState>>) -> Json<JourneySettings> {
+/// An account limited to some cameras sees only the arrows between them.
+pub(crate) async fn settings(
+    State(state): State<Arc<ApiState>>,
+    principal: Option<axum::Extension<crate::auth::Principal>>,
+) -> Json<JourneySettings> {
     let cameras = state.cameras();
-    let ids: Vec<&str> = cameras.iter().map(|c| c.id.as_str()).collect();
+    let ids: Vec<&str> = cameras
+        .iter()
+        .map(|c| c.id.as_str())
+        .filter(|id| crate::auth::sees(principal.as_ref(), id))
+        .collect();
     Json(state.journeys().without_missing(&ids))
 }
 
@@ -406,6 +414,8 @@ mod tests {
                 .collect(),
             journey: Some(1),
             description: None,
+            person: None,
+            person_score: None,
         }
     }
 

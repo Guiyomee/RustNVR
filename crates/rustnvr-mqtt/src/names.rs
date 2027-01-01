@@ -50,7 +50,7 @@ impl Names {
     /// Name of a recognized object (`car` → « Voiture »): the text of the
     /// interface (`objects.car`, `objects.trafficLight`, `common.person`);
     /// the label itself when there is none.
-    pub(crate) fn object(&self, label: &str) -> String {
+    pub fn object(&self, label: &str) -> String {
         let key = if label == "person" {
             "common.person".to_owned()
         } else {

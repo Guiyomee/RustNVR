@@ -1,4 +1,4 @@
-import { Eye, EyeOff, GripVertical, Maximize, Moon } from 'lucide-react'
+import { CirclePlay, Eye, EyeOff, GripVertical, Maximize, Moon } from 'lucide-react'
 import { memo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { useCapability, useIsDemo } from '../../data/DataContext'
 import { useInView } from '../../hooks/useUi'
@@ -93,6 +93,14 @@ export const CameraCard = memo(function CameraCard({ camera, handle }: { camera:
               <span className="rounded bg-black/55 px-1.5 py-0.5 whitespace-nowrap" title={t('cameraCard.resolution')}>{formatResolution(camera.width, camera.height)}</span>
             </>
           )}
+          <span className="pointer-events-auto rounded-md bg-black/55 text-white">
+            <IconButton
+              label={t('cameraCard.watchRecordingsOfName', { name: camera.name })}
+              icon={<CirclePlay className="size-4" />}
+              disabledReason={demo ? t('cameraCard.noVideoToEnlargeIn') : null}
+              onClick={() => navigate(`/playback?camera=${encodeURIComponent(camera.id)}`)}
+            />
+          </span>
           <span className="pointer-events-auto rounded-md bg-black/55 text-white">
             <IconButton label={t('common.fullScreen')} icon={<Maximize className="size-4" />} disabledReason={reason} onClick={() => void ref.current?.requestFullscreen().catch(() => undefined)} />
           </span>

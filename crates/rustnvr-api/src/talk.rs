@@ -1,17 +1,17 @@
-//! Speaking through a camera's loudspeaker (ONVIF backchannel, see
-//! [`rustnvr_stream::backchannel`]).
+//! Speaking through a camera's loudspeaker (ONVIF backchannel, else the
+//! protocol of Reolink: see [`rustnvr_stream::loudspeaker`]).
 //!
-//! * `GET /cameras/{id}/talk`: whether the camera announces a backchannel
+//! * `GET /cameras/{id}/talk`: whether the camera has a loudspeaker
 //!   RustNVR can use, and whether this account may talk. The camera is asked
 //!   once (one DESCRIBE), then the answer is kept [`CHECK_KEPT`].
 //! * `GET /cameras/{id}/talk/ws` (WebSocket): the browser sends binary
 //!   messages of 16-bit little-endian mono samples at 8 kHz; they reach the
-//!   camera as G.711 RTP packets, on a connection of their own (recording
+//!   camera in the form it takes, on a connection of their own (recording
 //!   never depends on it). The server sends the text
 //!   `{"type":"ready","codec":"G.711 µ-law"}` once the camera accepted, and
 //!   closes with a reason on failure. One person at a time per camera.
 
-use crate::auth::Principal;
+use crate::auth::{Principal, RightsWatch};
 use crate::routes::{ApiError, control};
 use crate::state::ApiState;
 use axum::Json;
@@ -19,7 +19,7 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use rustnvr_stream::backchannel::{self, Backchannel};
+use rustnvr_stream::loudspeaker::{self, Loudspeaker};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -31,6 +31,9 @@ const CHECK_KEPT: Duration = Duration::from_secs(10 * 60);
 const CAMERA_TIMEOUT: Duration = Duration::from_secs(8);
 /// Without sound from the browser for this long, the talk ends.
 const IDLE: Duration = Duration::from_secs(30);
+/// Largest message taken from the browser: 4 s of sound, when the interface
+/// sends 20 ms at a time. Without it, one message could take 64 MiB.
+const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
 /// Answers of the cameras, and who is talking.
 #[derive(Default)]
@@ -42,7 +45,7 @@ pub(crate) struct Talk {
     talking: Mutex<HashSet<String>>,
 }
 
-/// What a camera said about its backchannel.
+/// What a camera said about its loudspeaker.
 #[derive(Clone, Debug)]
 struct Check {
     codec: Option<&'static str>,
@@ -95,7 +98,7 @@ fn note(state: &ApiState, camera: &str, check: Check) {
     }
 }
 
-/// Keeps that the camera refused to open its backchannel.
+/// Keeps that the camera refused to open its loudspeaker.
 pub(crate) fn refused(state: &ApiState, camera: &str, reason: String) {
     tracing::warn!(%camera, error = %reason, "cannot talk through the camera");
     note(
@@ -108,8 +111,8 @@ pub(crate) fn refused(state: &ApiState, camera: &str, reason: String) {
     );
 }
 
-/// What `camera` says of its backchannel: asked once (DESCRIBE, SETUP,
-/// TEARDOWN), then kept [`CHECK_KEPT`].
+/// What `camera` says of its loudspeaker: asked once (without sound), then
+/// kept [`CHECK_KEPT`].
 async fn probe(state: &ApiState, id: &str) -> Result<Check, ApiError> {
     if let Some(c) = state.talk.kept(id) {
         return Ok(c);
@@ -119,13 +122,13 @@ async fn probe(state: &ApiState, id: &str) -> Result<Check, ApiError> {
             codec: None,
             reason: Some("pas de flux RTSP pour cette caméra".to_owned()),
         },
-        Some((target, _)) => match backchannel::offer(&target, CAMERA_TIMEOUT).await {
-            Ok(offer) => Check {
-                codec: Some(offer.law.name()),
+        Some((target, _)) => match loudspeaker::check(&target, CAMERA_TIMEOUT).await {
+            Ok(codec) => Check {
+                codec: Some(codec),
                 reason: None,
             },
             Err(e) => {
-                tracing::debug!(camera = %id, error = %e, "no backchannel to talk through");
+                tracing::debug!(camera = %id, error = %e, "no loudspeaker to talk through");
                 Check {
                     codec: None,
                     reason: Some(e.to_string()),
@@ -182,7 +185,7 @@ impl Drop for Speaking {
 /// Answer of `GET /cameras/{id}/talk`.
 #[derive(Serialize)]
 pub(crate) struct TalkDto {
-    /// The camera announces a backchannel RustNVR can use.
+    /// The camera has a loudspeaker RustNVR can use.
     available: bool,
     /// What the camera takes (`G.711 µ-law`), when available.
     codec: Option<&'static str>,
@@ -266,8 +269,17 @@ pub(crate) async fn socket(
             "quelqu'un parle déjà par cette caméra",
         )
     })?;
-    let user = who.and_then(|p| p.username);
-    Ok(ws.on_upgrade(move |socket| run(state, socket, target, speaking, user)))
+    let user = who.as_ref().and_then(|p| p.username.clone());
+    Ok(bounded(ws).on_upgrade(move |socket| {
+        let rights = RightsWatch::start(state.clone(), who, id, true);
+        run(state, socket, target, speaking, user, rights)
+    }))
+}
+
+/// The connection, refusing (and closing on) a message that is too large.
+fn bounded(ws: WebSocketUpgrade) -> WebSocketUpgrade {
+    ws.max_message_size(MAX_MESSAGE_BYTES)
+        .max_frame_size(MAX_MESSAGE_BYTES)
 }
 
 async fn run(
@@ -276,9 +288,10 @@ async fn run(
     target: rustnvr_core::RtspTarget,
     speaking: Speaking,
     user: Option<String>,
+    rights: RightsWatch,
 ) {
     let camera = speaking.camera.clone();
-    let mut back = match Backchannel::open(&target, CAMERA_TIMEOUT).await {
+    let mut back = match Loudspeaker::open(&target, CAMERA_TIMEOUT).await {
         Ok(b) => b,
         Err(e) => {
             refused(&state, &camera, e.to_string());
@@ -286,7 +299,7 @@ async fn run(
             return;
         }
     };
-    let codec = back.offer().law.name();
+    let codec = back.codec();
     tracing::info!(%camera, user = user.as_deref().unwrap_or("-"), codec, "talking through the camera");
     let ready = serde_json::json!({ "type": "ready", "codec": codec });
     if socket
@@ -302,6 +315,7 @@ async fn run(
         let next = tokio::select! {
             next = tokio::time::timeout(IDLE, socket.recv()) => next,
             () = state.shutdown.cancelled() => break Some("RustNVR s'arrête".to_owned()),
+            () = rights.withdrawn() => break Some("le droit de parler a été retiré".to_owned()),
         };
         match next {
             Err(_) => break Some("aucun son reçu depuis 30 s".to_owned()),
@@ -360,6 +374,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_message_too_large_ends_the_connection() {
+        use futures::{SinkExt as _, StreamExt as _};
+        use tokio_tungstenite::tungstenite::Message as Sent;
+        // Answers each message with its length, behind the limit of `socket`.
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::get(|ws: WebSocketUpgrade| async {
+                bounded(ws).on_upgrade(|mut socket: WebSocket| async move {
+                    while let Some(Ok(Message::Binary(b))) = socket.recv().await {
+                        let _ = socket.send(Message::Text(b.len().to_string().into())).await;
+                    }
+                })
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/"))
+            .await
+            .unwrap();
+        for size in [320, MAX_MESSAGE_BYTES] {
+            ws.send(Sent::Binary(vec![0; size].into())).await.unwrap();
+            let answer = ws.next().await.unwrap().unwrap();
+            assert_eq!(answer.into_text().unwrap().as_str(), size.to_string());
+        }
+        let _ = ws
+            .send(Sent::Binary(vec![0; MAX_MESSAGE_BYTES + 2].into()))
+            .await;
+        let answer = tokio::time::timeout(Duration::from_secs(10), ws.next())
+            .await
+            .expect("the connection ends");
+        assert!(!matches!(answer, Some(Ok(Sent::Text(_)))), "{answer:?}");
+    }
+
+    #[tokio::test]
     async fn administrators_and_viewers_given_the_right_talk() {
         let dir = tempfile::tempdir().unwrap();
         let state = ApiState::new(
@@ -378,6 +427,7 @@ mod tests {
             cameras: None,
             read_only: false,
             token: false,
+            credential: crate::auth::Credential::default(),
         };
         assert!(may_talk(&state, Some(&admin)).await);
         assert!(may_talk(&state, None).await, "open access");

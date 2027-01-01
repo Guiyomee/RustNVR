@@ -1078,3 +1078,190 @@ async fn restart_and_stop_from_the_interface() {
     assert_eq!(got, expected);
     assert!(nvr.shutdown().await);
 }
+
+/// Minimal config booting a managed server with no camera: enough to drive
+/// the MQTT and storage endpoints.
+fn base_config(dir: &std::path::Path) -> std::path::PathBuf {
+    let config_path = dir.join("config.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            r#"
+            [storage]
+            recordings_dir = "{rec}"
+            [metrics]
+            log_interval_seconds = 0
+            [web]
+            listen = "127.0.0.1:0"
+            static_dir = "/nonexistent-rustnvr-web"
+            "#,
+            rec = dir.join("rec").display()
+        ),
+    )
+    .unwrap();
+    config_path
+}
+
+/// Retargeting a camera to a new address without retyping the password is
+/// refused (400), not silently kept nor dropped; the same address keeps the
+/// stored password, and a password typed again for the new address is taken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retargeting_a_camera_without_the_password_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = MockServerConfig::new(Fixture::h264());
+    cfg.frame_interval = Duration::from_millis(20);
+    cfg.credentials = Some(("u".into(), "s3cret".into()));
+    let camera = MockRtspServer::start(cfg).await.unwrap();
+    let url = camera.url();
+    let config = Config::load_with_env(&base_config(dir.path()), |_| None).unwrap();
+    let nvr = Nvr::start(&config, event_bus(64)).await.unwrap();
+    let addr = nvr.web_addr().unwrap();
+
+    let typed = format!(r#"{{"url":"{url}","username":"u","password":"s3cret"}}"#);
+    let create = format!(r#"{{"id":"cam","name":"Cam","record":false,"main":{typed}}}"#);
+    let (status, body) = http(addr, "POST", "/api/v1/cameras", Some(&create)).await;
+    assert_eq!(status, 201, "{body}");
+
+    // Same address, password omitted: accepted (the stored one is kept).
+    let same = format!(
+        r#"{{"name":"Cam","record":false,"main":{{"url":"{url}","username":"u","password":null}}}}"#
+    );
+    let (status, body) = http(addr, "PUT", "/api/v1/cameras/cam", Some(&same)).await;
+    assert_eq!(status, 200, "{body}");
+
+    // New address, password omitted: refused.
+    let moved = r#"{"name":"Cam","record":false,"main":{"url":"rtsp://192.0.2.1:554/x","username":"u","password":null}}"#;
+    let (status, body) = http(addr, "PUT", "/api/v1/cameras/cam", Some(moved)).await;
+    assert_eq!(
+        status, 400,
+        "a retarget without the password must be refused: {body}"
+    );
+
+    // New address with the password typed again: accepted.
+    let moved_typed = r#"{"name":"Cam","record":false,"main":{"url":"rtsp://192.0.2.1:554/x","username":"u","password":"s3cret"}}"#;
+    let (status, body) = http(addr, "PUT", "/api/v1/cameras/cam", Some(moved_typed)).await;
+    assert_eq!(status, 200, "{body}");
+
+    assert!(nvr.shutdown().await);
+}
+
+/// Pointing MQTT at a new broker (or turning TLS off) without retyping the
+/// password is refused (400); an unchanged broker keeps the stored password.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retargeting_mqtt_without_the_password_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config::load_with_env(&base_config(dir.path()), |_| None).unwrap();
+    let nvr = Nvr::start(&config, event_bus(64)).await.unwrap();
+    let addr = nvr.web_addr().unwrap();
+
+    let body = |host: &str, password: &str, tls: bool| {
+        format!(
+            r#"{{"enabled":false,"host":"{host}","port":8883,"tls":{tls},"username":"u","password":{password},"client_id":"rustnvr","topic_prefix":"rustnvr","discovery":false,"discovery_prefix":"homeassistant"}}"#
+        )
+    };
+    // Store settings with a password over TLS.
+    let (status, b) = http(
+        addr,
+        "PUT",
+        "/api/v1/mqtt",
+        Some(&body("broker.one", "\"s3cret\"", true)),
+    )
+    .await;
+    assert_eq!(status, 200, "{b}");
+    // Same broker, password omitted: accepted.
+    let (status, b) = http(
+        addr,
+        "PUT",
+        "/api/v1/mqtt",
+        Some(&body("broker.one", "null", true)),
+    )
+    .await;
+    assert_eq!(status, 200, "{b}");
+    // Same broker typed with spaces and a different case: still accepted
+    // (the host is trimmed and compared case-insensitively).
+    let (status, b) = http(
+        addr,
+        "PUT",
+        "/api/v1/mqtt",
+        Some(&body(" Broker.One ", "null", true)),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "a case/space-only change keeps the password: {b}"
+    );
+    // New broker, password omitted: refused.
+    let (status, b) = http(
+        addr,
+        "PUT",
+        "/api/v1/mqtt",
+        Some(&body("broker.two", "null", true)),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "a new broker without the password must be refused: {b}"
+    );
+    // Same broker but TLS turned off, password omitted: refused (clear text).
+    let (status, b) = http(
+        addr,
+        "PUT",
+        "/api/v1/mqtt",
+        Some(&body("broker.one", "null", false)),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "turning TLS off without the password must be refused: {b}"
+    );
+
+    assert!(nvr.shutdown().await);
+}
+
+/// Pointing an S3 destination at a new endpoint without resending the secret
+/// is refused (400); the same endpoint keeps the stored secret.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retargeting_an_s3_destination_without_the_secret_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config::load_with_env(&base_config(dir.path()), |_| None).unwrap();
+    let nvr = Nvr::start(&config, event_bus(64)).await.unwrap();
+    let addr = nvr.web_addr().unwrap();
+
+    let body = |endpoint: &str, secret: &str| {
+        format!(
+            r#"{{"id":"backup","name":"Backup","remote":{{"type":"s3","endpoint":"{endpoint}","region":"us-east-1","bucket":"clips","access_key_id":"AKIA","secret_access_key":{secret}}}}}"#
+        )
+    };
+    // Create with a secret.
+    let (status, b) = http(
+        addr,
+        "POST",
+        "/api/v1/storage/destinations",
+        Some(&body("https://minio.one", "\"topsecret\"")),
+    )
+    .await;
+    assert_eq!(status, 201, "{b}");
+    // Same endpoint, secret omitted: accepted.
+    let (status, b) = http(
+        addr,
+        "PUT",
+        "/api/v1/storage/destinations/backup",
+        Some(&body("https://minio.one", "null")),
+    )
+    .await;
+    assert_eq!(status, 200, "{b}");
+    // New endpoint, secret omitted: refused.
+    let (status, b) = http(
+        addr,
+        "PUT",
+        "/api/v1/storage/destinations/backup",
+        Some(&body("https://minio.two", "null")),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "a new endpoint without the secret must be refused: {b}"
+    );
+
+    assert!(nvr.shutdown().await);
+}

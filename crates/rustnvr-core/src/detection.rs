@@ -698,6 +698,13 @@ pub struct DetectionEvent {
     /// A sentence describing the event, written by the vision language
     /// model (`[ai.vision]`), if the camera asks for it.
     pub description: Option<String>,
+    /// Name of the person recognized during the event by the built-in face
+    /// recognition (`[ai.faces]`), if live recognition is on and a known face
+    /// was seen. `None`: nobody recognized, or recognition off.
+    pub person: Option<String>,
+    /// Cosine similarity of the recognized person's best match (0..=1), paired
+    /// with [`Self::person`].
+    pub person_score: Option<f32>,
 }
 
 #[cfg(test)]

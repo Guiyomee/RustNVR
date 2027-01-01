@@ -1,8 +1,9 @@
 //! Backup and restore of the configuration: the configuration file, the files
 //! written by the web interface (`*.ui.toml`), the detection settings of the
-//! cameras (zones, lines, masks) and the settings kept in the database for
-//! every device (video wall, journeys between cameras), in one file encrypted
-//! with a passphrase.
+//! cameras (zones, lines, masks), the settings kept in the database for
+//! every device (video wall, journeys between cameras) and the enrolled
+//! people for face recognition (names, embeddings, thumbnails — biometric
+//! data, encrypted like the rest), in one file encrypted with a passphrase.
 //!
 //! These files hold the passwords of the cameras, MQTT and storage: the whole
 //! backup is encrypted (key derived from the passphrase with Argon2id,
@@ -70,6 +71,40 @@ pub struct Backup {
     /// it); absent from backups made before 2026.11.10.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journeys: Option<String>,
+    /// Enrolled people for face recognition, with their reference faces and
+    /// thumbnails; absent (and `None`) from backups made before 2027.01.01
+    /// (format 1), so an old backup still restores. Biometric data, encrypted
+    /// like the rest of the backup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub people: Option<Vec<BackupPerson>>,
+}
+
+/// An enrolled person in a backup.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BackupPerson {
+    /// The person's name.
+    pub name: String,
+    /// When the person was created (ms since the Unix epoch).
+    pub created_ms: i64,
+    /// Their reference faces.
+    pub faces: Vec<BackupFace>,
+}
+
+/// One reference face in a backup.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BackupFace {
+    /// The SFace embedding (128 normalized floats).
+    pub embedding: Vec<f32>,
+    /// The thumbnail JPEG, base64 (standard alphabet).
+    pub thumbnail_b64: String,
+    /// Where the face was seen (for display only).
+    pub camera: String,
+    /// Day of the source picture (`YYYY-MM-DD`).
+    pub day: String,
+    /// File name of the source picture.
+    pub file: String,
+    /// When the face was seen (ms since the Unix epoch).
+    pub at_ms: i64,
 }
 
 impl Backup {
@@ -151,7 +186,9 @@ pub fn open(data: &[u8], passphrase: &str) -> Result<Backup, BackupError> {
         .open_in_place(nonce, Aad::from(MAGIC), &mut body)
         .map_err(|_| BackupError::Undecryptable)?;
     let backup: Backup = serde_json::from_slice(plain).map_err(|_| BackupError::Undecryptable)?;
-    if backup.format != 1 {
+    // Format 1 (before 2027.01.01, no people) and 2 (with people) are both
+    // read; a newer format is refused.
+    if backup.format == 0 || backup.format > 2 {
         return Err(BackupError::NotABackup);
     }
     Ok(backup)
@@ -217,13 +254,14 @@ pub fn collect(
         }
     }
     Ok(Backup {
-        format: 1,
+        format: 2,
         created_ms: now_ms,
         rustnvr: rustnvr_core::release_version().to_owned(),
         files,
         motion,
         wall: None,
         journeys: None,
+        people: None,
     })
 }
 
@@ -560,6 +598,42 @@ mod tests {
         assert!(!json.contains("journeys") && !json.contains("\"wall\""));
         let read: Backup = serde_json::from_str(&json).expect("read");
         assert_eq!((read.journey_links(), read.wall), (0, None));
+    }
+
+    #[test]
+    fn people_survive_a_seal_and_open_round_trip() {
+        let (_dir, config) = setup();
+        let mut backup = collect(&config, BTreeMap::new(), 9).expect("collect");
+        backup.people = Some(vec![BackupPerson {
+            name: "Julie".to_owned(),
+            created_ms: 100,
+            faces: vec![BackupFace {
+                embedding: vec![0.1, 0.2, 0.3],
+                thumbnail_b64: "/9j/".to_owned(),
+                camera: "garage".to_owned(),
+                day: "2027-01-01".to_owned(),
+                file: "pic.jpg".to_owned(),
+                at_ms: 101,
+            }],
+        }]);
+        let sealed = seal(&backup, "une phrase secrète").expect("seal");
+        let read = open(&sealed, "une phrase secrète").expect("open");
+        assert_eq!(read, backup);
+        assert_eq!(read.format, 2);
+    }
+
+    #[test]
+    fn a_format_1_backup_without_people_still_opens() {
+        let (_dir, config) = setup();
+        let mut backup = collect(&config, BTreeMap::new(), 3).expect("collect");
+        // As 2026.12 wrote it: format 1, no `people` field at all.
+        backup.format = 1;
+        backup.people = None;
+        let json = serde_json::to_string(&backup).expect("json");
+        assert!(!json.contains("people"));
+        let sealed = seal(&backup, "x les huit").expect("seal");
+        let read = open(&sealed, "x les huit").expect("open");
+        assert_eq!((read.format, read.people), (1, None));
     }
 
     #[test]

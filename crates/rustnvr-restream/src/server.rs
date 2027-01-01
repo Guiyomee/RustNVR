@@ -9,7 +9,7 @@
 //! client that reads too slowly starts again at the next key frame, and is
 //! dropped when it stops reading: it never slows ingestion or recording.
 
-use crate::auth::{self, Credentials, FailureGuard};
+use crate::auth::{self, Credentials, FailureGuard, Verdict};
 use crate::describe::{AUDIO_PAYLOAD_TYPE, Description, VIDEO_CLOCK, VIDEO_PAYLOAD_TYPE};
 use crate::rtp::{Timeline, Track, audio_packets, video_packets};
 use bytes::{Buf, BytesMut};
@@ -482,14 +482,24 @@ impl Connection {
         let source = (self.shared.lookup)(path.camera.clone(), path.sub).await;
         if let Some(credentials) = &source.credentials {
             let address = self.peer.ip();
-            match req.header("Authorization") {
-                // The first request of a client carries none: not a failure.
-                None => return Err(UNAUTHORIZED),
-                Some(h) if auth::authorized(h, &req.method, credentials, &self.nonce) => {
-                    self.shared.failures.succeeded(address);
+            // The first request of a client carries none: not a failure.
+            let Some(header) = req.header("Authorization") else {
+                return Err(UNAUTHORIZED);
+            };
+            // Looked at when the connection opened, but the address may have
+            // been refused since, by its other connections.
+            let verdict = self.shared.failures.check(address, || {
+                auth::authorized(header, &req.method, credentials, &self.nonce)
+            });
+            match verdict {
+                Verdict::Right => {}
+                Verdict::Refused => {
+                    self.refused = true;
+                    tracing::debug!(client = %address, "RTSP republication: address refused after wrong passwords");
+                    return Err(UNAUTHORIZED);
                 }
-                Some(_) => {
-                    self.refused = self.shared.failures.failed(address);
+                Verdict::Wrong { refused } => {
+                    self.refused = refused;
                     tracing::warn!(client = %address, stream = %name, refused = self.refused, "RTSP republication: wrong user name or password");
                     return Err(UNAUTHORIZED);
                 }

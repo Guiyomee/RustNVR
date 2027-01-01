@@ -87,6 +87,94 @@ async fn receives_h265_frames() {
     check_frames(Fixture::h265(), VideoCodec::H265, "hvc1.").await;
 }
 
+/// A camera that leaves the parameter sets out of the SDP (LIVE555 servers
+/// such as the Aqara G100) still works: the SPS/PPS arrive in the stream with
+/// the first key frame, so the session waits for them instead of failing with
+/// `MissingParameters`.
+#[tokio::test]
+async fn parameter_sets_only_in_the_stream() {
+    for (fixture, codec) in [
+        (Fixture::h264(), VideoCodec::H264),
+        (Fixture::h265(), VideoCodec::H265),
+    ] {
+        let mut cfg = MockServerConfig::new(fixture);
+        cfg.omit_sdp_parameter_sets = true;
+        let server = MockRtspServer::start(cfg).await.unwrap();
+        let mut session = RtspSession::connect(&target(&server), &opts(), 1)
+            .await
+            .unwrap();
+        let first = timeout(Duration::from_secs(5), session.next_frame())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(first.is_key, "{codec:?}: first frame is the key frame");
+        assert_eq!(first.params.codec, codec);
+        assert_eq!((first.params.width, first.params.height), (320, 240));
+        assert_eq!(first.seq, 0, "no frame is numbered before the parameters");
+    }
+}
+
+/// A camera that leaves the parameters out of the SDP, joined three frames
+/// after a key frame (the next one is at frame 10, then every 10 frames):
+/// the session keeps the connection and waits for that key frame rather than
+/// failing, then delivers frames from it on (credit: idea from @cddu33, #64).
+#[tokio::test]
+async fn waits_for_the_next_key_frame_when_joined_mid_stream() {
+    for fixture in [Fixture::h264(), Fixture::h265()] {
+        let mut cfg = MockServerConfig::new(fixture);
+        cfg.omit_sdp_parameter_sets = true;
+        cfg.first_frame = 3;
+        cfg.pcmu_audio = true;
+        let server = MockRtspServer::start(cfg).await.unwrap();
+        let opts = SessionOptions {
+            audio: true,
+            ..opts()
+        };
+        let mut s = RtspSession::connect(&target(&server), &opts, 1)
+            .await
+            .unwrap();
+        assert!(s.params().is_none(), "nothing announced in the SDP");
+        for seq in 0..15 {
+            let f = timeout(Duration::from_secs(5), s.next_frame())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(f.seq, seq);
+            assert_eq!(f.is_key, seq % 10 == 0, "frame {seq}");
+            assert_eq!((f.params.width, f.params.height), (320, 240));
+        }
+    }
+}
+
+/// When the parameters never come (video keeps arriving but no key frame),
+/// the session gives up with `MissingParameters` after `params_timeout`.
+#[tokio::test]
+async fn gives_up_when_the_parameters_never_come() {
+    // Frames 3 to 9 only: no key frame, but video keeps flowing.
+    let mut fixture = Fixture::h264();
+    fixture.access_units.truncate(10);
+    fixture.access_units.drain(..3);
+    let mut cfg = MockServerConfig::new(fixture);
+    cfg.omit_sdp_parameter_sets = true;
+    let server = MockRtspServer::start(cfg).await.unwrap();
+    let opts = SessionOptions {
+        params_timeout: Duration::from_millis(300),
+        ..opts()
+    };
+    let mut s = RtspSession::connect(&target(&server), &opts, 1)
+        .await
+        .unwrap();
+    let err = timeout(Duration::from_secs(5), s.next_frame())
+        .await
+        .unwrap()
+        .err()
+        .unwrap();
+    assert!(
+        matches!(err, rustnvr_stream::StreamError::MissingParameters(_)),
+        "{err}"
+    );
+}
+
 #[tokio::test]
 async fn basic_authentication() {
     let mut cfg = MockServerConfig::new(Fixture::h264());

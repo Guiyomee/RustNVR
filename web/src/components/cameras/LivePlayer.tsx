@@ -20,6 +20,8 @@ const KEEP_BEHIND_S = 10
 const STALL_MS = 10_000
 /** Pending fragments beyond which the browser is considered too slow. */
 const MAX_QUEUE = 300
+/** Video received with nothing more to play for this long: the sound is missing. */
+const SILENT_TRACK_MS = 3_000
 
 /** Streams this browser could not decode, converted to H.264 from then on. */
 const needsConversion = new Set<string>()
@@ -89,7 +91,8 @@ export function LivePlayer({
     let stopped = false
     const streamKey = `${cameraId}/${stream ?? 'default'}`
     let convert = needsConversion.has(streamKey)
-    // Dropped if the browser cannot play this sound with this video.
+    // Dropped if the browser cannot play this sound with this video, or if
+    // the camera announces a sound it does not send.
     let withAudio = audio
     let ws: WebSocket | null = null
     let objectUrl = ''
@@ -125,6 +128,26 @@ export function LivePlayer({
       video!.src = objectUrl
       let sb: SourceBuffer | null = null
       const queue: ArrayBuffer[] = []
+      let streamHasAudio = false
+      let playableEnd = -1
+      let stuckSince: number | null = null
+
+      // The browser only plays what it has for both tracks: a camera that
+      // announces a sound track and leaves it empty (some EZVIZ) would never
+      // start, without any error. True once the pictures arrive for a while
+      // and nothing more becomes playable.
+      const soundIsMissing = () => {
+        if (!streamHasAudio) return false
+        const b = video!.buffered
+        const end = b.length > 0 ? b.end(b.length - 1) : -1
+        if (end !== playableEnd) {
+          playableEnd = end
+          stuckSince = null
+          return false
+        }
+        stuckSince ??= Date.now()
+        return Date.now() - stuckSince > SILENT_TRACK_MS
+      }
 
       const followLiveEdge = () => {
         const b = video!.buffered
@@ -190,7 +213,8 @@ export function LivePlayer({
                   connect()
                   return
                 }
-                setHasAudio(Boolean(msg.audio))
+                streamHasAudio = Boolean(msg.audio)
+                setHasAudio(streamHasAudio)
                 if (!Source.isTypeSupported(mime)) {
                   teardown()
                   if (canConvert && !convert) {
@@ -208,6 +232,14 @@ export function LivePlayer({
                 sb = ms.addSourceBuffer(mime)
                 sb.mode = 'segments'
                 sb.addEventListener('updateend', () => {
+                  if (ws !== socket) return
+                  if (soundIsMissing()) {
+                    teardown()
+                    withAudio = false
+                    setStatus({ kind: 'connecting' })
+                    connect()
+                    return
+                  }
                   followLiveEdge()
                   pump()
                 })
@@ -294,9 +326,9 @@ export function LivePlayer({
           {status.kind === 'connecting' ? (
             <>
               <LoaderCircle className={`${large ? 'size-8' : 'size-6'} animate-spin text-muted`} aria-hidden />
-              <p className="text-sm text-muted">{t('livePlayer.connectingToTheLiveView')}</p>
+              <p className="text-sm text-muted @max-[12rem]:hidden">{t('livePlayer.connectingToTheLiveView')}</p>
               {status.refused && (
-                <p className={`max-w-md text-xs text-warn ${large ? '' : 'line-clamp-3'}`}>
+                <p className={`max-w-md text-xs text-warn @max-[12rem]:hidden ${large ? '' : 'line-clamp-3'}`}>
                   {t('livePlayer.theServerRefusesTheLive')}
                 </p>
               )}
@@ -304,10 +336,10 @@ export function LivePlayer({
           ) : (
             <>
               <MonitorX className={`${large ? 'size-9' : 'size-7'} text-warn`} aria-hidden />
-              <p className="text-sm font-medium">
+              <p className="text-sm font-medium @max-[12rem]:hidden">
                 {status.kind === 'unsupported' ? t('livePlayer.thisBrowserCannotDecodeCodec', { codec: codecLabel(status.codec) }) : t('livePlayer.liveViewImpossible')}
               </p>
-              <p className={`max-w-md text-xs text-muted ${large ? '' : 'line-clamp-3'}`}>
+              <p className={`max-w-md text-xs text-muted @max-[12rem]:hidden ${large ? '' : 'line-clamp-3'}`}>
                 {status.kind === 'unsupported'
                   ? t('livePlayer.codecCodecTurnOnServer', { codec: status.codec })
                   : status.message}

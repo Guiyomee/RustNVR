@@ -120,6 +120,8 @@ impl Vision {
                 let mut builder = anthropic::Client::builder()
                     .api_key(key.expose())
                     .timeout(timeout)
+                    // As above: the picture goes nowhere else.
+                    .max_redirects(0)
                     .max_retries(1);
                 if let Some(url) = config
                     .url
@@ -572,6 +574,15 @@ mod tests {
 
     /// Serves one HTTP request with `reply`; gives back the request.
     async fn one_shot(reply: &'static str) -> (String, tokio::task::JoinHandle<String>) {
+        one_shot_with("200 OK", reply).await
+    }
+
+    /// Same, with this status (and the header lines after it, if any).
+    async fn one_shot_with(
+        status: &str,
+        reply: &'static str,
+    ) -> (String, tokio::task::JoinHandle<String>) {
+        let status = status.to_owned();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
@@ -602,7 +613,7 @@ mod tests {
                 }
             }
             let resp = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
                 reply.len()
             );
             s.write_all(resp.as_bytes()).await.expect("write");
@@ -755,6 +766,29 @@ mod tests {
         );
         assert!(req.contains("authorization: Bearer k3y-for-tests"), "{req}");
         assert!(req.contains("data:image/jpeg;base64,/9hqcGVn"), "{req}");
+    }
+
+    #[tokio::test]
+    async fn redirects_are_not_followed() {
+        // The server a redirect leads to: it must never be called.
+        let other = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let target = other.local_addr().expect("addr");
+        for provider in [
+            VisionProvider::Ollama,
+            VisionProvider::Openai,
+            VisionProvider::Anthropic,
+        ] {
+            let status = format!("307 Temporary Redirect\r\nlocation: http://{target}/x");
+            let (url, server) = one_shot_with(&status, "{}").await;
+            let v = Vision::from_config(&config(provider, &url), |_| None).expect("vision");
+            let err = v.look(b"\xff\xd8jpeg", "en").await.expect_err("redirect");
+            server.await.expect("server");
+            assert!(err.to_string().contains("307"), "{err}");
+        }
+        let called = tokio::time::timeout(Duration::from_millis(300), other.accept()).await;
+        assert!(called.is_err(), "the other server was called");
     }
 
     #[tokio::test]

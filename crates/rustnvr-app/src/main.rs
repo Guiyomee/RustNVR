@@ -87,9 +87,10 @@ enum Command {
         dir: PathBuf,
     },
     /// Sets a new password for an account of the web interface (created if
-    /// missing), makes it an administrator, closes its sessions and turns its
-    /// two-step login off: access back when the password or the phone is
-    /// lost. Prints the password when drawn.
+    /// missing), makes it an administrator, closes its sessions, revokes its
+    /// API tokens (unless --keep-tokens) and turns its two-step login off:
+    /// access back when the password or the phone is lost. Prints the
+    /// password when drawn.
     ResetPassword {
         /// Configuration file (for the data directory).
         #[arg(short, long, default_value = "config.toml")]
@@ -101,6 +102,10 @@ enum Command {
         /// drawn at random and printed.
         #[arg(long)]
         password_env: Option<String>,
+        /// Keep the API tokens of the account; without it they are revoked,
+        /// and what uses them (Home Assistant, scripts…) needs new ones.
+        #[arg(long)]
+        keep_tokens: bool,
     },
     /// Stdio bridge to the MCP server of a running RustNVR, for AI
     /// assistants that start local MCP servers (Claude Desktop): one
@@ -337,7 +342,8 @@ async fn run(command: Command) -> anyhow::Result<ExitCode> {
             config,
             user,
             password_env,
-        } => reset_password(&config, &user, password_env.as_deref()).await,
+            keep_tokens,
+        } => reset_password(&config, &user, password_env.as_deref(), keep_tokens).await,
     }
 }
 
@@ -349,6 +355,7 @@ async fn reset_password(
     config: &std::path::Path,
     user: &str,
     password_env: Option<&str>,
+    keep_tokens: bool,
 ) -> anyhow::Result<ExitCode> {
     let user = user.trim();
     anyhow::ensure!(!user.is_empty(), "the account name is empty");
@@ -384,12 +391,18 @@ async fn reset_password(
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
     let first_account = db.users().await?.is_empty();
-    let existed = db.update_user(user, Some(&hash), Some("admin")).await?;
+    let tokens = db.api_tokens(user).await?.len();
+    let new_password = rustnvr_storage::NewPassword {
+        hash: &hash,
+        revoke_tokens: !keep_tokens,
+    };
+    let existed = db
+        .update_user(user, Some(new_password), Some("admin"))
+        .await?;
     if !existed {
         db.create_user(user, &hash, "admin", now).await?;
         rustnvr_api::whats_new::mark_seen(&db, user).await?;
     }
-    db.delete_sessions_of(user).await?;
     // The way back in for someone who lost the phone of the two-step login
     // too: whoever runs this command has the server in hand anyway.
     let had_totp = db.user_totp(user).await?.is_some();
@@ -404,6 +417,15 @@ async fn reset_password(
             "account created:"
         }
     );
+    if tokens > 0 {
+        if keep_tokens {
+            println!("API tokens kept: {tokens}; they still give access to this account.");
+        } else {
+            println!(
+                "API tokens revoked: {tokens}; what used them (Home Assistant, scripts) needs new ones."
+            );
+        }
+    }
     if had_totp {
         println!("two-step login turned off: turn it on again from the interface.");
     }

@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, type ComponentType, type ReactNode } from 'react'
+import { Component, lazy, Suspense, useEffect, useState, type ComponentType, type ReactNode } from 'react'
 import { AppLayout } from './components/layout/AppLayout'
 import { Button } from './components/ui/Button'
 import { Card } from './components/ui/Card'
@@ -10,16 +10,25 @@ import { Link, matchPath, useLocation } from './lib/router'
 import { OverviewPage } from './pages/OverviewPage'
 import { t } from './lib/i18n'
 import { DEMO_SITE } from './lib/build'
+import { WindowPage } from './components/desktop/WindowPage'
+import { IN_WINDOW, SPARE_PATH, useDesktop } from './lib/desktop'
 
 const RELOADED_KEY = 'rustnvr.reloaded-for-update'
+
+/** The pages loaded on demand, for the window prepared in advance. */
+const loaders: (() => Promise<unknown>)[] = []
 
 /**
  * A page loaded on demand. After an update of the interface the files of
  * an already open tab no longer exist: reload once to get the new ones
  * instead of showing a blank page.
  */
-function lazyPage<P>(load: () => Promise<ComponentType<P>>) {
-  return lazy(() =>
+function lazyPage<P extends object>(load: () => Promise<ComponentType<P>>) {
+  // Already loaded: shown without going through `lazy`, which waits a moment
+  // (React holds back what follows a loading state).
+  let loaded: ComponentType<P> | null = null
+  loaders.push(() => load().then((component) => (loaded = component)))
+  const Lazy = lazy(() =>
     load().then(
       (component) => {
         window.sessionStorage.removeItem(RELOADED_KEY)
@@ -34,7 +43,12 @@ function lazyPage<P>(load: () => Promise<ComponentType<P>>) {
         throw error
       },
     ),
-  )
+  ) as unknown as ComponentType<P>
+  return function Page(props: P) {
+    // Chosen once: changing it would start the page again.
+    const [Chosen] = useState(() => loaded ?? Lazy)
+    return <Chosen {...props} />
+  }
 }
 
 /** Shows a way out instead of a blank page if a page fails to load or render. */
@@ -69,24 +83,34 @@ const CamerasPage = lazyPage(() => import('./pages/CamerasPage').then((m) => m.C
 const CameraDetailPage = lazyPage(() => import('./pages/CameraDetailPage').then((m) => m.CameraDetailPage))
 const EventsPage = lazyPage(() => import('./pages/EventsPage').then((m) => m.EventsPage))
 const ImagesPage = lazyPage(() => import('./pages/ImagesPage').then((m) => m.ImagesPage))
+const FacesPage = lazyPage(() => import('./pages/FacesPage').then((m) => m.FacesPage))
 const VideosPage = lazyPage(() => import('./pages/VideosPage').then((m) => m.VideosPage))
+const TimelapsesPage = lazyPage(() => import('./pages/TimelapsesPage').then((m) => m.TimelapsesPage))
 const PlaybackPage = lazyPage(() => import('./pages/PlaybackPage').then((m) => m.PlaybackPage))
 const StoragePage = lazyPage(() => import('./pages/StoragePage').then((m) => m.StoragePage))
 const SettingsPage = lazyPage(() => import('./pages/SettingsPage').then((m) => m.SettingsPage))
 const AboutPage = lazyPage(() => import('./pages/AboutPage').then((m) => m.AboutPage))
 const WallPage = lazyPage(() => import('./pages/WallPage').then((m) => m.WallPage))
 
-/** The wall of screens is shown alone (no menus); every other page in the layout. */
+const Desktop = lazyPage(() => import('./components/desktop/Desktop').then((m) => m.Desktop))
+
+/** The wall of screens is shown alone (no menus); every other page in the layout, or in the windows of the desktop. */
 function Shell({ mode }: { mode: string }) {
   const { path } = useLocation()
-  if (path === '/mur')
-    return (
-      <PageBoundary path={path} key={mode}>
-        <Suspense fallback={<LoadingState />}>
-          <WallPage />
-        </Suspense>
-      </PageBoundary>
-    )
+  const desktop = useDesktop()
+  // The next window of the desktop: whatever page it is given shows at once.
+  const spare = IN_WINDOW && path === SPARE_PATH
+  useEffect(() => {
+    if (spare) for (const load of loaders) load().catch(() => undefined)
+  }, [spare])
+  const alone = (page: ReactNode) => (
+    <PageBoundary path={path} key={mode}>
+      <Suspense fallback={<LoadingState />}>{page}</Suspense>
+    </PageBoundary>
+  )
+  if (IN_WINDOW) return <WindowPage key={mode}>{path === '/mur' ? alone(<WallPage />) : <Routes />}</WindowPage>
+  if (path === '/mur') return alone(<WallPage />)
+  if (desktop) return alone(<Desktop />)
   return (
     <AppLayout key={mode}>
       <Routes />
@@ -114,7 +138,9 @@ function Routes() {
   else if (detail) page = <CameraDetailPage key={detail.id} id={detail.id ?? ''} />
   else if (path === '/events') page = <EventsPage />
   else if (path === '/images') page = <ImagesPage />
+  else if (path === '/visages') page = <FacesPage />
   else if (path === '/videos') page = <VideosPage />
+  else if (path === '/timelapses') page = <TimelapsesPage />
   else if (path === '/playback') page = <PlaybackPage />
   else if (path === '/storage') page = <StoragePage />
   else if (path === '/settings') page = <SettingsPage />

@@ -55,6 +55,8 @@ pub(crate) struct EventsQuery {
     /// Part of a plate read (`AB-123`, `ab123`: separators and case do not
     /// matter).
     pub(crate) plate: Option<String>,
+    /// Only events labelled with this recognized person (exact name).
+    pub(crate) person: Option<String>,
 }
 
 /// The plate searched: letters and digits in capitals, separators
@@ -131,6 +133,7 @@ pub(crate) async fn find_events(
             objects: list_param(q.objects.as_deref())?,
             zones: list_param(q.zones.as_deref())?,
             plate: plate_param(q.plate.as_deref())?,
+            person: q.person.filter(|p| !p.is_empty() && p.len() <= 128),
         })
         .await
         .map_err(internal)?;
@@ -163,6 +166,50 @@ pub(crate) async fn describe_event(
     let id = event_id(&id)?;
     find_event(&state, principal.as_deref(), id).await?;
     control(&state)?.describe_event(id).await?;
+    Ok(Json(find_event(&state, principal.as_deref(), id).await?))
+}
+
+/// Body of `POST /events/{id}/person`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CorrectPerson {
+    /// New recognized person's name, or `null` to clear the label.
+    pub(crate) person: Option<String>,
+    /// Also enrol the face on the event picture under `person` (ignored when
+    /// clearing).
+    #[serde(default)]
+    pub(crate) enroll: bool,
+}
+
+/// `POST /events/{id}/person` (administrators): corrects or clears the
+/// recognized person of an event. Returns the event after.
+pub(crate) async fn set_event_person(
+    State(state): State<Arc<ApiState>>,
+    principal: Option<axum::Extension<crate::auth::Principal>>,
+    Path(id): Path<String>,
+    Json(body): Json<CorrectPerson>,
+) -> Result<Json<EventDto>, ApiError> {
+    // Correcting a recognized person touches biometric data: administrators.
+    if principal.as_ref().is_some_and(|p| !p.admin()) {
+        return Err(ApiError::new(
+            axum::http::StatusCode::FORBIDDEN,
+            "forbidden",
+            "la correction des visages est réservée aux administrateurs",
+        ));
+    }
+    let id = event_id(&id)?;
+    // The event must exist and be visible to the caller.
+    find_event(&state, principal.as_deref(), id).await?;
+    let person = body
+        .person
+        .map(|p| p.trim().to_owned())
+        .filter(|p| !p.is_empty());
+    if person.as_ref().is_some_and(|p| p.len() > 128) {
+        return Err(ApiError::bad_request("person name too long"));
+    }
+    control(&state)?
+        .set_event_person(id, person, body.enroll)
+        .await?;
     Ok(Json(find_event(&state, principal.as_deref(), id).await?))
 }
 
@@ -550,26 +597,88 @@ fn admin_only(principal: Option<&axum::Extension<crate::auth::Principal>>) -> Re
     Ok(())
 }
 
+/// What stands for a secret in [`rustnvr_core::config::WebhookConfig::masked`].
+const MASK: &str = "•••";
+
+/// The webhooks as this account may read them: an API token, even one that
+/// may change them, never gets their addresses or tokens (like the other
+/// stored passwords); only the administrator signed in does.
+fn readable(
+    hooks: Vec<rustnvr_core::config::WebhookConfig>,
+    principal: Option<&axum::Extension<crate::auth::Principal>>,
+) -> Vec<rustnvr_core::config::WebhookConfig> {
+    if principal.is_some_and(|p| p.token) {
+        hooks.iter().map(|h| h.masked()).collect()
+    } else {
+        hooks
+    }
+}
+
+/// Puts the stored secrets back in the webhooks sent as they were read,
+/// masked. Only for the address and the form of calls they were stored
+/// with: a secret never follows another address.
+fn unmask(
+    hooks: &mut [rustnvr_core::config::WebhookConfig],
+    stored: &[rustnvr_core::config::WebhookConfig],
+) -> Result<(), ApiError> {
+    for hook in hooks {
+        let url_masked = hook.url.contains(MASK);
+        let token_masked = hook.token.as_deref().is_some_and(|t| t.contains(MASK));
+        if !url_masked && !token_masked {
+            continue;
+        }
+        let mut matching: Vec<_> = stored
+            .iter()
+            .filter(|s| {
+                let masked = s.masked();
+                hook.kind.is_none_or(|k| k == s.kind())
+                    && (hook.url == masked.url || hook.url == s.url)
+                    && (!token_masked || (s.token.is_some() && hook.token == masked.token))
+            })
+            .collect();
+        // Several on the same server: the name tells them apart.
+        if matching.iter().any(|s| s.name == hook.name) {
+            matching.retain(|s| s.name == hook.name);
+        }
+        let found = matching.first().filter(|first| {
+            matching
+                .iter()
+                .all(|s| s.url == first.url && s.token == first.token)
+        });
+        let Some(found) = found else {
+            return Err(ApiError::bad_request(format!(
+                "webhook {:?} : adresse ou jeton masqué ({MASK}) sans webhook enregistré correspondant ; donnez-les en entier",
+                hook.name
+            )));
+        };
+        hook.kind = Some(found.kind());
+        hook.url.clone_from(&found.url);
+        if token_masked {
+            hook.token.clone_from(&found.token);
+        }
+    }
+    Ok(())
+}
+
 /// `GET /webhooks`: webhooks in effect (administrators only; secrets masked
-/// for a read-only token).
+/// for an API token).
 pub(crate) async fn webhooks(
     State(state): State<Arc<ApiState>>,
     principal: Option<axum::Extension<crate::auth::Principal>>,
 ) -> Result<Json<Vec<rustnvr_core::config::WebhookConfig>>, ApiError> {
     admin_only(principal.as_ref())?;
     let hooks = control(&state)?.webhooks().await;
-    // A read-only token sees the webhooks, never their addresses or tokens.
-    if principal.is_some_and(|p| p.read_only) {
-        return Ok(Json(hooks.iter().map(|h| h.masked()).collect()));
-    }
-    Ok(Json(hooks))
+    Ok(Json(readable(hooks, principal.as_ref())))
 }
 
 /// `PUT /webhooks`: replaces every webhook.
 pub(crate) async fn set_webhooks(
     State(state): State<Arc<ApiState>>,
-    Json(hooks): Json<Vec<rustnvr_core::config::WebhookConfig>>,
+    principal: Option<axum::Extension<crate::auth::Principal>>,
+    Json(mut hooks): Json<Vec<rustnvr_core::config::WebhookConfig>>,
 ) -> Result<Json<Vec<rustnvr_core::config::WebhookConfig>>, ApiError> {
+    let control = control(&state)?;
+    unmask(&mut hooks, &control.webhooks().await)?;
     let problems: Vec<String> = hooks.iter().flat_map(|h| h.problems()).collect();
     if !problems.is_empty() {
         return Err(ApiError::bad_request(problems.join("; ")));
@@ -577,21 +686,22 @@ pub(crate) async fn set_webhooks(
     if hooks.len() > 20 {
         return Err(ApiError::bad_request("20 webhooks au plus"));
     }
-    let control = control(&state)?;
     control.set_webhooks(hooks).await?;
-    Ok(Json(control.webhooks().await))
+    Ok(Json(readable(control.webhooks().await, principal.as_ref())))
 }
 
 /// `POST /webhooks/test`: calls one webhook with a sample event.
 pub(crate) async fn test_webhook(
     State(state): State<Arc<ApiState>>,
-    Json(hook): Json<rustnvr_core::config::WebhookConfig>,
+    Json(mut hook): Json<rustnvr_core::config::WebhookConfig>,
 ) -> Result<Json<crate::control::WebhookTestResult>, ApiError> {
+    let control = control(&state)?;
+    unmask(std::slice::from_mut(&mut hook), &control.webhooks().await)?;
     let problems = hook.problems();
     if !problems.is_empty() {
         return Err(ApiError::bad_request(problems.join("; ")));
     }
-    Ok(Json(control(&state)?.test_webhook(hook).await))
+    Ok(Json(control.test_webhook(hook).await))
 }
 
 /// `GET /updates`: last check for new versions.
@@ -631,6 +741,13 @@ pub(crate) async fn install_update(
     if !crate::self_update::valid_tag(&input.version) {
         return Err(ApiError::bad_request(format!(
             "version attendue sous la forme v2026.11.10, pas {:?}",
+            input.version
+        )));
+    }
+    let current = rustnvr_core::release_version();
+    if rustnvr_core::config::is_newer_version(current, &input.version) {
+        return Err(ApiError::bad_request(format!(
+            "{} est plus ancienne que la version installée ({current}) : un retour en arrière se fait dans un terminal, avec rustnvr-update --version",
             input.version
         )));
     }

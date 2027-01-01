@@ -1,4 +1,4 @@
-import { BarChart3, Eye, LayoutGrid, List, SquareCheck, Trash2 } from 'lucide-react'
+import { BarChart3, Eye, LayoutGrid, List, SquareCheck, Trash2, UserPen } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { describeError, UnavailableError } from '../api/client'
 import { ActivityStats } from '../components/events/ActivityStats'
@@ -8,9 +8,9 @@ import { Card, PageHeader } from '../components/ui/Card'
 import { EmptyState, ErrorState, LoadingState, Unavailable } from '../components/ui/States'
 import { Segmented } from '../components/ui/Tabs'
 import { useCapability, useIsDemo, useLive } from '../data/DataContext'
-import { deleteEvent, deleteEvents, describeEvent, getAi, getMotion } from '../api/endpoints'
-import { useAuth, useReadOnly } from '../auth/AuthGate'
-import { ConfirmDialog } from '../components/ui/Modal'
+import { correctEventPerson, deleteEvent, deleteEvents, describeEvent, getAi, getMotion, getPeople } from '../api/endpoints'
+import { useAuth, useIsViewer, useReadOnly } from '../auth/AuthGate'
+import { ConfirmDialog, Modal } from '../components/ui/Modal'
 import { DeleteEventsDialog, type DeletePeriod } from '../components/events/DeleteEventsDialog'
 import { formatTime } from '../lib/format'
 import { useAsync } from '../hooks/useAsync'
@@ -77,7 +77,9 @@ export function EventsPage() {
   // Plates known by their owner (`ai.known_plates`), to pick one by its
   // name instead of typing it: the search is the same, on the plate.
   // The vision model being ready offers « Décrire » on each event.
-  const aiView = useAsync(() => (ai && !demo ? getAi().catch(() => null) : Promise.resolve(null)), [ai, demo])
+  // Both are for administrators, as the settings they come from.
+  const viewer = useIsViewer()
+  const aiView = useAsync(() => (ai && !demo && !viewer ? getAi().catch(() => null) : Promise.resolve(null)), [ai, demo, viewer])
   const knownList = useMemo(() => (aiView.data?.settings.plates ? (aiView.data.settings.known_plates ?? []) : []), [aiView.data])
   const visionReady = aiView.data?.vision_active === true
   const knownPlates = useMemo(() => {
@@ -88,7 +90,11 @@ export function EventsPage() {
   // Zones of the chosen camera, to search its events by zone.
   const motion = useAsync(() => (camera && !demo ? getMotion(camera).catch(() => null) : Promise.resolve(null)), [camera, demo])
   const zoneNames = motion.data?.zones.map((z) => z.name) ?? []
-  const query = useMemo(() => ({ camera: camera || null, fromMs: now - hours * 3_600_000, toMs: now, kinds, zones: zone ? [zone] : null, plate: plate || null }), [camera, hours, kinds, now, zone, plate])
+  // Enrolled people, to filter events by « who » (live face recognition).
+  const peopleView = useAsync(() => (demo ? Promise.resolve([]) : getPeople().catch(() => [])), [demo])
+  const peopleNames = useMemo(() => Array.from(new Set((peopleView.data ?? []).map((p) => p.name))).sort((a, b) => a.localeCompare(b)), [peopleView.data])
+  const [person, setPerson] = useState('')
+  const query = useMemo(() => ({ camera: camera || null, fromMs: now - hours * 3_600_000, toMs: now, kinds, zones: zone ? [zone] : null, plate: plate || null, person: person || null }), [camera, hours, kinds, now, zone, plate, person])
   const events = useEvents(query)
   const { user } = useAuth()
   const readOnly = useReadOnly()
@@ -97,6 +103,19 @@ export function EventsPage() {
   const [deleteError, setDeleteError] = useState<string | null>(null)
   // The event the vision model is describing.
   const [describing, setDescribing] = useState<string | null>(null)
+  // Correcting the recognized person of an event (administrators).
+  const [toCorrect, setToCorrect] = useState<NvrEvent | null>(null)
+  const [correctError, setCorrectError] = useState<string | null>(null)
+  const correctPerson = async (e: NvrEvent, newPerson: string | null) => {
+    setCorrectError(null)
+    try {
+      await correctEventPerson(e.id, newPerson)
+      setToCorrect(null)
+      events.reload()
+    } catch (err) {
+      setCorrectError(describeError(err))
+    }
+  }
   // Deleting many events at once, in a dialog opened with the page's filters.
   const [bulkOpen, setBulkOpen] = useState(false)
   const [bulkDone, setBulkDone] = useState<number | null>(null)
@@ -170,6 +189,19 @@ export function EventsPage() {
         className={`z-10 flex size-8 items-center justify-center rounded-md bg-black/60 text-white transition-opacity hover:bg-accent focus-visible:opacity-100 disabled:cursor-wait ${describing === e.id ? 'animate-pulse opacity-100' : 'opacity-0 group-hover:opacity-100'} ${className}`}
       >
         <Eye className="size-4" aria-hidden />
+      </button>
+    )
+  /** « Corriger le visage » on an event with a recognized person (administrators). */
+  const correctButton = (e: NvrEvent, className: string) =>
+    admin && !selecting && e.person && (
+      <button
+        type="button"
+        aria-label={t('events.correctThePerson', { name: e.person })}
+        title={t('events.correctThePerson', { name: e.person })}
+        onClick={() => (setCorrectError(null), setToCorrect(e))}
+        className={`z-10 flex size-8 items-center justify-center rounded-md bg-black/60 text-white opacity-0 transition-opacity hover:bg-accent focus-visible:opacity-100 group-hover:opacity-100 ${className}`}
+      >
+        <UserPen className="size-4" aria-hidden />
       </button>
     )
   /** The trash of an event (administrators; not while it is going on). */
@@ -309,6 +341,19 @@ export function EventsPage() {
             </select>
           </label>
         )}
+        {peopleNames.length > 0 && (
+          <label className="flex items-center gap-2 text-sm">
+            <span className="text-muted">{t('events.person')}</span>
+            <select className="h-8 rounded-md border border-line bg-bg-2 px-2 text-sm" value={person} onChange={(e) => (setPerson(e.target.value), setLimit(PAGE))}>
+              <option value="">{t('common.all')}</option>
+              {peopleNames.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <div className="flex items-center gap-2 text-sm">
           <span className="text-muted">{t('common.period')}</span>
           <Segmented label={t('common.period')} options={[...PERIODS]} value={hours} onChange={(h) => (setHours(h), setLimit(PAGE))} />
@@ -403,6 +448,7 @@ export function EventsPage() {
                   <EventRow event={i.event} cameraName={name(i.event.camera)} onClick={onItem(i, () => open(i.event.camera, i.event.start_ms))} />
                   {trash(i.event, 'absolute top-1/2 right-3 -translate-y-1/2')}
                   {describeButton(i.event, 'absolute top-1/2 right-12 -translate-y-1/2')}
+                  {correctButton(i.event, 'absolute top-1/2 right-[5.25rem] -translate-y-1/2')}
                 </li>
               ),
             )}
@@ -417,11 +463,12 @@ export function EventsPage() {
                 <JourneyCard id={i.id} events={i.events} name={name} onClick={onItem(i, () => navigate(journeyPlaybackUrl(i.events)))} />
               </div>
             ) : (
-              <div key={i.event.id} className={`group relative ${ring(i)}`}>
+              <div key={i.event.id} className={`group relative min-w-0 ${ring(i)}`}>
                 {tick(i, 'top-2 left-2')}
                 <EventCard event={i.event} cameraName={name(i.event.camera)} onClick={onItem(i, () => open(i.event.camera, i.event.start_ms))} />
                 {trash(i.event, 'absolute top-2 right-2')}
                 {describeButton(i.event, 'absolute top-2 right-11')}
+                {correctButton(i.event, 'absolute top-2 right-20')}
               </div>
             ),
           )}
@@ -447,6 +494,42 @@ export function EventsPage() {
         onConfirm={() => toDelete && void removeEvent(toDelete)}
         onCancel={() => setToDelete(null)}
       />
+      <Modal open={toCorrect !== null} title={t('events.correctThePersonTitle')} onClose={() => setToCorrect(null)}>
+        {toCorrect && (
+          <div className="flex flex-col gap-4 text-sm">
+            <p className="text-muted">{t('events.recognizedAs', { name: toCorrect.person ?? '' })}</p>
+            {correctError && <p className="text-danger">{correctError}</p>}
+            <label className="flex flex-col gap-1">
+              <span className="text-muted">{t('events.setToAnotherPerson')}</span>
+              <select
+                className="h-9 rounded-md border border-line bg-bg-2 px-2"
+                defaultValue=""
+                onChange={(e) => e.target.value && void correctPerson(toCorrect, e.target.value)}
+              >
+                <option value="" disabled>
+                  {t('events.chooseAPerson')}
+                </option>
+                {peopleNames
+                  .filter((n) => n !== toCorrect.person)
+                  .map((n) => (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="secondary" onClick={() => void correctPerson(toCorrect, null)}>
+                {t('events.clearThePerson')}
+              </Button>
+              <Button variant="ghost" onClick={() => setToCorrect(null)}>
+                {t('common.cancel')}
+              </Button>
+            </div>
+            <p className="text-xs text-muted">{t('events.toLearnThisFace')}</p>
+          </div>
+        )}
+      </Modal>
       {admin && (
         <DeleteEventsDialog
           open={bulkOpen}

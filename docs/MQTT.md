@@ -85,6 +85,16 @@ l'interface l'affiche dans un bandeau avec un bouton « Reprendre ». Pendant la
 pause : pas d'événements de mouvement ni de passages de ligne, et les caméras
 « sur mouvement » n'enregistrent rien (sauf événement manuel).
 
+Avec la reconnaissance de visages en direct (après la 2027.01.01, Paramètres →
+IA, voir [CONCEPTION_VISAGES](CONCEPTION_VISAGES.md)), l'appareil « RustNVR »
+porte en plus **un `binary_sensor` par personne enrôlée** (« Vu (nom) »,
+`device_class: occupancy`), créé quand on enregistre la personne et retiré
+quand on la supprime (message de découverte vide), et un `binary_sensor`
+« Visage inconnu ». Chacun passe à `ON` à la reconnaissance et revient à `OFF`
+tout seul après un délai (`off_delay`, 5 min) ; ses attributs donnent le nom,
+la caméra, l'événement, le score et l'heure. Ces capteurs n'apparaissent que
+si la reconnaissance en direct est activée et au moins une personne enrôlée.
+
 Toutes les entités deviennent « indisponibles » quand RustNVR s'arrête ou perd
 la connexion (message `offline` de dernière volonté). Les identifiants uniques
 sont `<client_id>_<caméra>_<entité>` : ils restent stables d'un redémarrage à
@@ -148,6 +158,10 @@ retenus vides).
 | `<p>/disk_used_percent` | nombre | oui |
 | `<p>/disk_low` | `ON` / `OFF` (un point de stockage à court d'espace) | oui |
 | `<p>/storage_problem` | `ON` / `OFF` (un point de stockage inutilisable : partage non monté, en lecture seule, qui ne répond pas…) ; entité « Stockage dégradé » | oui |
+| `<p>/face/person/<id>` | `ON` quand la personne `<id>` est reconnue à la fin d'un événement (reconnaissance de visages en direct, après la 2027.01.01) ; Home Assistant repasse le capteur à `OFF` tout seul après un délai (`off_delay`, 5 min) | oui |
+| `<p>/face/person/<id>/last` | JSON de la dernière reconnaissance de cette personne : `name`, `camera`, `event_id`, `score`, `at_ms` (attributs du capteur) | oui |
+| `<p>/face/unknown` | `ON` quand un visage **inconnu** est vu à la fin d'un événement (après la 2027.01.01 ; même `off_delay`) | oui |
+| `<p>/face/unknown/last` | JSON : `camera`, `event_id`, `score`, `at_ms` | oui |
 
 Exemple de message `event` :
 

@@ -234,6 +234,8 @@ watch_seconds = 30
 
 # Webhooks: HTTP POST (JSON, picture in base64) on motion, recognized objects
 # and end of events. Also editable in the interface (webhooks.ui.toml wins).
+# With RUSTNVR_SECRET_KEY set, that file holds the addresses and tokens
+# encrypted; this one, written by hand, is never encrypted.
 # [[webhooks]]
 # name = "n8n"
 # url = "https://n8n.example.org/webhook/abc"
@@ -270,6 +272,9 @@ static_dir = "web/dist"
 # the port are redirected to https://.
 # tls_self_signed = true
 # tls_names = ["10.8.0.1", "nvr.maison.lan"]
+# Without any account nor password, RustNVR only answers to an IP address, a
+# local name (nas, nvr.local, .lan, .home, .internal) or a name of tls_names
+# (with or without HTTPS).
 # Behind a reverse proxy (Nginx Proxy Manager, Traefik, Caddy…): its address
 # or network. Failed logins then lock out the client the proxy names
 # (X-Forwarded-For), not everyone behind the proxy. Only list machines you

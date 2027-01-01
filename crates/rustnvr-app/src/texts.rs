@@ -1,8 +1,9 @@
 //! Texts RustNVR sends in its own language (`web.language`): the names of
 //! the Home Assistant entities, keys `homeAssistant.*` of the translation
 //! files of the interface, and those of the recognized objects
-//! (`objects.*`, `common.person`) they use. Those of `web/src/locales` are built in (see
-//! `build.rs`); a file added next to the configuration
+//! (`objects.*`, `common.person`) they use, and the messages of the
+//! notifications (`notifications.*`: Discord, ntfy, Telegram). Those of
+//! `web/src/locales` are built in (see `build.rs`); a file added next to the configuration
 //! (`<config folder>/lang/<code>.json`) wins over them, like in the
 //! interface. A text a language does not have is taken in English.
 
@@ -72,6 +73,82 @@ fn texts(lang_dir: Option<&Path>, code: &str) -> HashMap<String, String> {
     t
 }
 
+/// The texts of `language` (`None`: [`DEFAULT_LANGUAGE`]), English where it
+/// has none.
+fn completed(language: Option<&str>, lang_dir: Option<&Path>) -> HashMap<String, String> {
+    let code = language.unwrap_or(DEFAULT_LANGUAGE);
+    let mut t = texts(lang_dir, "en");
+    if code != "en" {
+        t.extend(texts(lang_dir, code));
+    }
+    t
+}
+
+/// Fixed parts of the storage problems, as the checks of the destinations
+/// write them, with the key of their translation.
+const STORAGE_PROBLEMS: [(&str, &str); 5] = [
+    ("n'est pas un dossier", "notifications.notAFolder"),
+    ("inaccessible :", "notifications.notReachable"),
+    (
+        "est sur le disque système : le partage réseau n'est pas monté",
+        "notifications.shareNotMounted",
+    ),
+    ("écriture impossible", "notifications.cannotWrite"),
+    (
+        "ne répond pas (partage réseau bloqué ?)",
+        "notifications.shareNotAnswering",
+    ),
+];
+
+/// The words of the notifications (Discord, ntfy, Telegram) in the language
+/// of RustNVR.
+#[derive(Debug, Default)]
+pub struct Words(Names);
+
+impl Words {
+    /// Those of `language` (`None`: [`DEFAULT_LANGUAGE`]), English where it
+    /// has none. Reads the disk: off the async runtime.
+    pub fn load(language: Option<&str>, lang_dir: Option<&Path>) -> Self {
+        Self(Names::new(completed(language, lang_dir), Vec::new()))
+    }
+
+    /// The text of `key`.
+    pub fn get(&self, key: &str) -> String {
+        self.0.get(key)
+    }
+
+    /// The text of `key` with its `{name}` replaced by their values.
+    pub fn fill(&self, key: &str, values: &[(&str, &str)]) -> String {
+        let mut text = self.get(key);
+        for (name, value) in values {
+            text = text.replace(&format!("{{{name}}}"), value);
+        }
+        text
+    }
+
+    /// Name of a recognized object (`car`), or of what a camera detects
+    /// itself (`vehicle`); the label itself when it has none.
+    pub fn object(&self, label: &str) -> String {
+        match label {
+            "vehicle" => self.get("homeAssistant.vehicle"),
+            "animal" => self.get("homeAssistant.animal"),
+            _ => self.0.object(label),
+        }
+    }
+
+    /// A storage problem in this language (the errors of the system stay as
+    /// they are).
+    pub fn problem(&self, problem: &str) -> String {
+        let mut text = problem.to_owned();
+        for (part, key) in STORAGE_PROBLEMS {
+            if text.contains(part) {
+                text = text.replace(part, &self.get(key));
+            }
+        }
+        text
+    }
+}
+
 /// The languages RustNVR has texts in: built in, or a file added.
 fn codes(lang_dir: Option<&Path>) -> Vec<String> {
     let mut codes: Vec<String> = LOCALES.iter().map(|(c, _)| (*c).to_owned()).collect();
@@ -102,11 +179,7 @@ pub fn known(code: &str, lang_dir: Option<&Path>) -> bool {
 /// language are accepted in commands. Reads the disk: off the async
 /// runtime.
 pub fn home_assistant_names(language: Option<&str>, lang_dir: Option<&Path>) -> Names {
-    let code = language.unwrap_or(DEFAULT_LANGUAGE);
-    let mut names = texts(lang_dir, "en");
-    if code != "en" {
-        names.extend(texts(lang_dir, code));
-    }
+    let names = completed(language, lang_dir);
     let mut accepted = Vec::new();
     for other in codes(lang_dir) {
         let t = texts(lang_dir, &other);
@@ -166,6 +239,31 @@ mod tests {
         // French stays French, a German file next to it.
         let fr = home_assistant_names(None, Some(dir.path()));
         assert_eq!(fr.get("homeAssistant.recordOff"), "Arrêté");
+    }
+
+    #[test]
+    fn storage_problems_are_translated() {
+        let missing = rustnvr_recorder::Destination {
+            id: "nas".into(),
+            name: "NAS".into(),
+            root: "/rustnvr-absent".into(),
+            require_mount: false,
+        }
+        .problem()
+        .expect("a missing folder");
+        let en = Words::load(Some("en"), None);
+        let text = en.problem(&missing);
+        assert!(
+            text.starts_with("/rustnvr-absent cannot be reached: "),
+            "{text}"
+        );
+        assert_eq!(Words::load(None, None).problem(&missing), missing);
+        // Every fixed part is the French text itself.
+        let fr = Words::load(None, None);
+        for (part, key) in STORAGE_PROBLEMS {
+            assert_eq!(fr.get(key), part);
+            assert_ne!(en.get(key), part);
+        }
     }
 
     #[test]

@@ -42,7 +42,24 @@ est refusée (403). 5 échecs de connexion en 15 min depuis une adresse, ou 20
 sur un compte, bloquent les essais 15 min (429) : page de connexion et
 identifiants Basic sur toute route, `/auth/status` compris (qui répond alors
 `user: null`). Des identifiants Basic envoyés avec une session valide ne sont
-pas vérifiés et ne changent pas ce compte. Au démarrage, si la base n'a aucun compte et
+pas vérifiés et ne changent pas ce compte. Un essai de connexion est compté
+avant d'être vérifié, sur l'adresse et sur le compte : de ceux envoyés tous à
+la fois, 5 au plus sont vérifiés, les autres reçoivent 429, même justes (les
+envoyer l'un après l'autre). Un essai coupé par le client reste compté. Une
+réponse `totp_required` (bon mot de passe, code pas encore donné) ou une base
+indisponible ne comptent pas comme un échec, et n'effacent pas les précédents.
+Des requêtes Basic justes peuvent partir ensemble : aucune n'est refusée parce
+que d'autres sont en cours de vérification. Leur compteur est relu juste avant
+chaque vérification (4 à la fois) : au pire, 3 essais faux de plus que la
+limite sont vérifiés. Les routes d'un compte connecté qui
+redemandent un secret sont limitées aussi, avec la même réponse
+(429 `too_many_attempts`) : 5 mots de passe faux en 15 min
+(`PUT /auth/password` et `POST /auth/totp/disable`, ensemble), 5 codes faux
+(`POST /auth/totp/enable`, comptés à part). Ces échecs se comptent par session
+(connexion par cookie), séparément de ceux de la page de connexion : une
+session volée ne bloque ni la connexion du titulaire, ni son changement de mot
+de passe depuis une nouvelle session. Les essais simultanés sont comptés avant
+d'être vérifiés ; une bonne réponse n'efface que son propre compteur. Au démarrage, si la base n'a aucun compte et
 que `web.username` / mot de passe sont configurés, ce compte est créé comme
 administrateur. Sans compte ni `web.username`, l'accès est libre (et
 l'interface propose de créer le premier administrateur) ; le serveur écoute
@@ -61,7 +78,8 @@ fois), ou l'un de ses 10 codes de secours (`xxxx-xxxx`, un usage chacun).
 `401 bad_code` (compté comme un échec de connexion) s'il est faux ou déjà
 utilisé. HTTP Basic avec le mot de passe est refusé pour ce compte (401) :
 un script passe par un jeton. `rustnvr reset-password` désactive aussi la
-double authentification du compte (téléphone perdu).
+double authentification du compte (téléphone perdu), et révoque ses jetons
+d'API sauf avec `--keep-tokens`.
 
 **Jetons d'API.** Un jeton (`rnvr_` suivi de 43 caractères) se connecte
 comme son compte : en-tête `Authorization: Bearer rnvr_…`, ou comme mot de
@@ -69,25 +87,34 @@ passe de HTTP Basic avec le nom du compte. Seul son SHA-256 est gardé ; sa
 dernière utilisation est notée (à la minute près). Un jeton en lecture seule
 ne modifie rien (403, comme un lecteur), même pour un administrateur. Aucun
 jeton n'accède à `/auth/…` ni à `/users…` (403) : il ne gère ni comptes, ni
-mots de passe, ni double authentification, ni jetons.
+mots de passe, ni double authentification, ni jetons. Aucun jeton n'accède non
+plus à `/backup…` ni à `POST /updates/install` (403). Un nouveau mot de passe
+(`PUT /auth/password`, ou `password` dans `PUT /users/{nom}`) révoque tous les
+jetons du compte, et d'aucun autre, sauf avec `"revoke_tokens": false`
+(absent : `true`) ; sans nouveau mot de passe, `revoke_tokens` est sans effet.
+
+**Connexions longues.** Le direct (WebSocket et WebRTC), `/ws` et
+`/cameras/{id}/talk/ws` se ferment en quelques secondes quand ce qui les a
+ouvertes n'est plus valable : déconnexion, session finie, jeton révoqué, mot
+de passe changé, compte supprimé, caméra retirée au compte.
 
 | Route | Accès | Rôle |
 |---|---|---|
 | `GET /auth/status` | public | `{ "required", "accounts", "setup", "user": { "username", "role", "cameras", "read_only" } \| null }` (`cameras` : caméras visibles, `null` = toutes ; `read_only` : jeton en lecture seule) |
 | `POST /auth/login` | public | `{ "username", "password", "code"? }` → utilisateur + cookie ; 401 `bad_credentials`, `totp_required` ou `bad_code` ; 429 |
 | `POST /auth/logout` | session | 204, cookie effacé |
-| `POST /auth/setup` | public, sans aucun compte | crée le premier administrateur et ouvre sa session ; 409 ensuite |
-| `PUT /auth/password` | session | `{ "current", "new" }` (8 caractères min.) ; ferme les sessions du compte |
+| `POST /auth/setup` | public, sans aucun compte (par une adresse IP, un nom local, un nom de `web.tls_names` ou un proxy de `web.trusted_proxies` ; sinon 403, comme toute l'API tant qu'il n'y a pas de compte) | crée le premier administrateur et ouvre sa session ; 409 ensuite |
+| `PUT /auth/password` | session | `{ "current", "new", "revoke_tokens"? }` (8 caractères min.) ; ferme les sessions du compte et révoque ses jetons d'API, sauf avec `revoke_tokens` à `false` (vrai par défaut) ; 403 si le mot de passe actuel est faux, 429 après 5 |
 | `GET /auth/totp` | session | `{ "enabled", "recovery_codes_left" }` |
 | `POST /auth/totp/setup` | session | nouveau secret, actif seulement après `enable` (10 min pour le confirmer) : `{ "secret", "uri" (otpauth://), "qr_svg" }` ; 400 si déjà actif |
-| `POST /auth/totp/enable` | session | `{ "code" }` (premier code de l'application) → `{ "recovery_codes": [10] }`, donnés une seule fois ; 400 si le code est faux |
-| `POST /auth/totp/disable` | session | `{ "password" }` → 204 ; 403 si le mot de passe est faux |
+| `POST /auth/totp/enable` | session | `{ "code" }` (premier code de l'application) → `{ "recovery_codes": [10] }`, donnés une seule fois ; 400 si le code est faux, 429 après 5 |
+| `POST /auth/totp/disable` | session | `{ "password" }` → 204 ; 403 si le mot de passe est faux, 429 après 5 |
 | `GET /auth/tokens` | session | `[{ "id", "name", "read_only", "created_ms", "last_used_ms" \| null }]`, du plus récent au plus ancien, sans le jeton |
 | `POST /auth/tokens` | session | `{ "name" (1 à 60 caractères), "read_only"? }` → le jeton créé, avec `"token"` (seule fois où il est donné) ; 50 par compte |
 | `DELETE /auth/tokens/{id}` | session | révoque un jeton du compte ; 404 sinon |
 | `DELETE /users/{nom}/totp` | admin | retire la double authentification d'un compte (téléphone et codes de secours perdus) |
 | `GET /users` · `POST /users` | admin | `[{ "username", "role", "created_ms", "cameras", "totp", "talk" }]` ; corps `{ "username", "password", "role", "cameras"?, "talk"? }` |
-| `PUT /users/{nom}` · `DELETE /users/{nom}` | admin | `{ "password"?, "role"?, "cameras"?, "talk"? }` ; `talk` (lecteur, *après la 2026.12.02*) : droit de parler par les caméras, lu au début de chaque prise de parole (faux par défaut ; un administrateur peut toujours) ; mot de passe ou rôle changé : ferme ses sessions ; `cameras` (lecteur) : liste d'identifiants existants, ou `null` pour toutes (400 pour une caméra inconnue), appliqué tout de suite ; 409 pour le dernier administrateur |
+| `PUT /users/{nom}` · `DELETE /users/{nom}` | admin | `{ "password"?, "revoke_tokens"?, "role"?, "cameras"?, "talk"? }` ; `talk` (lecteur, *après la 2026.12.02*) : droit de parler par les caméras, lu au début de chaque prise de parole (faux par défaut ; un administrateur peut toujours) ; mot de passe ou rôle changé : ferme ses sessions ; mot de passe changé : révoque aussi ses jetons d'API, sauf avec `revoke_tokens` à `false` ; `cameras` (lecteur) : liste d'identifiants existants, ou `null` pour toutes (400 pour une caméra inconnue), appliqué tout de suite ; 409 pour le dernier administrateur |
 | `GET /usage?period=1h\|24h\|7d` | session | consommation au fil du temps (`capabilities.usage`, avec la base), voir plus bas |
 | `GET /audit?before=&limit=&action=` | admin | journal d'activité, du plus récent au plus ancien : `[{ "id", "at_ms", "username" \| null, "client", "action", "status" }]` ; `limit` 100 par défaut, 500 au plus ; `before` : `id` de la dernière ligne reçue, pour la page suivante ; `action` : seulement les lignes dont l'action commence par ce texte (`mcp:` pour les outils MCP) |
 
@@ -146,7 +173,10 @@ inconnue sous `/api/v1` renvoie toujours un 404 JSON (jamais l'interface).
 `401` sans corps JSON, avec `WWW-Authenticate: Basic realm="RustNVR"`.
 
 **En-têtes de sécurité** sur toutes les réponses : `X-Content-Type-Options:
-nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`.
+nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`. Seule
+la page de l'interface (`index.html`, toutes ses adresses) a `X-Frame-Options:
+SAMEORIGIN` et `frame-ancestors 'self'` : le mode « Bureau » l'affiche dans ses
+propres fenêtres, un autre site ne le peut pas.
 
 **Ingress Home Assistant.** Une requête avec `X-Ingress-Path:
 /api/hassio_ingress/<jeton>` (chemin simple : `/segment/…`, caractères
@@ -251,7 +281,7 @@ détection de mouvement est possible (base de données et FFmpeg).
 ```json
 { "version": "0.1.0", "started_at_ms": 1793558385019, "uptime_seconds": 42,
   "auth_enabled": false, "user": null,
-  "cpu_percent": 8.1, "cpu_history": [7.9, 8.4, 8.1],
+  "cpu_percent": 8.1, "cpu_history": [7.9, 8.4, 8.1], "cores": 4,
   "memory_total_bytes": 8255049728, "memory_used_bytes": 836222976,
   "process_cpu_percent": 1.2, "process_rss_bytes": 13631488,
   "service_cpu_percent": 14.8, "service_memory_bytes": 169869312,
@@ -320,7 +350,9 @@ au journal ; l'interface le notifie (cloche) et le signale dans la barre du
 haut.
 
 `cpu_percent` : machine, tous cœurs ; `memory_*` : machine (sous Docker, la
-machine hôte). `process_*` : le programme RustNVR seul, CPU en % d'un cœur.
+machine hôte). `cores` : cœurs que RustNVR peut utiliser ; diviser par ce
+nombre un CPU en % d'un cœur donne sa part du processeur entier.
+`process_*` : le programme RustNVR seul, CPU en % d'un cœur.
 `service_*` : RustNVR avec les FFmpeg qu'il lance, CPU en % d'un cœur ; lu
 dans le cgroup v2 quand il ne contient que RustNVR et ses processus
 (`service_scope` `container` : mêmes chiffres que `docker stats`, mémoire =
@@ -385,9 +417,11 @@ pas l'image et `running` reste faux), hors des plages de sa programmation en ce 
 `PUT /detection/pause`), images en cours d'analyse, événement en cours,
 dernière erreur du décodeur, et ce qui ne va pas dans l'image alors que le
 flux arrive : `"frozen"` (la même image depuis 5 min), `"covered"` (devenue
-d'un coup uniforme depuis 1 min : objectif couvert, lumière éteinte) ou
-`null`. Vu par la détection pendant qu'elle tourne, sauf avec
-`no_picture_check` (voir `/cameras/{id}/motion`).
+d'un coup uniforme depuis 1 min : objectif couvert, lumière éteinte),
+`"moved"` (toute la vue a changé de structure et le reste : la caméra semble
+déplacée, et non un simple changement de lumière) ou `null`. Vu par la
+détection pendant qu'elle tourne, sauf avec `no_picture_check` (voir
+`/cameras/{id}/motion`).
 
 `managed` vaut `true` pour une caméra ajoutée depuis l'interface (stockée dans
 `cameras.ui.toml`) ; `edit` donne alors ses réglages modifiables
@@ -448,7 +482,8 @@ propres réglages sur un écran (favori d'une tablette).
 ### `GET /api/v1/journeys/settings` · `PUT /api/v1/journeys/settings` · `GET /api/v1/journeys/{id}`
 
 Trajets entre caméras (`capabilities.journeys`, 503 sans base de données).
-Les flèches disent quelle caméra peut suivre quelle autre :
+Les flèches disent quelle caméra peut suivre quelle autre (un compte limité à
+certaines caméras ne reçoit que les flèches entre elles) :
 
 ```json
 { "links": [
@@ -537,7 +572,19 @@ d'un autre site ne peut pas les déclencher sans contrôle CORS préalable).
   `recording.post_roll_seconds` après), ce qui suppose la détection activée
   pour la caméra. Renvoyé aussi dans `GET /cameras`.
 - `PUT` remplace les réglages et redémarre la caméra (`id` dans l'URL) ;
-  `password` absent ou `null` **conserve** le mot de passe enregistré.
+  `password` absent ou `null` **conserve** le mot de passe enregistré, mais
+  seulement si l'adresse du flux (hôte:port) et l'utilisateur ne changent pas.
+  Si l'hôte ou l'utilisateur change et qu'aucun mot de passe n'est fourni, la
+  requête est **refusée (400)** (le mot de passe n'est ni réutilisé ni
+  silencieusement abandonné : il doit être ressaisi ; au niveau de l'API,
+  `password: ""` vaut « aucun mot de passe » — l'interface, elle, propose de
+  ressaisir le mot de passe ou d'effacer l'utilisateur). Le flux secondaire
+  qui emprunte le mot de passe du flux principal ne provoque pas d'erreur :
+  à adresse ou utilisateur différents, il n'a simplement aucun mot de passe.
+  Un mot de passe ONVIF réglé à la main (sans champ dans l'interface), envoyé
+  à l'**hôte** du flux principal quand `onvif.url` est absent, est abandonné
+  si cet hôte change — quel que soit le port — (journalisé sans l'adresse)
+  plutôt qu'envoyé au nouvel hôte.
 - `onvif_port` : port du service ONVIF de la caméra, pour le pilotage PTZ
   (`null` ou absent : aucun). Il est joint sur l'adresse du flux principal,
   avec ses identifiants ; une adresse ou un utilisateur ONVIF réglés à la main
@@ -958,9 +1005,18 @@ avec la réponse SDP du serveur.
 - `stream=main|sub` : comme pour `/live` ;
 - son : envoyé en Opus quand l'offre contient une piste audio et que le son de
   la caméra est de l'Opus (G.711 converti) ; l'AAC ne passe pas en WebRTC ;
-- caméra H.265 : la vidéo passe par la conversion H.264 (`live.transcode`),
-  car les navigateurs ne reçoivent pas le H.265 en WebRTC ; 503 si la
-  conversion est désactivée ;
+- caméra H.265 : envoi direct si l’offre accepte le profil Main, le palier
+  Main et le niveau de la caméra (jusqu’à 6.0) et si VPS/SPS/PPS sont disponibles.
+  Sinon, ou avec `transcode=h264`, conversion H.264 (503 si désactivée).
+  Le type de charge et le niveau retenus dans la réponse SDP sont vérifiés avant
+  l’envoi. Si les paramètres de la caméra deviennent incompatibles, la session
+  est fermée avant l’envoi de la première image incompatible. Le client doit
+  alors renégocier. Les caméras H.264 restent en envoi direct ;
+- une ligne vidéo de port zéro reste recevable si son MID figure dans le
+  groupe BUNDLE (`max-bundle`) ;
+- sans piste vidéo compatible en émission, la réponse est 400. La limite de
+  8 spectateurs s’applique au flux choisi (direct ou converti), avec une
+  réponse 503 si elle est atteinte ;
 - candidats ICE « host » uniquement (pas de STUN/TURN) : l'adresse locale par
   laquelle le serveur joint le client, une socket UDP à port éphémère par
   spectateur. Le navigateur doit pouvoir joindre le serveur en UDP (réseau
@@ -978,6 +1034,14 @@ le DESCRIBE porte `Require: www.onvif.org/ver20/backchannel`. RustNVR ouvre
 pour cela une connexion RTSP à lui, séparée de l'enregistrement (DESCRIBE,
 SETUP de cette piste en TCP, PLAY sur une seule connexion), et y envoie du
 G.711 (µ-law ou A-law, 8 kHz) en paquets RTP de 20 ms.
+
+Une caméra Reolink qui n'annonce pas cette piste mais a un haut-parleur
+(E1 Pro) est essayée ensuite avec le protocole de Reolink : port TCP 9000 de
+la caméra, mêmes identifiants que le flux RTSP, son en IMA ADPCM. `codec`
+vaut alors `ADPCM (Reolink)`. Une caméra qui répond `audioTalk` = 0 (RLC-410,
+qui n'a qu'un micro) n'a pas de haut-parleur : `available` est faux.
+Seulement pour le premier canal (pas derrière un enregistreur Reolink) ;
+jamais quand la caméra est injoignable ou refuse le mot de passe en RTSP.
 
 `GET /cameras/{id}/talk` :
 
@@ -998,7 +1062,8 @@ G.711 (µ-law ou A-law, 8 kHz) en paquets RTP de 20 ms.
 
 `GET /cameras/{id}/talk/ws` (WebSocket) : le client envoie des messages
 binaires d'échantillons 16 bits little-endian, mono, à 8 kHz (de préférence
-par 20 ms) ; le serveur répond le texte `{"type":"ready","codec":"G.711 µ-law"}`
+par 20 ms, 64 Kio au plus par message : au-delà, la connexion est coupée) ;
+le serveur répond le texte `{"type":"ready","codec":"G.711 µ-law"}`
 quand la caméra a accepté, puis transmet. Une personne à la fois par caméra.
 Le serveur ferme avec une raison quand la caméra refuse ou coupe, après 30 s
 sans son, ou à l'arrêt de RustNVR. Erreurs avant la connexion : 403 (pas le
@@ -1133,7 +1198,12 @@ stockage sont supprimés (toutes caméras).
 `"remote": { "type": "s3", "endpoint", "region", "bucket", "prefix",
 "access_key_id", "secret_access_key" }` ou `{ "type": "sftp", "host", "port",
 "username", "password" | "private_key", "remote_dir", "host_key" }` ; un secret
-absent est conservé. `path` est alors le dossier d'attente local
+absent est conservé seulement si l'adresse ne change pas (même endpoint, région,
+compartiment et clé d'accès pour S3 ; même hôte, port et utilisateur pour SFTP) :
+si l'adresse change sans secret fourni, la requête est **refusée (400)** (le
+secret n'est ni réutilisé ni abandonné en silence : il doit être renvoyé) plutôt
+que d'envoyer le secret enregistré à la nouvelle adresse. `path` est alors le
+dossier d'attente local
 (`<data_dir>/outbox/<id>` s'il est vide). Les réponses donnent `remote` sans
 aucun secret (`has_secret`, `has_password`) et `upload` : `{ "pending",
 "uploaded", "uploaded_bytes", "last_upload_ms", "error", "host_key" }`. Les
@@ -1300,10 +1370,18 @@ voir `docs/MQTT.md`), lus au démarrage et après chaque changement.
 Adresses appelées (HTTP POST) sur les événements : en JSON, ou en message
 Discord, notification ntfy ou message Telegram.
 Réservé aux administrateurs, lecture comprise (les adresses portent souvent un
-jeton). Avec un jeton d'API en lecture seule, `GET` masque les secrets :
-`url` garde seulement le schéma et l'hôte (`https://discord.com/•••`), `token`
+jeton). Avec un jeton d'API, même complet, les réponses de `GET` et `PUT`
+masquent les secrets : `url` garde seulement le schéma et l'hôte (`https://discord.com/•••`), `token`
 vaut `•••` et `kind` est toujours donné. Écrits dans `webhooks.ui.toml` (0600), qui remplace `[[webhooks]]` de
 `config.toml` ; appliqués sans redémarrage. 20 au plus.
+Avec une clé (`RUSTNVR_SECRET_KEY` ou `RUSTNVR_SECRET_KEY_FILE`), l'adresse
+(`url`) et `token` y sont chiffrés ; l'API les donne en clair à un
+administrateur connecté par sa session ou son mot de passe.
+
+`PUT` et `/test` acceptent une `url` ou un `token` masqués, tels que lus : la
+valeur enregistrée est gardée si l'adresse, le protocole et le `kind` sont ceux
+d'un webhook enregistré (le nom départage ceux d'un même serveur). Sinon 400 :
+un secret enregistré ne part jamais vers une autre adresse.
 
 ```json
 [{ "name": "n8n", "url": "https://n8n.maison/webhook/abc", "kind": "json", "enabled": true,
@@ -1350,9 +1428,16 @@ vaut `•••` et `kind` est toujours donné. Écrits dans `webhooks.ui.toml` 
   `"type": "description"`, `event.description`, et en `image` **l'image
   envoyée au modèle** (sans cadres) ; sur Discord, ntfy et Telegram, titre
   « Description · {camera} » et la phrase ; filtré par `cameras` et
-  `objects`). `camera` annonce aussi l'image figée ou masquée d'une
-  caméra dont le flux arrive encore (corps `"type": "picture"`). Par défaut
-  `motion` et `objects`.
+  `objects`), et `face` (après la 2027.01.01 : la reconnaissance de visages
+  en direct a conclu un événement — une personne connue ou un visage
+  inconnu ; corps `{ "type": "face", "camera", "camera_name", "face": {
+  "person" (nom ou `null`), "unknown" (booléen), "event_id", "score", "at_ms"
+  }, "rustnvr" }` ; sur Discord, ntfy et Telegram, titre « 👤 {personne} ·
+  {camera} » et variables `camera`, `personne`, `score`, `heure`, `date` ;
+  filtré par `cameras`, pas par `objects` ; honore l'interrupteur
+  « Notifications » de la caméra). `camera` annonce aussi l'image figée ou
+  masquée d'une caméra dont le flux arrive encore (corps `"type":
+  "picture"`). Par défaut `motion` et `objects`.
 - `messages` (facultatif, Discord, ntfy et Telegram ; le JSON ne change
   jamais) : par type d'appel, `{ "title", "text", "priority", "silent" }`,
   par exemple `"messages": { "objects": { "title": "{objet} devant
@@ -1383,7 +1468,19 @@ vaut `•••` et `kind` est toujours donné. Écrits dans `webhooks.ui.toml` 
   plus, son AAC, masques de confidentialité incrustés, 9 Mo au plus (sinon pas
   envoyé). Discord : pièce jointe `evenement.mp4` ; ntfy : pièce jointe ;
   Telegram : `sendVideo`. Une vidéo à la fois est convertie. Pas de vidéo pour
-  le JSON de RustNVR.
+  le JSON de RustNVR. `messages.clip` choisit son message (variables d'un
+  événement, `{heure}` et `{date}` à son début) ; sans lui, elle est sans son
+  comme les messages `objects`. Un webhook appelé pour `objects` sans `motion`
+  n'a pas de vidéo d'un événement sans objet reconnu.
+- `clip_only` (facultatif, `false` par défaut, après la 2026.12.02 ; sans
+  effet sans `clip`) : la vidéo seule, sans les appels `motion`, `objects` et
+  `end` de l'événement. Si elle ne peut pas être faite ou envoyée, le message
+  `objects` (ou `motion`) part à sa place, avec l'image si `image`. Les autres
+  appels (passages, description, pannes) ne changent pas.
+- Langue des messages Discord, ntfy et Telegram (après la 2026.12.02) : celle
+  de RustNVR (`PUT /settings/language` ; français si elle n'est pas choisie),
+  `{etat}`, `{sens}`, `{objet}` et `{date}` compris ; les exemples ci-dessous
+  sont en français. Le JSON est le même dans toutes les langues.
 - `journeys` (facultatif, `false` par défaut) : regroupe les trajets entre
   caméras (`/journeys/settings`). La première caméra d'un trajet est appelée
   comme d'habitude ; les suivantes ne le sont plus (ni `motion` arrivé
@@ -1433,9 +1530,10 @@ vaut `•••` et `kind` est toujours donné. Écrits dans `webhooks.ui.toml` 
   « Erreur d'enregistrement · Garage » avec l'erreur, puis « Enregistrement
   rétabli · Garage ».
   De l'image d'une caméra : `{ "type": "picture", "camera", "camera_name",
-  "picture": { "ok", "problem": "frozen" | "covered" | null, "at_ms" },
-  "rustnvr" }`. Discord : « Image figée · Garage » ou « Image masquée ·
-  Garage », puis « Image rétablie · Garage » ; message personnalisé : celui
+  "picture": { "ok", "problem": "frozen" | "covered" | "moved" | null,
+  "at_ms" }, "rustnvr" }`. Discord : « Image figée · Garage », « Image
+  masquée · Garage » ou « Caméra déplacée · Garage », puis « Image rétablie ·
+  Garage » ; message personnalisé : celui
   de `camera`, `{etat}` valant « figée », « masquée » ou « rétablie ».
   De l'IA : `{ "type": "ai", "ai": { "ok", "at_ms", "error", "failures",
   "failed_ms" }, "rustnvr" }` (`ok` : `false` à la panne, avec l'erreur et
@@ -1479,6 +1577,11 @@ vaut `•••` et `kind` est toujours donné. Écrits dans `webhooks.ui.toml` 
   donne une (champ `message` d'une réponse JSON, `description` pour
   Telegram, `error` pour ntfy, ou début du texte, 160 caractères au plus) :
   `"réponse 400 : Cannot send an empty message"`.
+- Une redirection (3xx) n'est jamais suivie : c'est un échec, qui demande
+  d'indiquer l'adresse finale (souvent `https://` au lieu de `http://`).
+  Le message donne au plus le protocole et l'hôte de l'adresse proposée :
+  `"réponse 308 : ce webhook redirige vers une autre adresse
+  (https://n8n.maison), que RustNVR ne suit pas ; …"`.
 - Chaque webhook a sa propre file (50 appels) et son propre envoi : une
   adresse lente ou injoignable ne retarde ni RustNVR ni les autres. Délai de
   10 s, un nouvel essai après 5 s, puis un avertissement dans le journal avec
@@ -1490,7 +1593,7 @@ vaut `•••` et `kind` est toujours donné. Écrits dans `webhooks.ui.toml` 
 ### `POST /api/v1/backup` · `POST /api/v1/backup/inspect` · `POST /api/v1/backup/restore`
 
 Sauvegarde de la configuration, réservée aux administrateurs (elle contient
-tous les mots de passe). Contenu : le fichier de configuration, les fichiers
+tous les mots de passe) et refusée aux jetons d'API, même complets (403). Contenu : le fichier de configuration, les fichiers
 écrits par l'interface (`cameras.ui.toml`, `storage.ui.toml`,
 `settings.ui.toml`, `mqtt.ui.toml`, `ai.ui.toml`, `webhooks.ui.toml`,
 `updates.ui.toml`, `backup.ui.toml`), les réglages de détection de chaque caméra (zones,
@@ -1516,7 +1619,9 @@ sauvegarde plus ancienne s'ouvre toujours (sans ces deux réglages).
   nom dans `<data_dir>/models` est pris là (Docker `/data/…` → LXC
   `/var/lib/rustnvr/…`). `config.toml` est propre à chaque installation
   (dossiers, port) : l'interface ne le coche pas d'office.
-  400 : phrase incorrecte, fichier abîmé ou pas une sauvegarde.
+  400 : phrase incorrecte, fichier abîmé ou pas une sauvegarde. Taille : 32
+  Mio au plus (400 ou 413 au-delà), aussi pour `restore` ; `POST /backup`
+  refuse (400) de faire une sauvegarde plus grosse.
 - `POST /backup/restore` `{ "data", "passphrase", "files": ["webhooks.ui.toml"],
   "motion": true }` : écrit les fichiers choisis (de façon atomique, 0600)
   après avoir vérifié que la configuration résultante se charge et, si
@@ -1599,8 +1704,10 @@ autre (`[updates] repository`, Gitea, Forgejo ou GitHub) ; `repository` vaut
 - `can_install` : une mise à jour peut être demandée d'ici (service systemd
   installé par `install.sh`, avec son unité `rustnvr-update.path` ; jamais
   sous Docker).
-- `POST /install` (administrateur) : `{ "version": "v2026.12.01" }` (une
-  étiquette `v` suivie de trois nombres, 400 sinon) → 202 et l'état. RustNVR,
+- `POST /install` (administrateur, jamais un jeton d'API) :
+  `{ "version": "v2026.12.01" }` (une étiquette `v` suivie de trois nombres,
+  pas plus ancienne que la version installée, 400 sinon ; `rustnvr-update` le
+  vérifie aussi) → 202 et l'état. RustNVR,
   qui tourne sans droits root, écrit seulement cette version dans
   `/var/lib/rustnvr/update-request` ; l'unité root `rustnvr-update.path` lance
   alors `rustnvr-update --from-request`, qui ne lit que l'étiquette, télécharge
@@ -1681,9 +1788,32 @@ rien enregistrer**, en lui faisant analyser une mire 320×240 intégrée au
 programme (délai 30 s, le premier appel pouvant charger le modèle).
 Réponse : `{ "ok": true, "ms": 950, "device": "CPU", "error": null }`, ou
 `ok: false` avec la raison en français et ce qu'il faut vérifier (serveur
-injoignable, autre chose qu'un serveur de reconnaissance sur ce port, 404 sans
-module de détection, détection en échec, délai dépassé, variable de clé
-d'API absente). 400 si l'adresse ne commence pas par `http://` ou `https://`.
+injoignable, autre chose qu'un serveur de reconnaissance sur ce port,
+redirection (jamais suivie), 404 sans module de détection, détection en échec,
+délai dépassé, variable de clé d'API absente ou **non autorisée**). 400 si
+l'adresse ne commence pas par `http://` ou `https://`.
+
+**Variables d'environnement nommées depuis l'API.** Un nom d'`api_key_env`
+reçu par l'API (`/ai/probe`, `PUT /ai`, `/ai/vision/models`) est accepté
+seulement s'il commence par `RUSTNVR_AI_` et n'utilise que des majuscules, des
+chiffres et `_`, **ou** s'il est identique à celui déjà enregistré pour le
+même service à la même adresse (un nom hérité continue donc de fonctionner
+tant que l'adresse ne change pas ; en changer impose un nom conforme). Les
+variables propres au serveur (`RUSTNVR_SECRET_KEY`, `RUSTNVR_SECRET_KEY_FILE`,
+`RUSTNVR_TOKEN`) sont toujours refusées. Le nom est refusé avec une erreur,
+sans que sa valeur soit lue, ce qui empêche de faire lire au serveur une
+variable quelconque pour en envoyer la valeur à une adresse choisie par
+l'appelant. `config.toml`, fichier de confiance, n'est pas concerné : les
+installations existantes démarrent sans changement.
+
+De même pour un point de stockage distant (`POST`/`PUT /storage/destinations`) :
+`secret_access_key_env` (S3) et `password_env` (SFTP) ne sont acceptés par
+l'API que s'ils sont identiques à ceux du point de stockage déjà enregistré
+(même type et même adresse) ; sinon il faut donner le secret directement, ou
+nommer la variable dans `config.toml`.
+
+`GET /ai` est réservé aux administrateurs (403 pour un lecteur) : plaques
+connues, adresse du serveur.
 
 Réglages de la reconnaissance d'objets (section `[ai]`), modifiables depuis
 l'interface et appliqués sans redémarrage :
@@ -1703,6 +1833,8 @@ l'interface et appliqués sans redémarrage :
               "path": "/var/lib/rustnvr/recordings/.rustnvr/models/yolox_nano.onnx", "downloaded": false }],
   "plate_models": [{ "id": "plate_detector", "name": "Plaques : détecteur YOLOv9-t 384", "bytes": 7771218, "…": "…" },
                    { "id": "plate_reader", "name": "Plaques : lecteur CCT-S v2", "bytes": 5262230, "…": "…" }],
+  "face_models": [{ "id": "face_detector", "name": "Visages : détecteur YuNet", "bytes": 232589, "license": "BSD-3-Clause (YuNet / libfacedetection)", "…": "…" },
+                  { "id": "face_recognizer", "name": "Visages : empreinte SFace", "bytes": 38696353, "license": "Apache-2.0 (OpenCV Zoo)", "…": "…" }],
   "edgetpu_available": true,
   "edgetpu_models": [{ "id": "ssdlite_mobiledet_edgetpu", "name": "SSDLite MobileDet (Coral)", "bytes": 5371304, "…": "…" }],
   "edgetpu_runtime": "TensorFlow Lite 2.17.1 (/usr/local/lib/rustnvr/libtensorflowlite_c.so), libedgetpu … (/usr/local/lib/rustnvr/libedgetpu.so.1)",
@@ -1720,6 +1852,12 @@ l'interface et appliqués sans redémarrage :
   elle filme en vision nocturne (`night` de la caméra) ; les heures servent
   tant que ce n'est pas encore mesuré, et pour le rejeu sur les images
   gardées.
+- `faces` (facultatif, `false` par défaut) : reconnaissance **en direct** des
+  visages enrôlés sur les images d'événements avec la reconnaissance intégrée
+  (YuNet + SFace). Quand elle est active et qu'une personne est reconnue,
+  l'événement reçoit `person` / `person_score` (voir `GET /events`). Sans
+  effet si les modèles de visages sont absents ou si personne n'est enrôlé.
+  Donnée biométrique : opt-in.
 - Fournisseur `onnx` : `accelerator` facultatif, `auto` (défaut : puce
   graphique Intel si possible, sinon processeur), `cpu` ou `openvino` ;
   absent des réglages renvoyés quand il vaut `auto`.
@@ -1789,6 +1927,10 @@ l'interface et appliqués sans redémarrage :
   bon fichier est déjà là. 404 pour un modèle inconnu, 500 avec la raison si le
   téléchargement échoue (pas d'accès à Internet, empreinte inattendue). Le
   modèle n'est utilisé qu'après un `PUT /ai` avec son `path`.
+- Visages (reconnaissance intégrée, #47) : `face_models`, les deux modèles de
+  `crate` `faces` (détecteur YuNet, puis empreinte SFace), à télécharger tous
+  les deux par `POST /ai/models/{id}` (`face_detector`, `face_recognizer`,
+  comme `models`) ; le scan de `POST /ai/faces/scan` les exige.
 - Google Coral : `edgetpu_available` (fonction `edgetpu` compilée),
   `edgetpu_models` (modèles à télécharger par `POST /ai/models/{id}`, comme
   `models`), `edgetpu_runtime` (TensorFlow Lite et libedgetpu chargés, versions
@@ -1900,6 +2042,74 @@ Images gardées par `keep_pictures` et rejeu de la reconnaissance dessus.
   qui comptent (`kept`) diffèrent de l'époque. Avec `plates`, `found` porte
   la plaque des véhicules (`plate`, `plate_owner`), lue sur l'image gardée.
   400 si aucun fournisseur n'est actif.
+
+### `POST /api/v1/ai/faces/scan`
+
+Reconnaissance de visages intégrée (YuNet + SFace, hors ligne). Parcourt les
+images gardées d'une période, y détecte les visages et regroupe ceux qui se
+ressemblent, sans nommer personne (l'utilisateur nomme ensuite les groupes).
+
+- `POST /ai/faces/scan`
+  `{ "camera"?, "from_ms"?, "to_ms"?, "similarity"?, "min_score"?, "min_face"? }`
+  (administrateur) : `camera` absent ou `null` = toutes les caméras ; `from_ms`
+  absent = depuis la plus ancienne ; `to_ms` absent = maintenant. Les trois
+  derniers réglages (tous optionnels, bornés par le serveur) ajustent le
+  regroupement et la qualité : `similarity` (similarité cosinus à partir de
+  laquelle deux visages sont regroupés ; défaut ~0,363), `min_score` (confiance
+  minimale de détection ; défaut ~0,7) et `min_face` (côté minimal du visage en
+  fraction du petit côté de l'image ; défaut ~0,04). Les visages sont regroupés
+  par lien simple (composantes connexes du graphe des similarités, sans
+  centroïde). Réponse
+  `{ "pictures", "faces", "truncated", "groups": [{ "representative": {…},
+  "faces": [{ "camera", "day", "file", "at_ms", "bbox": [x0, y0, x1, y1],
+  "score" }] }] }`. `bbox` en fractions de l'image ; `pictures` et `faces` sont
+  les nombres examinés ; `truncated` : le scan s'est arrêté à sa limite. 400 si
+  les modèles (`yunet.onnx`, `sface.onnx`) sont absents du dossier de données,
+  ou si le binaire a été compilé sans la fonctionnalité `onnx`.
+
+### Personnes enrôlées · `GET/POST /ai/faces/people` · `GET/PUT/DELETE /ai/faces/people/{id}` · `DELETE /ai/faces/faces/{id}` · `GET /ai/faces/thumb/{id}`
+
+Base des personnes de la reconnaissance de visages (administrateurs ; données
+biométriques, donc réservées aux administrateurs même en lecture). Les
+vignettes de référence sont des fichiers sous `<enregistrements>/.faces/`.
+
+Un jeton d'API en lecture seule est refusé (403) sur toutes ces routes, même
+celui d'un administrateur.
+
+- `GET /ai/faces/people` : `[{ "id", "name", "created_ms", "faces", "thumbnail"? }]`,
+  la plus récente d'abord. `faces` = nombre de visages de référence ;
+  `thumbnail` présent si la personne a au moins un visage (la vignette se
+  récupère par `GET /ai/faces/thumb/{id_du_visage}`, dont les ids viennent de
+  la route suivante).
+- `GET /ai/faces/people/{id}` : les visages de référence de la personne,
+  `[{ "id", "thumbnail", "camera", "day", "file", "at_ms" }]` (le plus récent
+  d'abord). 404 si la personne n'existe pas.
+- `POST /ai/faces/people` `{ "name"?, "person"?, "faces": [ScannedFace…] }` :
+  enrôle des visages choisis dans un scan. Sans `person`, crée une personne de
+  nom `name` (obligatoire alors) ; avec `person`, ajoute à cette personne. Le
+  serveur relit chaque image source, y redétecte le visage à `bbox`, calcule
+  l'empreinte et découpe une vignette. Réponse
+  `{ "person": {…}, "added", "face_ids": [i64…] }`, `added` = visages
+  réellement appris (un visage que le détecteur ne retrouve plus est ignoré),
+  `face_ids` = les ids des visages de référence créés, dans l'ordre de la
+  requête (sans les ignorés), pour pouvoir annuler l'ajout par
+  `DELETE /ai/faces/faces/{id}`. 400 si `faces` est vide ou le nom manquant ;
+  404 si `person` n'existe pas ; 400 si les modèles sont absents.
+- `PUT /ai/faces/people/{id}` `{ "name" }` : renomme (404 si inconnue), aussi
+  sur ses événements passés.
+- `DELETE /ai/faces/people/{id}?forget_events=true` : supprime la personne, ses
+  empreintes (en cascade) et les fichiers de vignettes ; avec `forget_events`
+  (défaut `false`), efface aussi son nom des événements passés, sauf si une
+  autre personne porte le même. Réponse `{ "events_cleared": 12,
+  "thumbnails_left": 0 }` : `thumbnails_left` compte les vignettes pas encore
+  effacées (stockage injoignable), réessayées à chaque contrôle du stockage.
+- `DELETE /ai/faces/faces/{id}` : retire un seul visage de référence et sa
+  vignette ; même réponse.
+- `GET /ai/faces/thumb/{id}` : les octets JPEG de la vignette d'un visage de
+  référence (`image/jpeg`). 404 si le visage n'existe pas.
+
+Toutes renvoient 400 « compilé sans onnx » si le binaire n'a pas la
+reconnaissance intégrée.
 
 ### `POST /api/v1/ai/captures/delete` · `POST /api/v1/ai/captures/delete/preview`
 
@@ -2148,7 +2358,7 @@ après 2 images consécutives avec mouvement, se termine après
 `motion.post_seconds` sans mouvement (sa fin est le dernier mouvement vu) et
 est découpé au-delà de `motion.max_event_seconds`.
 
-### `GET /api/v1/events?camera=&from=&to=&limit=&objects=&zones=&plate=`
+### `GET /api/v1/events?camera=&from=&to=&limit=&objects=&zones=&plate=&person=`
 
 Événements chevauchant `[from, to)` (par défaut les dernières 24 h), du plus
 récent au plus ancien ; `kind` : `motion`, `manual` (bouton Home
@@ -2169,13 +2379,16 @@ ou dont un objet reconnu y est. Valeurs séparées par des virgules, 64 au
 plus, 64 caractères chacune. `plate=AB-123` garde ceux où une plaque lue
 contient ce texte (espaces, tirets et points enlevés, majuscules ou
 minuscules ; lettres et chiffres seulement, 16 au plus, 400 sinon).
+`person=Julie` (après la 2027.01.01) ne garde que les événements étiquetés de
+cette personne reconnue (nom exact, reconnaissance de visages en direct).
 
 ```json
 [ { "id": "42", "camera": "jardin", "kind": "motion",
     "start_ms": 1793607714212, "end_ms": 1793607722212, "score": 0.17,
     "zones": ["Allée"], "thumbnail_url": "/api/v1/events/42/thumbnail",
     "objects": [ { "label": "person", "score": 0.87, "bbox": [0.25, 0.25, 0.5, 0.75], "zone": "Allée" } ],
-    "journey": null, "description": "Un livreur dépose un colis devant la porte." } ]
+    "journey": null, "description": "Un livreur dépose un colis devant la porte.",
+    "person": "Julie", "person_score": 0.74 } ]
 ```
 
 `journey` : identifiant du trajet entre caméras dont l'événement fait partie
@@ -2185,6 +2398,14 @@ minuscules ; lettres et chiffres seulement, 16 au plus, 400 sinon).
 (`[ai.vision]`, caméras avec `vision`), `null` sans elle. C'est un texte
 écrit par un modèle d'après une image de caméra : à afficher comme du texte,
 jamais à interpréter.
+
+`person` / `person_score` (après la 2027.01.01, `[ai].faces`) : le nom de la
+personne reconnue pendant l'événement par la reconnaissance de visages
+intégrée, quand la reconnaissance **en direct** est active et qu'un visage
+enrôlé a été vu, et la similarité cosinus de la correspondance (0..1). Les
+deux champs sont **absents** (pas seulement `null`) si personne n'est reconnu
+ou si la reconnaissance en direct est éteinte. `person` est un nom saisi par
+l'utilisateur : à afficher comme du texte.
 
 `score` : plus grande fraction d'une zone (ou de l'image) qui a changé.
 `objects` : objets reconnus dans la vignette par le fournisseur d'IA optionnel
@@ -2318,6 +2539,18 @@ si la limite horaire est atteinte ou si le modèle échoue (message en
 clair) ; 404 sans événement ou sans vignette. Compte comme une image de
 `max_per_hour`.
 
+### `POST /api/v1/events/{id}/person`
+
+*(après la 2027.01.01)* Administrateurs (donnée biométrique). Corrige la
+personne reconnue d'un événement (reconnaissance de visages en direct). Corps :
+`{ "person": "Julie" | null, "enroll"?: bool }`. `person` à `null` **efface**
+l'étiquette ; `person` nommé la **remplace** par une personne déjà enrôlée
+(404 si le nom n'existe pas). `enroll: true` (apprendre ce visage sous la
+personne) n'est pas encore possible depuis un événement : 400 « passez par la
+page Visages » (l'enrôlement s'y fait avec le visage découpé de son image).
+Réponse : l'événement après (`GET /events/{id}`). 403 pour un lecteur, 404
+sans événement.
+
 ### `GET /api/v1/cameras/{id}/snapshot?stream=main|sub`
 
 Image actuelle en JPEG (1920 px de large au plus), `Cache-Control: no-store` ;
@@ -2351,7 +2584,11 @@ aux webhooks JSON `clip` ; `base_url` (facultatif, `http(s)://hôte:port`)
 la rend absolue. Les clips sont servis par `GET /api/v1/clips/{file}`.
 
 Corps de `PUT` : les mêmes champs modifiables, plus `password` (absent ou
-`null` : conservé ; `""` : supprimé) ; `clips` absent : conservés. Les réglages sont écrits dans
+`null` : conservé seulement si la connexion au broker ne change pas — mêmes
+hôte, port et utilisateur, TLS toujours activé et même `ca_file` ; sinon la
+requête est **refusée (400)**, le mot de passe devant être ressaisi, car
+désactiver TLS l'enverrait en clair et un nouvel hôte le recevrait ;
+`""` : supprimé) ; `clips` absent : conservés. Les réglages sont écrits dans
 `mqtt.ui.toml` (permissions 0600), qui remplace alors `[mqtt]` de
 `config.toml`, et le client se reconnecte. Topics et entités Home Assistant :
 voir [docs/MQTT.md](docs/MQTT.md).
@@ -2451,7 +2688,8 @@ des réglages. Un outil au-dessus, ou désactivé dans les réglages, n'apparaî
 pas dans `tools/list` et répond `-32602` « outil inconnu », comme un outil
 inexistant. Un lecteur limité à certaines caméras : les autres n'existent pas
 (même message que pour une caméra inconnue), et les listes les omettent.
-Plaques d'immatriculation : seulement au niveau `admin`.
+Plaques d'immatriculation et personnes reconnues (`person`, `person_score`) :
+seulement au niveau `admin`.
 
 **Liste noire** (aucun outil, quel que soit le niveau) : comptes, mots de
 passe, double authentification, jetons, restauration de sauvegarde, mise à
@@ -2462,7 +2700,7 @@ stockages, lecture de secrets (URL RTSP, identifiants, webhooks, MQTT).
 |---|---|
 | `read` | `get_system_status`, `list_cameras` (vue courte : `id`, `name`, `enabled`, `paused`, `status`, `recording_enabled`, `night`), `get_camera` (le DTO caméra sans `edit`, `endpoint`, `managed`, `stream` ni `recorder` : jamais l'adresse, les URL ni l'utilisateur de la caméra), `get_snapshot` (image JPEG), `list_events` (200 au plus), `get_event`, `get_event_thumbnail` (image JPEG), `get_event_stats`, `list_recordings`, `get_storage`, `list_bookmarks`, `list_protected`, `list_timelapses`, `list_ptz_presets`, `get_onvif_detections` (ce que la caméra détecte elle-même par ONVIF, comme `GET /cameras/{id}/onvif/detections` ; `refresh` relit la caméra), `get_camera_device` (marque, modèle, firmware, numéro de série lus par ONVIF, comme `GET /cameras/{id}/device`), `list_sounds`, `get_camera_motion` |
 | `act` | `set_detection_paused`, `set_camera_paused`, `ptz_goto_preset`, `play_sound` (un son par le haut-parleur d'une caméra, avec le droit `talk`), `say` (un texte dit par le haut-parleur, synthèse vocale installée, même droit), `add_bookmark`, `protect_range`, `export_clip` (renvoie le lien `/api/v1/exports/{file}`, jamais la vidéo), `make_timelapse`, `create_manual_event` |
-| `admin` | `get_logs`, `describe_event` (après la 2026.12.02 : comme `POST /events/{id}/describe`, renvoie `{ "event_id", "description" }`), `update_camera_motion` (un changement des masques de confidentialité, ou qui active `mute_notifications`, `objects_required` ou `drop_video_without_objects`, n'est fait qu'avec `confirm: true` ; sans, rien n'est enregistré et la réponse est `{ "applied": false, "needs_confirm": [...] }`), `get_ai_settings`, `set_ai_settings` (sauf le service `provider` et le modèle de vision `vision`, qui ne changent que dans l'interface : leur adresse et la variable de leur clé pourraient envoyer un secret ailleurs), `reboot_camera` (destructif, `confirm: true`), `delete_events` (destructif : sans `confirm` ne fait que l'aperçu `{ "matched", "deleted": 0 }` ; supprime avec `confirm: true` et `expected` = le `matched` de l'aperçu, 409 s'il a changé) |
+| `admin` | `get_logs`, `describe_event` (après la 2026.12.02 : comme `POST /events/{id}/describe`, renvoie `{ "event_id", "description" }`), `update_camera_motion` (un changement des masques de confidentialité, ou qui active `mute_notifications`, `objects_required`, `drop_video_without_objects`, `vision` ou `vision_check`, ou qui ajoute des `vision_objects`, n'est fait qu'avec `confirm: true` ; sans, rien n'est enregistré et la réponse est `{ "applied": false, "needs_confirm": [...] }`), `get_ai_settings`, `set_ai_settings` (sauf le service `provider` et le modèle de vision `vision`, qui ne changent que dans l'interface : leur adresse et la variable de leur clé pourraient envoyer un secret ailleurs ; activer `faces` demande `confirm: true`, même réponse `needs_confirm` sans), `reboot_camera` (destructif, `confirm: true`), `delete_events` (destructif : sans `confirm` ne fait que l'aperçu `{ "matched", "deleted": 0 }` ; supprime avec `confirm: true` et `expected` = le `matched` de l'aperçu, 409 s'il a changé) |
 
 Résultat d'un outil : `structuredContent` (données, horodatages en ms Unix
 avec leur forme ISO 8601 `*_iso`), un `content` texte court qui les reprend,
@@ -2488,7 +2726,8 @@ sauvegarde). Aussi dans `config.toml`, section `[mcp]`.
 
 Pont stdio pour les clients qui ne parlent que stdio : `rustnvr mcp --url
 https://hôte:port [--token-env RUSTNVR_TOKEN] [--ca-file ca.pem] [--insecure]`
-(jeton lu dans la variable d'environnement, jamais en argument). Avertissement
+(jeton lu dans la variable d'environnement, jamais en argument ; une
+redirection n'est pas suivie : donner l'adresse finale). Avertissement
 sur stderr pour une adresse `http://` vers une autre machine : le jeton y
 circule en clair. RustNVR sur un serveur et le client sur un autre poste :
 lancer le pont sur le serveur par SSH (`ssh hôte 'RUSTNVR_TOKEN=$(cat

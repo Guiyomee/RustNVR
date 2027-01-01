@@ -4,6 +4,7 @@
 
 import { useState } from 'react'
 import { BASE_PATH } from './build'
+import { IN_WINDOW } from './desktop'
 import { t } from './i18n'
 
 /** Pages every account can open (no administrator page). */
@@ -28,6 +29,8 @@ function storedHome(): string {
 
 /** On the first load of the root, replaces it with the chosen page. */
 export function openHomePage() {
+  // A window of the desktop shows the page it was opened for.
+  if (IN_WINDOW) return
   const root = BASE_PATH + '/'
   if (window.location.pathname !== root && window.location.pathname !== BASE_PATH) return
   if (window.location.search || window.location.hash) return

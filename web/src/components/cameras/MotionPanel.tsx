@@ -1,13 +1,13 @@
-import { Camera as CameraIcon, RefreshCw } from 'lucide-react'
+import { Camera as CameraIcon, RefreshCw, ScanSearch } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { describeError } from '../../api/client'
 import { useReadOnly } from '../../auth/AuthGate'
-import { getAi, getCameraPhoto, getMotion, getPtz, setMotion, snapshotUrl } from '../../api/endpoints'
+import { getAi, getCameraPhoto, getMotion, getPtz, setMotion, snapshotUrl, testAi } from '../../api/endpoints'
 import { formatBytes } from '../../lib/format'
 import { useCapability, useData, useIsDemo } from '../../data/DataContext'
 import { useAsync } from '../../hooks/useAsync'
 import { OBJECT_GROUPS, objectLabel } from '../../lib/objects'
-import type { AiView, Camera, DetectedBy, MotionSettings } from '../../types/api'
+import type { AiTestResult, AiView, Camera, DetectedBy, DetectedObject, MotionSettings } from '../../types/api'
 import { AdvancedFold } from '../ui/AdvancedFold'
 import { Button } from '../ui/Button'
 import { Badge } from '../ui/Card'
@@ -37,6 +37,7 @@ export function MotionStatus({ camera }: { camera: Camera }) {
   if (!m.running) return <Badge tone="warn">{t('motionPanel.detectionWaitingForTheStream')}</Badge>
   if (m.picture === 'frozen') return <Badge tone="err">{t('motionPanel.pictureFrozen')}</Badge>
   if (m.picture === 'covered') return <Badge tone="err">{t('motionPanel.pictureCoveredOrBlack')}</Badge>
+  if (m.picture === 'moved') return <Badge tone="err">{t('motionPanel.pictureMoved')}</Badge>
   return m.active ? <Badge tone="warn">{t('motionPanel.motionNow')}</Badge> : <Badge tone="ok">{t('motionPanel.detectionOn')}</Badge>
 }
 
@@ -176,16 +177,23 @@ export function useMotionEditor(camera: Camera) {
   const viewerReason = useReadOnly()
   const snapshots = useCapability('snapshots') === true
   const aiOn = useCapability('ai') === true
-  const aiView = useAsync(() => (aiOn && !demo ? getAi() : Promise.resolve(null)), [aiOn, demo])
+  const viewer = viewerReason !== null
+  const aiView = useAsync(() => (aiOn && !demo && !viewer ? getAi() : Promise.resolve(null)), [aiOn, demo, viewer])
   const loaded = useAsync(() => (demo || !available ? Promise.resolve(DEFAULTS) : getMotion(camera.id)), [camera.id, demo, available])
   const [draft, setDraft] = useState<MotionSettings | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [shot, setShot] = useState(() => Date.now())
+  // On-demand AI pass over the current picture, to place zones where objects
+  // actually land. Null until asked; replaces the editor background and
+  // overlays its boxes.
+  const [aiShot, setAiShot] = useState<AiTestResult | null>(null)
+  const [aiBusy, setAiBusy] = useState(false)
   // A draft belongs to one camera.
   useEffect(() => {
     setDraft(null)
     setError(null)
+    setAiShot(null)
   }, [camera.id])
 
   const saved = loaded.data
@@ -217,7 +225,29 @@ export function useMotionEditor(camera: Camera) {
   // The editors show the whole picture, whatever its shape (5120×1552 dual
   // lens, 4:3 doorbell): zones are fractions of the full picture.
   const aspect = camera.width && camera.height ? camera.width / camera.height : 16 / 9
-  const background = demo ? <CameraPlayer camera={camera} active={false} /> : snapshots ? <Snapshot camera={camera} stamp={shot} /> : null
+  // When the AI was asked, its analysed picture is the background so that the
+  // boxes line up exactly; otherwise the refreshed snapshot (or the demo
+  // player).
+  const background = aiShot ? (
+    <img src={aiShot.image} alt={t('motionPanel.analysedPicture')} className="h-full w-full object-fill" />
+  ) : demo ? (
+    <CameraPlayer camera={camera} active={false} />
+  ) : snapshots ? (
+    <Snapshot camera={camera} stamp={shot} />
+  ) : null
+  // Boxes drawn over the editors: everything found, kept or filtered out.
+  const detections: (DetectedObject & { kept?: boolean })[] = aiShot?.objects ?? []
+  const showAi = async () => {
+    setAiBusy(true)
+    setError(null)
+    try {
+      setAiShot(await testAi(camera.id))
+    } catch (e) {
+      setError(describeError(e))
+    } finally {
+      setAiBusy(false)
+    }
+  }
   return {
     loaded,
     s,
@@ -242,20 +272,45 @@ export function useMotionEditor(camera: Camera) {
     snapshots,
     aspect,
     background,
-    refreshPicture: () => setShot(Date.now()),
+    /** Boxes the AI found on the current picture, when asked (empty otherwise). */
+    detections,
+    /** Analyse the current picture with the AI and overlay its boxes. */
+    showAi,
+    aiBusy,
+    /** The AI pass is being shown (background is the analysed picture). */
+    aiShown: aiShot !== null,
+    refreshPicture: () => {
+      setShot(Date.now())
+      setAiShot(null)
+    },
   }
 }
 
 /** The detection settings being edited, as `useMotionEditor` gives them. */
 export type MotionEditor = ReturnType<typeof useMotionEditor>
 
-/** « Rafraîchir l'image » above the editors drawn on the picture. */
+/** « Rafraîchir l'image » (and « Voir l'IA ») above the editors. */
 function PictureButton({ m }: { m: MotionEditor }) {
   if (m.demo) return null
+  const noSnap = m.snapshots ? null : t('motionPanel.snapshotsUnavailableFFmpegMissing')
   return (
-    <Button size="sm" icon={<RefreshCw className="size-3.5" />} disabledReason={m.snapshots ? null : t('motionPanel.snapshotsUnavailableFFmpegMissing')} onClick={m.refreshPicture}>
-      {t('motionPanel.refreshThePicture')}
-    </Button>
+    <div className="flex flex-wrap items-center gap-2">
+      <Button size="sm" icon={<RefreshCw className="size-3.5" />} disabledReason={noSnap} onClick={m.refreshPicture}>
+        {m.aiShown ? t('motionPanel.backToTheLivePicture') : t('motionPanel.refreshThePicture')}
+      </Button>
+      {m.ai && (
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={<ScanSearch className="size-3.5" />}
+          disabledReason={noSnap ?? (m.aiBusy ? t('motionPanel.analysing') : null)}
+          onClick={m.showAi}
+        >
+          {t('motionPanel.seeTheAI')}
+        </Button>
+      )}
+      {m.aiShown && m.detections.length === 0 && <span className="text-xs text-muted">{t('motionPanel.theAIFoundNothing')}</span>}
+    </div>
   )
 }
 
@@ -371,7 +426,7 @@ export function MotionZones({ camera, m }: { camera: Camera; m: MotionEditor }) 
       <div className="flex justify-end">
         <PictureButton m={m} />
       </div>
-      <ZoneEditor zones={s.zones} onChange={(zones) => edit({ zones })} objects={s.objects && s.objects.length > 0 ? s.objects : m.offered} disabled={m.reason !== null} aspect={m.aspect} background={m.background} />
+      <ZoneEditor zones={s.zones} onChange={(zones) => edit({ zones })} objects={s.objects && s.objects.length > 0 ? s.objects : m.offered} disabled={m.reason !== null} aspect={m.aspect} background={m.background} detections={m.detections} />
       {s.zones.length > 0 && <p className="text-xs text-muted">{t('motionPanel.withZonesNothingIsDetected')}</p>}
       {!m.analysed && <p className="text-xs text-muted">{t('cameraSettings.zonesCameraOnly')}</p>}
     </div>
@@ -389,7 +444,7 @@ export function MotionLines({ camera, m }: { camera: Camera; m: MotionEditor }) 
       <div className="flex justify-end">
         <PictureButton m={m} />
       </div>
-      <LineEditor lines={m.s.lines ?? []} onChange={(lines) => m.edit({ lines })} objects={m.offered} disabled={m.reason !== null} aspect={m.aspect} background={m.background} />
+      <LineEditor lines={m.s.lines ?? []} onChange={(lines) => m.edit({ lines })} objects={m.offered} disabled={m.reason !== null} aspect={m.aspect} background={m.background} detections={m.detections} />
     </div>
   )
 }
@@ -402,7 +457,7 @@ export function MotionMasks({ camera, m }: { camera: Camera; m: MotionEditor }) 
       <div className="flex justify-end">
         <PictureButton m={m} />
       </div>
-      <MaskEditor masks={m.s.masks ?? []} onChange={(masks) => m.edit({ masks })} disabled={m.reason !== null} aspect={m.aspect} background={m.background} />
+      <MaskEditor masks={m.s.masks ?? []} onChange={(masks) => m.edit({ masks })} disabled={m.reason !== null} aspect={m.aspect} background={m.background} detections={m.detections} />
     </div>
   )
 }

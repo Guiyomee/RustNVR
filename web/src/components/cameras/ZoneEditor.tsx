@@ -1,8 +1,9 @@
 import { Plus, Trash, Undo2 } from 'lucide-react'
 import { useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import { objectLabel } from '../../lib/objects'
-import type { MotionZone } from '../../types/api'
+import type { DetectedObject, MotionZone } from '../../types/api'
 import { Button } from '../ui/Button'
+import { DetectionBoxes } from './DetectionBoxes'
 import { t } from '../../lib/i18n'
 
 const COLORS = ['#3b82f6', '#d97706', '#22c55e', '#a855f7']
@@ -21,6 +22,7 @@ export function ZoneEditor({
   onChange,
   disabled = false,
   objects = [],
+  detections = [],
   aspect = 16 / 9,
 }: {
   background: ReactNode
@@ -31,6 +33,8 @@ export function ZoneEditor({
   disabled?: boolean
   /** Recognizable objects (optional AI) that can be restricted to a zone; empty: none. */
   objects?: string[]
+  /** Boxes the AI found on the current picture, to place zones (optional). */
+  detections?: (DetectedObject & { kept?: boolean })[]
 }) {
   const [selected, setSelected] = useState(0)
   const [drag, setDrag] = useState<{ zone: number; point: number } | null>(null)
@@ -50,6 +54,7 @@ export function ZoneEditor({
     <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_280px]">
       <div className="relative overflow-hidden rounded-md border border-line bg-bg-2" style={{ aspectRatio: aspect }}>
         <div className="absolute inset-0">{background}</div>
+        <DetectionBoxes objects={detections} />
         <svg
           ref={svgRef}
           viewBox={`0 0 1000 ${H}`}

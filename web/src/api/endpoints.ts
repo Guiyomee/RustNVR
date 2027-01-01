@@ -14,7 +14,14 @@ import type {
   CaptureSelection,
   CapturesSelected,
   EventSelection,
+  Enrolled,
+  EnrollRequest,
   EventsDeleted,
+  FaceRemoval,
+  FaceScanRequest,
+  FaceScanResult,
+  Person,
+  PersonFace,
   UsageView,
   WallSettings,
   AutoBackupInput,
@@ -168,15 +175,20 @@ export function liveUrl(id: string, opts: { stream?: LiveStream; transcode?: boo
 }
 
 // Detection events (capabilities.events).
-export const getEvents = (q: { camera: string | null; fromMs: number; toMs: number; limit?: number; objects?: string[] | null; zones?: string[] | null; plate?: string | null }, signal?: AbortSignal) => {
+export const getEvents = (q: { camera: string | null; fromMs: number; toMs: number; limit?: number; objects?: string[] | null; zones?: string[] | null; plate?: string | null; person?: string | null }, signal?: AbortSignal) => {
   const p = new URLSearchParams({ from: String(Math.floor(q.fromMs)), to: String(Math.ceil(q.toMs)), limit: String(q.limit ?? 500) })
   if (q.camera) p.set('camera', q.camera)
   // Searched by the server (a month of events), not here.
   if (q.objects?.length) p.set('objects', q.objects.join(','))
   if (q.zones?.length) p.set('zones', q.zones.join(','))
   if (q.plate) p.set('plate', q.plate)
+  if (q.person) p.set('person', q.person)
   return apiGet<NvrEvent[]>(`/events?${p.toString()}`, 20_000, signal)
 }
+
+/** Corrects or clears the recognized person of an event (administrators). `person` null clears the label. */
+export const correctEventPerson = (id: string, person: string | null, enroll = false) =>
+  apiSend<NvrEvent>('POST', `/events/${encodeURIComponent(id)}/person`, { person, enroll })
 
 /** How many kept pictures a bulk deletion takes (deletes nothing; administrators). */
 export const previewCapturesDeletion = (s: CaptureSelection) => apiSend<CapturesSelected>('POST', '/ai/captures/delete/preview', s, 30_000)
@@ -302,11 +314,13 @@ export const getAuthStatus = () => apiGet<AuthStatus>('/auth/status')
 export const login = (username: string, password: string, code?: string) => apiSend<AuthUser>('POST', '/auth/login', code ? { username, password, code } : { username, password }, 30_000)
 export const logout = () => apiSend<null>('POST', '/auth/logout')
 export const setupAdmin = (username: string, password: string) => apiSend<AuthUser>('POST', '/auth/setup', { username, password }, 30_000)
-export const changePassword = (current: string, next: string) => apiSend<null>('PUT', '/auth/password', { current, new: next }, 30_000)
+/** Ends the sessions of the account; `revokeTokens`: revokes its API tokens too. */
+export const changePassword = (current: string, next: string, revokeTokens: boolean) =>
+  apiSend<null>('PUT', '/auth/password', { current, new: next, revoke_tokens: revokeTokens }, 30_000)
 export const getUsers = () => apiGet<UserAccount[]>('/users')
 export const createUser = (username: string, password: string, role: 'admin' | 'viewer') => apiSend<null>('POST', '/users', { username, password, role }, 30_000)
-/** `cameras`: the cameras a viewer sees (null: all of them); `talk`: a viewer may talk through the cameras. */
-export const updateUser = (name: string, change: { password?: string; role?: 'admin' | 'viewer'; cameras?: string[] | null; talk?: boolean }) =>
+/** `cameras`: the cameras a viewer sees (null: all of them); `talk`: a viewer may talk through the cameras; `revoke_tokens`: with a new password, revokes the API tokens of the account too (absent: yes). */
+export const updateUser = (name: string, change: { password?: string; revoke_tokens?: boolean; role?: 'admin' | 'viewer'; cameras?: string[] | null; talk?: boolean }) =>
   apiSend<null>('PUT', `/users/${encodeURIComponent(name)}`, change, 30_000)
 /** Activity log, newest first; `before`: the id of the last line received, for the next page. */
 export const getAudit = (q: { before?: number; limit?: number; action?: string } = {}) => {
@@ -475,6 +489,21 @@ export const replayCaptures = (camera: string, day: string, file?: string) =>
   apiSend<ReplayResult>('POST', '/ai/replay', file ? { camera, day, file } : { camera, day }, file ? 60_000 : 300_000)
 export const getCapturePictures = (camera: string, day: string) =>
   apiGet<CapturePicture[]>(`/ai/captures/${encodeURIComponent(camera)}/${encodeURIComponent(day)}`)
+
+// Built-in face recognition (YuNet + SFace): scan the kept pictures of a
+// period for faces and group the ones that look alike. Can be long on a wide
+// period (one core, ~30 ms a face), so a generous timeout.
+export const scanFaces = (req: FaceScanRequest) =>
+  apiSend<FaceScanResult>('POST', '/ai/faces/scan', req, 10 * 60_000)
+// Enrolled people (administrators; biometric data).
+export const getPeople = () => apiGet<Person[]>('/ai/faces/people')
+export const getPersonFaces = (id: number) => apiGet<PersonFace[]>(`/ai/faces/people/${id}`)
+export const enrollFaces = (req: EnrollRequest) => apiSend<Enrolled>('POST', '/ai/faces/people', req, 5 * 60_000)
+export const renamePerson = (id: number, name: string) => apiSend<null>('PUT', `/ai/faces/people/${id}`, { name })
+export const deletePerson = (id: number, forgetEvents: boolean) =>
+  apiSend<FaceRemoval>('DELETE', `/ai/faces/people/${id}?forget_events=${forgetEvents}`)
+export const deleteFace = (id: number) => apiSend<FaceRemoval>('DELETE', `/ai/faces/faces/${id}`)
+export const faceThumbUrl = (faceId: string | number) => `${API_BASE}/ai/faces/thumb/${encodeURIComponent(String(faceId))}`
 
 // Motorised cameras (ONVIF PTZ, capabilities.ptz and camera.ptz). Moves and
 // presets are administrator writes; a move lasts until stop (10 s at most).

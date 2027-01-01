@@ -25,7 +25,9 @@ pub struct StreamInput {
     /// User name.
     #[serde(default)]
     pub username: Option<String>,
-    /// Password. On update, `null`/absent keeps the stored password.
+    /// Password. On update, `null`/absent keeps the stored password only when
+    /// the address and user are unchanged; otherwise the request is rejected
+    /// so it is typed again (an empty string means no password).
     #[serde(default)]
     pub password: Option<Secret>,
     /// RTP transport.
@@ -119,7 +121,10 @@ pub struct DestinationInput {
     /// Free space to keep (GB).
     #[serde(default)]
     pub min_free_gb: Option<u32>,
-    /// S3 or SFTP upload; secrets left out are kept from the previous settings.
+    /// S3 or SFTP upload; a secret left out is kept from the previous settings
+    /// only when the address is unchanged (same S3 endpoint/region/bucket/key,
+    /// or same SFTP host/port/user); otherwise the request is rejected so it
+    /// is sent again.
     #[serde(default)]
     pub remote: Option<RemoteConfig>,
 }
@@ -231,6 +236,24 @@ pub trait NvrControl: Send + Sync {
         Box::pin(async {
             Err(ControlError::Invalid(
                 "no vision model in this build".into(),
+            ))
+        })
+    }
+    /// Corrects the recognized person of event `id` (`POST /events/{id}/person`,
+    /// administrators): `person` `None` clears the label; `Some(name)` sets it
+    /// to that person. When `enroll` and a face is found on the event picture,
+    /// that face is also enrolled under the person (re-enrolment on an explicit
+    /// correction). Error if no such event, or `enroll` with no usable face.
+    fn set_event_person(
+        &self,
+        id: i64,
+        person: Option<String>,
+        enroll: bool,
+    ) -> BoxFuture<'_, Result<(), ControlError>> {
+        let _ = (id, person, enroll);
+        Box::pin(async {
+            Err(ControlError::Invalid(
+                "face recognition not available in this build".into(),
             ))
         })
     }
@@ -356,6 +379,34 @@ pub trait NvrControl: Send + Sync {
         day: String,
         file: Option<String>,
     ) -> BoxFuture<'_, Result<ReplayResult, ControlError>>;
+    /// Scans the kept pictures of `request` for faces and groups the ones that
+    /// look alike (`POST /ai/faces/scan`; built-in face recognition).
+    fn scan_faces(
+        &self,
+        request: FaceScanRequest,
+    ) -> BoxFuture<'_, Result<FaceScanResult, ControlError>>;
+    /// The enrolled people, newest first (`GET /ai/faces/people`).
+    fn people(&self) -> BoxFuture<'_, Result<Vec<Person>, ControlError>>;
+    /// The reference faces of a person (`GET /ai/faces/people/{id}`); error if
+    /// no such person.
+    fn person_faces(&self, id: i64) -> BoxFuture<'_, Result<Vec<PersonFace>, ControlError>>;
+    /// Enrolls faces from a scan under a new or existing person
+    /// (`POST /ai/faces/people`).
+    fn enroll(&self, request: EnrollRequest) -> BoxFuture<'_, Result<Enrolled, ControlError>>;
+    /// Renames a person (`PUT /ai/faces/people/{id}`); error if no such person.
+    fn rename_person(&self, id: i64, name: String) -> BoxFuture<'_, Result<(), ControlError>>;
+    /// Deletes a person and all their faces (`DELETE /ai/faces/people/{id}`);
+    /// with `forget_events`, their name on the past events too.
+    fn delete_person(
+        &self,
+        id: i64,
+        forget_events: bool,
+    ) -> BoxFuture<'_, Result<FaceRemoval, ControlError>>;
+    /// Removes one reference face (`DELETE /ai/faces/faces/{id}`).
+    fn delete_face(&self, id: i64) -> BoxFuture<'_, Result<FaceRemoval, ControlError>>;
+    /// The JPEG bytes of a reference face's thumbnail
+    /// (`GET /ai/faces/thumb/{id}`); error if no such face.
+    fn face_thumbnail(&self, id: i64) -> BoxFuture<'_, Result<Vec<u8>, ControlError>>;
     /// Starts the presence count of a line again from zero.
     fn reset_presence(
         &self,
@@ -607,6 +658,9 @@ pub struct AiView {
     /// The two models of plate reading (`settings.plates`): detector, then
     /// reader; both must be downloaded.
     pub plate_models: Vec<AiModelView>,
+    /// The two models of face recognition (`crate` `faces`): detector (YuNet),
+    /// then fingerprint (SFace); both must be downloaded for the face scan.
+    pub face_models: Vec<AiModelView>,
     /// The recognition on a Google Coral is compiled in.
     pub edgetpu_available: bool,
     /// Models for the Coral that can be downloaded.
@@ -887,7 +941,10 @@ pub struct MqttInput {
     /// User name.
     #[serde(default)]
     pub username: Option<String>,
-    /// New password; absent or `null` keeps the stored one, `""` removes it.
+    /// New password; `""` removes it. Absent or `null` keeps the stored one
+    /// only when the broker is unchanged (same host, port, user, with TLS
+    /// still on and the same CA file); otherwise the request is rejected so
+    /// it is typed again.
     #[serde(default)]
     pub password: Option<Secret>,
     /// MQTT client identifier.
@@ -1159,4 +1216,156 @@ pub struct ReplayResult {
     pub changed: usize,
     /// Pictures of the day left out (beyond the limit).
     pub skipped: usize,
+}
+
+/// What a face scan should look at (`POST /api/v1/ai/faces/scan`): the kept
+/// pictures of a camera (all when `null`) analysed in `[from_ms, to_ms)`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FaceScanRequest {
+    /// One camera (`null`: all of them).
+    #[serde(default)]
+    pub camera: Option<String>,
+    /// Pictures taken at or after (ms; default: the oldest).
+    #[serde(default)]
+    pub from_ms: Option<i64>,
+    /// Pictures taken before (ms; default: now).
+    #[serde(default)]
+    pub to_ms: Option<i64>,
+    /// Cosine similarity at or above which two faces are grouped together
+    /// (`null`: the default, `rustnvr_ai::faces::SAME_PERSON_COSINE`). 0..=1.
+    #[serde(default)]
+    pub similarity: Option<f32>,
+    /// Minimum detection confidence to keep a face (`null`: the default,
+    /// `rustnvr_ai::faces::SCORE_THRESHOLD`). 0..=1.
+    #[serde(default)]
+    pub min_score: Option<f32>,
+    /// Minimum face side as a fraction of the picture's shorter side (`null`:
+    /// the default, `rustnvr_ai::faces::MIN_FACE_FRACTION`). 0..=1.
+    #[serde(default)]
+    pub min_face: Option<f32>,
+}
+
+/// One face found by a scan, pointing at the kept picture it is in so the
+/// interface can show it (`GET /api/v1/ai/captures/{camera}/{day}/{file}`).
+/// Also the input of an enrolment (`EnrollRequest`): the client sends back the
+/// faces it picked.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScannedFace {
+    /// Camera of the picture.
+    pub camera: String,
+    /// `YYYY-MM-DD` (UTC) folder of the picture.
+    pub day: String,
+    /// File name of the kept picture.
+    pub file: String,
+    /// When the picture was taken (ms since the Unix epoch).
+    pub at_ms: i64,
+    /// Face box as fractions of the picture, `[x0, y0, x1, y1]`.
+    pub bbox: [f32; 4],
+    /// Detection confidence, 0..=1.
+    pub score: f32,
+}
+
+/// A group of faces that look like the same person.
+#[derive(Clone, Debug, Serialize)]
+pub struct FaceGroup {
+    /// The face to show for the group (biggest, most confident).
+    pub representative: ScannedFace,
+    /// Every face in the group, the most confident first.
+    pub faces: Vec<ScannedFace>,
+}
+
+/// What a face scan found (`POST /api/v1/ai/faces/scan`).
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct FaceScanResult {
+    /// Pictures looked at.
+    pub pictures: usize,
+    /// Faces found in all.
+    pub faces: usize,
+    /// The groups, the largest first.
+    pub groups: Vec<FaceGroup>,
+    /// Whether the scan stopped at its limit.
+    pub truncated: bool,
+}
+
+/// An enrolled person of the face recognition (`GET /api/v1/ai/faces/people`).
+#[derive(Clone, Debug, Serialize)]
+pub struct Person {
+    /// Identifier.
+    pub id: i64,
+    /// Name, as typed.
+    pub name: String,
+    /// When the person was created (ms since the Unix epoch).
+    pub created_ms: i64,
+    /// How many reference faces they have.
+    pub faces: i64,
+    /// Path of a thumbnail to show them (`/ai/faces/thumb/{id}`), if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumbnail: Option<String>,
+}
+
+/// What removing a person or a face did (`DELETE /ai/faces/…`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct FaceRemoval {
+    /// Past events the name was erased from.
+    pub events_cleared: u64,
+    /// Thumbnail files not deleted yet (storage unreachable…): tried again
+    /// until they are.
+    pub thumbnails_left: usize,
+}
+
+/// One reference face of a person (`GET /api/v1/ai/faces/people/{id}`).
+#[derive(Clone, Debug, Serialize)]
+pub struct PersonFace {
+    /// Identifier of the face.
+    pub id: i64,
+    /// Path of its thumbnail (`/ai/faces/thumb/{id}`).
+    pub thumbnail: String,
+    /// Camera the face came from.
+    pub camera: String,
+    /// `YYYY-MM-DD` (UTC) of the source picture.
+    pub day: String,
+    /// File name of the source kept picture.
+    pub file: String,
+    /// When the source picture was taken (ms since the Unix epoch).
+    pub at_ms: i64,
+}
+
+/// Enrolls a person from faces picked in a scan
+/// (`POST /api/v1/ai/faces/people`). The server re-reads each source picture,
+/// re-detects the face at `bbox`, computes its embedding and cuts a thumbnail.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnrollRequest {
+    /// Name to give the person; or, with `person`, ignored.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Add to this existing person instead of creating one.
+    #[serde(default)]
+    pub person: Option<i64>,
+    /// The faces to learn, as returned by the scan (`camera`, `day`, `file`,
+    /// `at_ms`, `bbox`; `score` ignored).
+    pub faces: Vec<ScannedFace>,
+}
+
+/// What an enrolment added (`POST /api/v1/ai/faces/people`).
+#[derive(Clone, Debug, Serialize)]
+pub struct Enrolled {
+    /// The person, with their new face count.
+    pub person: Person,
+    /// How many of the requested faces were actually learned (a face the
+    /// detector no longer finds at `bbox` is skipped).
+    pub added: usize,
+    /// The ids of the reference faces just created, so the interface can undo a
+    /// wrong assignment (each removed with `DELETE /ai/faces/faces/{id}`).
+    pub face_ids: Vec<i64>,
+}
+
+/// A person renamed (`PUT /api/v1/ai/faces/people/{id}`).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenamePerson {
+    /// The new name.
+    pub name: String,
 }

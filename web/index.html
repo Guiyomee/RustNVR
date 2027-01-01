@@ -9,10 +9,24 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=2" />
     <meta name="theme-color" content="#111827" />
+    <!-- Installable web app (PWA): the manifest and its icons are static and
+         public. Paths stay relative so they also work behind the Home
+         Assistant ingress prefix. -->
+    <link rel="manifest" href="/manifest.json" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="RustNVR" />
     <title>RustNVR</title>
   </head>
   <body class="bg-bg text-fg antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
+    <!-- Register the PWA service worker. In an external file, not inline:
+         the Content-Security-Policy is script-src 'self' (no 'unsafe-inline'),
+         which would block an inline script. The worker caches nothing; it only
+         makes the interface installable and openable full-screen. The path is
+         relative, so it also works behind the Home Assistant ingress prefix. -->
+    <script src="./register-sw.js"></script>
   </body>
 </html>

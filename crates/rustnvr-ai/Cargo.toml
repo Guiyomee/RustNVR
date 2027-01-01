@@ -11,7 +11,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["rustls", 
 serde_json = "1.0"
 # Claude (Anthropic's official Rust SDK) for the vision language model of
 # `[ai.vision]`; same HTTP stack as above (reqwest + rustls).
-anthropic = { version = "0.3", default-features = false, features = ["rustls"] }
+anthropic = { version = "0.5", default-features = false, features = ["rustls"] }
 base64.workspace = true
 sha2 = "0.11.1"
 tract-onnx = { version = "0.23.9", optional = true }
@@ -25,6 +25,9 @@ tar = { version = "0.4.46", optional = true, default-features = false }
 flate2 = { version = "1.1", optional = true }
 ruzstd = { version = "0.9.1", optional = true }
 zune-jpeg = { version = "0.5.15", optional = true }
+# Writes the face thumbnails (`faces` module): pure Rust, no unsafe without
+# its `simd` feature (kept off), dual MIT/Apache-2.0.
+jpeg-encoder = { version = "0.6", optional = true, default-features = false, features = ["std"] }
 # TensorFlow Lite and the Edge TPU runtime, loaded at start when installed
 # (`edgetpu` feature; nothing linked).
 rustnvr-tflite = { workspace = true, optional = true }
@@ -37,7 +40,7 @@ tracing.workspace = true
 
 [features]
 # Built-in object recognition (ONNX models run in process by tract, pure Rust).
-onnx = ["dep:tract-onnx", "dep:zune-jpeg", "dep:ort", "dep:zip", "dep:tar", "dep:flate2", "dep:ruzstd"]
+onnx = ["dep:tract-onnx", "dep:zune-jpeg", "dep:ort", "dep:zip", "dep:tar", "dep:flate2", "dep:ruzstd", "dep:jpeg-encoder"]
 # Built-in object recognition on a Google Coral (Edge TPU): TensorFlow Lite
 # and libedgetpu loaded at start.
 edgetpu = ["dep:rustnvr-tflite", "dep:zune-jpeg"]
@@ -59,6 +62,10 @@ required-features = ["edgetpu"]
 
 [[example]]
 name = "plate_check"
+required-features = ["onnx"]
+
+[[example]]
+name = "faces_check"
 required-features = ["onnx"]
 
 [lints]

@@ -7,6 +7,7 @@ pub mod ai_store;
 pub mod backup;
 pub mod camera_store;
 pub mod captures;
+pub mod faces_store;
 pub mod logging;
 pub mod mcp_bridge;
 pub mod mcp_store;

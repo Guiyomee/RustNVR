@@ -439,6 +439,36 @@ async fn wrong_passwords_get_the_address_refused() {
     assert!(closed(&mut again).await);
 }
 
+/// Connections opened before the address is refused get no guess of their
+/// own: refused too, even with the right password.
+#[tokio::test(flavor = "multi_thread")]
+async fn connections_already_open_do_not_pass_the_limit() {
+    let rig = protected(8).await;
+    let addr = rig.server.local_addr();
+    let options = "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n";
+    let mut open = Vec::new();
+    for _ in 0..6 {
+        let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let r = request(&mut c, options).await;
+        assert!(r.starts_with("RTSP/1.0 200"), "{r}");
+        open.push(c);
+    }
+    let describe = |password: &str| {
+        format!(
+            "DESCRIBE rtsp://{addr}/cam RTSP/1.0\r\nCSeq: 2\r\nAuthorization: Basic {password}\r\n\r\n"
+        )
+    };
+    // One wrong password (nvr:nope) on each of the first five.
+    for c in &mut open[..5] {
+        let r = request(c, &describe("bnZyOm5vcGU=")).await;
+        assert!(r.starts_with("RTSP/1.0 401 "), "{r}");
+    }
+    let last = &mut open[5];
+    let r = request(last, &describe("bnZyOnMzY3JldCBwYXNz")).await;
+    assert!(r.starts_with("RTSP/1.0 401 "), "{r}");
+    assert!(closed(last).await);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn one_address_cannot_take_every_place() {
     let rig = protected(2).await;

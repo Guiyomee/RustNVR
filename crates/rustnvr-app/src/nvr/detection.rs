@@ -12,8 +12,8 @@ use rustnvr_api::{
     SettingsInput, SettingsView,
 };
 use rustnvr_core::config::{
-    AiConfig, Config, HwAccelMode, MANAGED_SETTINGS_FILE, ManagedSettings, MotionConfig,
-    MqttConfig, RecordMode, RecordingConfig, RemoteConfig, RestreamConfig,
+    AiConfig, AiProviderConfig, Config, HwAccelMode, MANAGED_SETTINGS_FILE, ManagedSettings,
+    MotionConfig, MqttConfig, RecordMode, RecordingConfig, RemoteConfig, RestreamConfig,
 };
 use rustnvr_core::{
     CameraId, DetectedObject, DetectionEvent, EventKind, MotionSettings, NvrEvent, Secret,
@@ -142,6 +142,20 @@ pub(super) async fn run_events(
     let announce = |e: &DetectionEvent| {
         let _ = shared.engine.events.send(NvrEvent::Detection(e.clone()));
     };
+    // Concludes an event's live face vote: removes it and, if a known person
+    // or an unknown face was seen, publishes it for MQTT and webhooks.
+    let conclude_face = |event_id: i64, camera: &CameraId, at_ms: i64| {
+        if let Some(v) = shared.faces_live.conclude(event_id) {
+            let _ = shared.engine.events.send(NvrEvent::Face {
+                camera: camera.clone(),
+                event_id,
+                person: v.person,
+                name: v.name,
+                score: v.score,
+                at_ms,
+            });
+        }
+    };
     loop {
         tokio::select! {
             update = updates.recv() => {
@@ -247,6 +261,7 @@ pub(super) async fn run_events(
                             }
                             if silent.remove(&e.id) {
                                 // Nothing recognized in it: not an event.
+                                shared.faces_live.discard(e.id);
                                 match db.delete_event(e.id).await {
                                     Ok(_) => info!(%camera, id = e.id, "motion without any object recognized: no event"),
                                     Err(err) => warn!(%camera, id = e.id, error = %err, "cannot remove motion without objects"),
@@ -263,6 +278,7 @@ pub(super) async fn run_events(
                             }
                             info!(%camera, id = e.id, duration_s = (end_ms - e.start_ms) / 1000, score = format!("{:.3}", e.score), "motion ended");
                             announce(&e);
+                            conclude_face(e.id, &camera, e.end_ms.unwrap_or(end_ms));
                         }
                     }
                     MotionUpdate::Crossing { camera, line, forward, at_ms } => {
@@ -272,6 +288,15 @@ pub(super) async fn run_events(
                     // A failure: whatever the schedule.
                     // (The WebSocket sends the camera again with it.)
                     MotionUpdate::Picture { camera, problem } => {
+                        let _ = shared.engine.events.send(NvrEvent::PictureState { camera, problem });
+                    }
+                    // While the camera is being turned (PTZ), the whole view
+                    // changes on purpose: not a "moved" alert.
+                    MotionUpdate::Moved { camera, .. } if turning(&shared, &camera).await => {
+                        debug!(%camera, "whole-view change while the camera turns: not a move");
+                    }
+                    MotionUpdate::Moved { camera, moved } => {
+                        let problem = moved.then_some(rustnvr_core::PictureProblem::Moved);
                         let _ = shared.engine.events.send(NvrEvent::PictureState { camera, problem });
                     }
                 }
@@ -347,6 +372,7 @@ pub(super) async fn run_events(
                     }
                     if silent.remove(&e.id) {
                         // Nothing recognized in it: not an event.
+                        shared.faces_live.discard(e.id);
                         match db.delete_event(e.id).await {
                             Ok(_) => info!(%camera, id = e.id, "detection of the camera without any object: no event"),
                             Err(err) => warn!(%camera, id = e.id, error = %err, "cannot remove detection without objects"),
@@ -355,6 +381,7 @@ pub(super) async fn run_events(
                     }
                     info!(%camera, id = e.id, duration_s = (at_ms - e.start_ms) / 1000, "detection of the camera ended");
                     announce(&e);
+                    conclude_face(e.id, &camera, e.end_ms.unwrap_or(at_ms));
                     continue;
                 }
                 if detecting_off_schedule.contains(&camera) {
@@ -1293,6 +1320,15 @@ async fn recognize(
                 &super::parked::vehicles(&found),
             );
         }
+        // Live face recognition: when a person is on this picture and it is
+        // on, recognize the faces and label the event. Never blocks recording
+        // and does nothing when off (see faces_live).
+        if objects.iter().any(|o| o.label == "person") && shared.faces_live.is_on() {
+            shared
+                .faces_live
+                .recognize_on(shared, event.id, &jpeg)
+                .await;
+        }
         keep_picture(
             shared,
             &event.camera,
@@ -1628,6 +1664,21 @@ pub(super) async fn vision_models(
     let Some(config) = asked.vision else {
         return Err(ControlError::Internal("vision settings lost".into()));
     };
+    // A key variable named through the API must be a namespaced recognition
+    // key, or the one already stored for this same service and address.
+    if let Some(name) = config
+        .api_key_env
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        let legacy_ok = previous.vision.as_ref().is_some_and(|pv| {
+            pv.api_key_env.as_deref().map(str::trim) == Some(name)
+                && pv.provider == config.provider
+                && pv.base_url() == config.base_url()
+        });
+        super::secret_env::check_ai_key_env_api(name, legacy_ok)?;
+    }
     let vision = rustnvr_ai::vision::Vision::from_config(&config, |n| std::env::var(n).ok())
         .map_err(|e| ControlError::Invalid(format!("modèle de vision : {e}")))?;
     vision
@@ -2073,6 +2124,41 @@ pub(super) async fn mqtt_view(shared: &Arc<Shared>) -> MqttView {
     }
 }
 
+/// Chooses the MQTT password to store from the interface input. A non-empty
+/// password replaces the stored one, an empty string clears it, and an
+/// omitted password (`None`) keeps the stored one only when `keep_allowed`
+/// (the broker address, user and encryption are unchanged). When a secret is
+/// stored, the password is omitted and `keep_allowed` is false, the request
+/// is rejected (`Invalid`) rather than silently dropping the secret: the
+/// operator is asked to type it again, so it is never sent to a new broker a
+/// retarget points at, nor sent in clear after TLS is turned off.
+fn mqtt_password(
+    input: Option<Secret>,
+    keep_allowed: bool,
+    previous: &MqttConfig,
+) -> Result<(Option<Secret>, Option<String>), ControlError> {
+    match input {
+        Some(p) if p.is_empty() => Ok((None, None)),
+        Some(p) => Ok((Some(p), None)),
+        None => {
+            let stored = previous.password.as_ref().is_some_and(|p| !p.is_empty())
+                || previous.password_env.is_some();
+            if !stored {
+                Ok((None, None))
+            } else if keep_allowed {
+                Ok((previous.password.clone(), previous.password_env.clone()))
+            } else {
+                Err(ControlError::Invalid(
+                    "la connexion au broker MQTT a changé (adresse, utilisateur, \
+                     chiffrement ou certificat) : saisissez à nouveau le mot de passe \
+                     (ou cochez « Supprimer le mot de passe enregistré »)"
+                        .into(),
+                ))
+            }
+        }
+    }
+}
+
 /// Validates, stores and applies MQTT settings from the interface.
 pub(super) async fn set_mqtt(shared: &Arc<Shared>, input: MqttInput) -> Result<(), ControlError> {
     let path = shared.managed_mqtt_file.clone().ok_or_else(|| {
@@ -2084,22 +2170,31 @@ pub(super) async fn set_mqtt(shared: &Arc<Shared>, input: MqttInput) -> Result<(
         .username
         .map(|u| u.trim().to_owned())
         .filter(|u| !u.is_empty());
-    // No password in the input keeps the stored one (never sent back).
-    let (password, password_env) = match input.password {
-        Some(p) if p.is_empty() => (None, None),
-        Some(p) => (Some(p), None),
-        None => (previous.password.clone(), previous.password_env.clone()),
-    };
+    let ca_file = input
+        .ca_file
+        .map(|p| p.trim().to_owned())
+        .filter(|p| !p.is_empty())
+        .map(std::path::PathBuf::from);
+    // The stored password may be reused for an omitted one only when the
+    // broker it would be sent to is unchanged: same host, port and user, TLS
+    // not turned off (it would then travel in clear) and the same CA file.
+    // Without a user name no password is sent at all, so the question is moot.
+    // If the connection changed and a password was stored, `mqtt_password`
+    // rejects the request so the operator types it again rather than having
+    // it silently dropped (and the camera fail to connect) or leaked.
+    let keep_allowed = username.is_none()
+        || (input.host.trim().eq_ignore_ascii_case(&previous.host)
+            && input.port == previous.port
+            && username.as_deref() == previous.username.as_deref()
+            && !(previous.tls && !input.tls)
+            && ca_file == previous.ca_file);
+    let (password, password_env) = mqtt_password(input.password, keep_allowed, &previous)?;
     let config = MqttConfig {
         enabled: input.enabled,
         host: input.host.trim().to_owned(),
         port: input.port,
         tls: input.tls,
-        ca_file: input
-            .ca_file
-            .map(|p| p.trim().to_owned())
-            .filter(|p| !p.is_empty())
-            .map(std::path::PathBuf::from),
+        ca_file,
         password: username.as_ref().and(password),
         password_env: username.as_ref().and(password_env),
         username,
@@ -2591,6 +2686,41 @@ impl NvrView for MqttBridge {
             let api = shared.api.get().cloned().ok_or("API pas encore prête")?;
             drop(shared);
             api.say(camera.as_str(), &text).await.map(|_| ())
+        })
+    }
+
+    fn people(&self) -> BoxFuture<'_, Vec<(i64, String)>> {
+        Box::pin(async move {
+            let Some(shared) = self.0.upgrade() else {
+                return Vec::new();
+            };
+            // Only when live face recognition is on: off → no sensors.
+            let on = shared
+                .ai_settings
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .0
+                .faces;
+            if !on {
+                return Vec::new();
+            }
+            let Some(db) = shared.database.as_ref() else {
+                return Vec::new();
+            };
+            match db.people().await {
+                Ok(people) => people.into_iter().map(|p| (p.id, p.name)).collect(),
+                Err(_) => Vec::new(),
+            }
+        })
+    }
+
+    fn known_people(&self) -> BoxFuture<'_, Vec<i64>> {
+        Box::pin(async move {
+            let shared = self.0.upgrade();
+            match shared.as_ref().and_then(|s| s.database.as_ref()) {
+                Some(db) => db.known_people().await.unwrap_or_default(),
+                None => Vec::new(),
+            }
         })
     }
 }
@@ -3339,6 +3469,10 @@ pub(super) fn ai_view(shared: &Arc<Shared>) -> AiView {
             .iter()
             .map(|m| model_view(shared, m, None))
             .collect(),
+        face_models: rustnvr_ai::models::FACE_MODELS
+            .iter()
+            .map(|m| model_view(shared, m, None))
+            .collect(),
         edgetpu_available: cfg!(feature = "edgetpu"),
         edgetpu_models: rustnvr_ai::models::EDGETPU_MODELS
             .iter()
@@ -3572,6 +3706,39 @@ pub(super) async fn ai_download_model(
     }
 }
 
+/// Validates the recognition key environment variables of `settings`
+/// (DeepStack provider and vision model) that arrived through the API. A name
+/// is accepted when it is a namespaced recognition key, or when it equals the
+/// one `previous` already stores for the same address (legacy escape); the
+/// server's own secret variables are always refused.
+fn check_settings_key_env(settings: &AiConfig, previous: &AiConfig) -> Result<(), ControlError> {
+    if let Some(AiProviderConfig::DeepstackHttp {
+        url,
+        api_key_env: Some(name),
+    }) = &settings.provider
+        && !name.trim().is_empty()
+    {
+        let legacy_ok = matches!(&previous.provider, Some(AiProviderConfig::DeepstackHttp { url: pu, api_key_env: Some(pn) })
+            if pn.trim() == name.trim() && pu.trim() == url.trim());
+        super::secret_env::check_ai_key_env_api(name, legacy_ok)?;
+    }
+    if let Some(v) = &settings.vision
+        && let Some(name) = v
+            .api_key_env
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+    {
+        let legacy_ok = previous.vision.as_ref().is_some_and(|pv| {
+            pv.api_key_env.as_deref().map(str::trim) == Some(name)
+                && pv.provider == v.provider
+                && pv.base_url() == v.base_url()
+        });
+        super::secret_env::check_ai_key_env_api(name, legacy_ok)?;
+    }
+    Ok(())
+}
+
 /// Starts the provider of `settings` (refused if it cannot start), stores the
 /// settings in `ai.ui.toml` and uses them from the next event on.
 pub(super) async fn set_ai(
@@ -3591,6 +3758,9 @@ pub(super) async fn set_ai(
         .0
         .clone();
     keep_vision_key(&previous, &mut settings);
+    // Credential variables named through the API may only be namespaced
+    // recognition keys, or the ones already stored for the same address.
+    check_settings_key_env(&settings, &previous)?;
     // The vision model first: a mistake in it changes nothing.
     let vision = start_vision(&settings);
     if let (Some(e), Some(_)) = (&vision.1, &settings.vision) {
@@ -3648,8 +3818,13 @@ pub(super) async fn set_ai(
         api.set_ai_provider(shared.ai().map(|a| a.provider().to_owned()));
     }
     info!(provider = ?shared.ai().map(|a| a.provider().to_owned()), "object recognition settings changed from the web interface");
+    // Arm or disarm live face recognition to match the new `faces` setting.
+    shared.faces_live.rebuild(shared).await;
     // MQTT announces or removes the « person » sensors.
     let _ = shared.engine.events.send(NvrEvent::CamerasChanged);
+    // MQTT announces or removes the per-person face sensors (the `faces`
+    // toggle changes whether `people()` returns anyone).
+    let _ = shared.engine.events.send(NvrEvent::FacesChanged);
     Ok(())
 }
 
@@ -3657,7 +3832,7 @@ pub(super) async fn set_ai(
 const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Checks a recognition server (not stored) with a test pattern.
-pub(super) async fn ai_probe(input: AiProbeInput) -> AiProbeResult {
+pub(super) async fn ai_probe(shared: &Arc<Shared>, input: AiProbeInput) -> AiProbeResult {
     let failed = |error: String| AiProbeResult {
         ok: false,
         ms: 0,
@@ -3666,14 +3841,28 @@ pub(super) async fn ai_probe(input: AiProbeInput) -> AiProbeResult {
     };
     let api_key = match input.api_key_env.as_deref().map(str::trim) {
         None | Some("") => None,
-        Some(var) => match std::env::var(var) {
-            Ok(key) => Some(rustnvr_core::Secret::new(key)),
-            Err(_) => {
-                return failed(format!(
-                    "la variable d'environnement {var} (clé d'API) n'existe pas dans le conteneur"
-                ));
+        Some(var) => {
+            // A name arriving through the API is honored only when it is a
+            // namespaced recognition key, or when it already names the key of
+            // the configured provider at this same address; server variables
+            // are always refused. This stops a caller reading any variable.
+            let legacy_ok = {
+                let stored = shared.ai_settings.lock().unwrap_or_else(|e| e.into_inner());
+                matches!(&stored.0.provider, Some(AiProviderConfig::DeepstackHttp { url, api_key_env: Some(name) })
+                    if name.trim() == var && url.trim() == input.url.trim())
+            };
+            if let Err(e) = super::secret_env::check_ai_key_env_api(var, legacy_ok) {
+                return failed(e.to_string());
             }
-        },
+            match std::env::var(var) {
+                Ok(key) => Some(rustnvr_core::Secret::new(key)),
+                Err(_) => {
+                    return failed(format!(
+                        "la variable d'environnement {var} (clé d'API) n'existe pas dans le conteneur"
+                    ));
+                }
+            }
+        }
     };
     let started = std::time::Instant::now();
     let result = rustnvr_ai::probe(input.url.trim(), api_key, PROBE_TIMEOUT).await;
@@ -3708,6 +3897,9 @@ fn probe_error(e: &rustnvr_ai::AiError) -> String {
         ),
         AiError::Provider(msg) => format!(
             "le serveur répond, mais la détection échoue : {msg} (module de détection installé et démarré ?)"
+        ),
+        AiError::Redirected(status) => format!(
+            "le serveur redirige vers une autre adresse (réponse {status}), que RustNVR ne suit pas : indiquez l'adresse finale (souvent https:// au lieu de http://)"
         ),
         AiError::Timeout(d) => format!(
             "pas de réponse en {} s : le premier appel peut charger le modèle, réessayez",
@@ -3770,6 +3962,63 @@ pub(super) async fn ai_test(
 mod tests {
     use super::*;
     use rustnvr_core::{CrossingDirection, CrossingLine};
+
+    fn stored_mqtt() -> MqttConfig {
+        MqttConfig {
+            host: "broker.example".to_owned(),
+            port: 8883,
+            username: Some("nvr".to_owned()),
+            password: Some(Secret::new("stored-pass")),
+            password_env: None,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn mqtt_keeps_stored_password_for_the_same_broker() {
+        let (password, env) = mqtt_password(None, true, &stored_mqtt())
+            .expect("an unchanged broker keeps the secret");
+        assert_eq!(
+            password.as_ref().map(|p| p.expose().to_owned()),
+            Some("stored-pass".to_owned())
+        );
+        assert!(env.is_none());
+    }
+
+    #[test]
+    fn mqtt_rejects_an_omitted_password_when_the_broker_changes() {
+        // `keep_allowed` is false once the host, port, user, TLS or CA file
+        // changed: an omitted password is rejected, not sent to the new
+        // broker nor silently dropped.
+        let err = mqtt_password(None, false, &stored_mqtt())
+            .expect_err("a changed broker without a password is rejected");
+        assert!(matches!(err, ControlError::Invalid(_)), "{err:?}");
+    }
+
+    #[test]
+    fn mqtt_without_a_stored_password_does_not_error() {
+        let mut previous = stored_mqtt();
+        previous.password = None;
+        let (password, env) =
+            mqtt_password(None, false, &previous).expect("nothing stored, nothing to protect");
+        assert!(password.is_none() && env.is_none());
+    }
+
+    #[test]
+    fn mqtt_explicit_password_overrides_and_empty_clears() {
+        let (password, _) = mqtt_password(Some(Secret::new("typed")), false, &stored_mqtt())
+            .expect("an explicit password is accepted");
+        assert_eq!(
+            password.as_ref().map(|p| p.expose().to_owned()),
+            Some("typed".to_owned())
+        );
+        let (cleared, env) = mqtt_password(Some(Secret::new("")), true, &stored_mqtt())
+            .expect("an empty password is accepted");
+        assert!(
+            cleared.is_none() && env.is_none(),
+            "an empty password clears it"
+        );
+    }
 
     #[test]
     fn vision_follows_the_objects_chosen() {

@@ -89,6 +89,13 @@ pub async fn probe(
     let Some(index) = selected.filter(|_| wait_for_key_frame) else {
         return Ok(report);
     };
+    // A connection test should not hang up to the full `params_timeout` on a
+    // camera that never sends its parameters: bound the wait by the stall
+    // timeout instead.
+    let opts = &SessionOptions {
+        params_timeout: opts.params_timeout.min(opts.stall_timeout),
+        ..opts.clone()
+    };
     let mut playing = RtspSession::start(described, index, None, opts, 0).await?;
     let started = Instant::now();
     loop {

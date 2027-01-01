@@ -30,7 +30,8 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
 - Commandes `probe` (test de connexion), `check-config`, `recover`, `health`
   (le serveur en marche répond-il ? Contrôle de santé de l'image Docker),
   `reset-password` (mot de passe perdu : nouveau mot de passe d'un compte,
-  rendu administrateur).
+  rendu administrateur, ses jetons d'API révoqués sauf avec
+  `--keep-tokens`).
 - Sauvegarde et restauration de la configuration (Paramètres → Sauvegarde) :
   un fichier chiffré par une phrase secrète (caméras et leurs mots de passe,
   stockage, MQTT, IA, webhooks, zones et lignes, mur, flèches des trajets),
@@ -57,7 +58,12 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   temps ; administrateurs, et lecteurs avec la case « Peut parler » ; HTTPS
   obligatoire pour le micro (un son envoyé par RustNVR est sorti de la
   sonnette Reolink le 16/12 ; ⚠ le bouton avec le micro du navigateur et
-  l'EZVIZ pas encore essayés).
+  l'EZVIZ pas encore essayés). Les Reolink sans backchannel ONVIF passent par
+  le protocole de Reolink, port 9000 (un carillon envoyé par un programme
+  d'essai est sorti d'une E1 Pro le 30/12, puis « Parler »
+  depuis RustNVR y a fonctionné). Une Reolink qui dit ne pas savoir parler
+  (RLC-410) n'a pas ce cadre. Le même bouton « Parler » est aussi sur l'image du
+  direct quand une seule caméra est affichée en grand.
 - Messages enregistrés (après la 2026.12.02) : Paramètres → Sons (carillon,
   bip, alarme fournis ; fichiers MP3, WAV… ou enregistrement au micro,
   60 s au plus), menu « Message » du cadre « Haut-parleur », sélecteur « Message » et
@@ -276,6 +282,13 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   et Telegram, une courte vidéo de l'événement en second message (H.264,
   masques compris ; conversion vérifiée avec FFmpeg, ⚠ pas encore reçue sur
   un vrai téléphone).
+- Notifications, après la 2026.12.02 (issue #53) : la vidéo seule sans
+  l'alerte du début (l'alerte part si la vidéo ne peut pas partir), message
+  de la vidéo au choix, messages dans la langue de RustNVR (français,
+  anglais, danois) ; testé de l'événement à un faux serveur ntfy ; vidéo
+  seule et messages en anglais reçus sur un vrai Discord (29/12) ; ⚠ pas
+  encore essayés : événements sur ntfy et Telegram réels, message au choix,
+  danois.
 - Interface dans la barre latérale de Home Assistant (ingress), avec l'app
   « RustNVR Proxy » (dépôt RustNVR-HomeAssistant depuis la 2026.11.11)
   ([wiki](https://github.com/Guiyomee/RustNVR/wiki/FR-Home-Assistant)) ;
@@ -323,6 +336,11 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
 - Page d'accueil au choix par navigateur (Paramètres → Interface : vue
   d'ensemble, mur d'écrans, événements, images ou lecture ; ⚠ pas encore
   essayée dans un navigateur).
+- Mode « Bureau » au choix par navigateur (Paramètres → Interface →
+  Disposition, écrans d'au moins 1024 px) : les pages dans des fenêtres à
+  déplacer, redimensionner, réduire ou coller aux bords, avec une barre des
+  tâches (essayé dans Edge sans caméra ; ⚠ direct vidéo, « Parler » et
+  Home Assistant pas encore).
 - API REST `/api/v1` et WebSocket temps réel
   ([API_CONTRACT.md](../API_CONTRACT.md)) ; double authentification (code
   TOTP d'une application, codes de secours) et jetons d'API par appareil, en

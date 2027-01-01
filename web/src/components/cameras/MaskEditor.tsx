@@ -1,7 +1,8 @@
 import { Check, Square, Trash, Undo2, Pentagon } from 'lucide-react'
 import { useRef, useState, type PointerEvent, type ReactNode } from 'react'
-import type { PrivacyMask } from '../../types/api'
+import type { DetectedObject, PrivacyMask } from '../../types/api'
 import { Button } from '../ui/Button'
+import { DetectionBoxes } from './DetectionBoxes'
 import { t } from '../../lib/i18n'
 
 const MAX_MASKS = 8
@@ -37,7 +38,7 @@ type Drag = { mask: null; point: number } | { mask: number; point: number; /** O
  * the corners of a polygon; drag a point (or a corner of a rectangle) to
  * move it. Coordinates are fractions of the picture (0..1).
  */
-export function MaskEditor({ background, masks, onChange, disabled = false, aspect = 16 / 9 }: { background: ReactNode; masks: PrivacyMask[]; onChange: (masks: PrivacyMask[]) => void; disabled?: boolean; /** Width / height of the camera picture. */ aspect?: number }) {
+export function MaskEditor({ background, masks, onChange, detections = [], disabled = false, aspect = 16 / 9 }: { background: ReactNode; masks: PrivacyMask[]; onChange: (masks: PrivacyMask[]) => void; /** Boxes the AI found on the current picture (optional). */ detections?: (DetectedObject & { kept?: boolean })[]; disabled?: boolean; /** Width / height of the camera picture. */ aspect?: number }) {
   const svgRef = useRef<SVGSVGElement>(null)
   const [shape, setShape] = useState<Shape>('rect')
   const [start, setStart] = useState<Point | null>(null)
@@ -108,6 +109,7 @@ export function MaskEditor({ background, masks, onChange, disabled = false, aspe
     <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_280px]">
       <div className="relative overflow-hidden rounded-md border border-line bg-bg-2" style={{ aspectRatio: aspect }}>
         <div className="absolute inset-0">{background}</div>
+        <DetectionBoxes objects={detections} />
         <svg
           ref={svgRef}
           viewBox={`0 0 ${W} ${H}`}

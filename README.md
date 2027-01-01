@@ -169,6 +169,10 @@ Reference, in French:
 [API](API_CONTRACT.md) ·
 [Technical choices](docs/adr/0001-choix-techniques-fondamentaux.md)
 
+## Development
+
+🤖 RustNVR is developed with the help of [Claude](https://claude.com) (Anthropic), which writes a good part of the code. The choices and the tests on real cameras are made by the maintainer.
+
 ## Support
 
 💬 Feedback, a camera that does not work, an idea: open an [issue](https://github.com/Guiyomee/RustNVR/issues) or ask on [Discord](https://discord.gg/6aDKTM6pXY), in English or French.
