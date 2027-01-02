@@ -6,26 +6,19 @@
 //! until it is accepted; its SHA-256 fingerprint is logged so that it can be
 //! compared with the one the browser shows.
 
-use axum::Router;
-use axum::extract::ConnectInfo;
-use hyper_util::rt::{TokioExecutor, TokioIo};
-use hyper_util::server::conn::auto::Builder;
-use hyper_util::service::TowerToHyperService;
 use rustls::ServerConfig;
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::task::JoinSet;
+use tokio::net::TcpStream;
 use tokio_rustls::TlsAcceptor;
-use tokio_util::sync::CancellationToken;
-use tower::ServiceExt as _;
+use tokio_rustls::server::TlsStream;
 
 /// A client must finish the TLS handshake within this delay.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-/// Connections still open at shutdown are closed after this delay.
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
 /// SHA-256 fingerprint of a DER certificate, as browsers show it (`AA:BB:…`).
 pub fn fingerprint(der: &[u8]) -> String {
@@ -182,74 +175,31 @@ pub fn server_config(cert: &Path, key: &Path) -> Result<(Arc<ServerConfig>, Stri
     Ok((Arc::new(config), print))
 }
 
-/// Serves `app` over TLS until `shutdown`.
-pub(crate) async fn serve(
-    listener: tokio::net::TcpListener,
-    app: Router,
-    config: Arc<ServerConfig>,
-    shutdown: CancellationToken,
-) -> std::io::Result<()> {
-    let acceptor = TlsAcceptor::from(config);
-    let mut connections = JoinSet::new();
-    loop {
-        let (tcp, peer) = tokio::select! {
-            _ = shutdown.cancelled() => break,
-            accepted = listener.accept() => match accepted {
-                Ok(a) => a,
-                Err(e) => {
-                    tracing::debug!(error = %e, "accept failed");
-                    continue;
-                }
-            },
-        };
-        // Finished connections are reaped as new ones arrive.
-        while connections.try_join_next().is_some() {}
-        let acceptor = acceptor.clone();
-        let app = app.clone();
-        connections.spawn(async move {
-            // A TLS handshake starts with 0x16; anything else is plain HTTP.
-            let mut first = [0u8; 1];
-            match tokio::time::timeout(HANDSHAKE_TIMEOUT, tcp.peek(&mut first)).await {
-                Ok(Ok(1)) if first[0] != 0x16 => {
-                    redirect_plain_http(tcp).await;
-                    return;
-                }
-                Ok(Ok(1)) => {}
-                _ => return,
-            }
-            let tls = match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await {
-                Ok(Ok(s)) => s,
-                Ok(Err(e)) => {
-                    tracing::debug!(client = %peer, error = %e, "TLS handshake failed");
-                    return;
-                }
-                Err(_) => return,
-            };
-            // Same request extension as `into_make_service_with_connect_info`.
-            let service =
-                app.map_request(move |mut req: axum::http::Request<hyper::body::Incoming>| {
-                    req.extensions_mut().insert(ConnectInfo(peer));
-                    req
-                });
-            let builder = Builder::new(TokioExecutor::new());
-            if let Err(e) = builder
-                .serve_connection_with_upgrades(
-                    TokioIo::new(tls),
-                    TowerToHyperService::new(service),
-                )
-                .await
-            {
-                tracing::debug!(client = %peer, error = %e, "HTTPS connection ended");
-            }
-        });
+/// Opens the HTTPS side of an accepted connection; `None` when it is already
+/// over: plain HTTP (sent to the HTTPS address), or no handshake in time.
+pub(crate) async fn accept(
+    acceptor: TlsAcceptor,
+    tcp: TcpStream,
+    peer: SocketAddr,
+) -> Option<TlsStream<TcpStream>> {
+    // A TLS handshake starts with 0x16; anything else is plain HTTP.
+    let mut first = [0u8; 1];
+    match tokio::time::timeout(HANDSHAKE_TIMEOUT, tcp.peek(&mut first)).await {
+        Ok(Ok(1)) if first[0] != 0x16 => {
+            redirect_plain_http(tcp).await;
+            return None;
+        }
+        Ok(Ok(1)) => {}
+        _ => return None,
     }
-    // WebSockets close themselves on shutdown; give requests a moment.
-    let _ = tokio::time::timeout(SHUTDOWN_GRACE, async {
-        while connections.join_next().await.is_some() {}
-    })
-    .await;
-    connections.abort_all();
-    Ok(())
+    match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await {
+        Ok(Ok(s)) => Some(s),
+        Ok(Err(e)) => {
+            tracing::debug!(client = %peer, error = %e, "TLS handshake failed");
+            None
+        }
+        Err(_) => None,
+    }
 }
 
 #[cfg(test)]
@@ -340,8 +290,14 @@ mod tests {
             .await
             .expect("bind");
         let addr = listener.local_addr().expect("addr");
-        let shutdown = CancellationToken::new();
-        let server = tokio::spawn(serve(listener, Router::new(), config, shutdown.clone()));
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        let server = tokio::spawn(crate::serve::serve(
+            listener,
+            axum::Router::new(),
+            Some(config),
+            crate::serve::Limits::new(1024, Vec::new()),
+            shutdown.clone(),
+        ));
         let mut tcp = tokio::net::TcpStream::connect(addr).await.expect("connect");
         tcp.write_all(format!("GET /live HTTP/1.1\r\nHost: {addr}\r\n\r\n").as_bytes())
             .await

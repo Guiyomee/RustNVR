@@ -50,13 +50,24 @@ pub(super) fn clip_period(event: &DetectionEvent) -> (i64, i64) {
     (start - BEFORE_MS, end)
 }
 
+/// Two segments closer than this follow each other: a few milliseconds
+/// separate the end of one from the start of the next.
+const JOINT_MS: i64 = 500;
+
+/// Whether the finished segments `list` reach `to`. An end just before it is
+/// enough: between two segments, the next one starts after `to`, is never in
+/// the list, and would be waited for until giving up.
+fn reaches(list: &[SegmentRecord], to: i64) -> bool {
+    list.last().is_some_and(|s| s.end_ms >= to - JOINT_MS)
+}
+
 /// Segments to join, back to back: one destination per moment.
 pub(super) fn chain(list: Vec<SegmentRecord>) -> Vec<SegmentRecord> {
     let mut out: Vec<SegmentRecord> = Vec::new();
     for s in list {
         if out
             .last()
-            .is_none_or(|last| s.start_ms >= last.end_ms - 500)
+            .is_none_or(|last| s.start_ms >= last.end_ms - JOINT_MS)
         {
             out.push(s);
         }
@@ -230,8 +241,7 @@ async fn cut(
                 .await
                 .map_err(|e| e.to_string())?,
         );
-        let covered = list.last().is_some_and(|s| s.end_ms >= to);
-        if covered || tokio::time::Instant::now() >= deadline {
+        if reaches(&list, to) || tokio::time::Instant::now() >= deadline {
             break list;
         }
         let (r, c) = (roots.clone(), camera.to_owned());
@@ -798,6 +808,15 @@ mod tests {
             assert!((3.5..=4.5).contains(&duration), "sound {duration}");
         }
         assert!(with.is_ok(), "banners: {with:?}");
+    }
+
+    #[test]
+    fn a_clip_ending_between_two_segments_is_not_waited_for() {
+        let list = [segment("local", 0, 4_993)];
+        assert!(reaches(&list, 4_990));
+        assert!(reaches(&list, 5_000), "the next one starts at 5 003");
+        assert!(!reaches(&list, 9_000), "the next one is being written");
+        assert!(!reaches(&[], 5_000));
     }
 
     #[test]

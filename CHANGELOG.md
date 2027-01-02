@@ -236,6 +236,10 @@ précautions) sont sur la page de chaque
   déjà enregistré reste juste.
 
 ### Sécurité et maintenance
+- **Meilleure résistance aux connexions abusives**, mise à jour conseillée.
+  L'interface accepte au plus 256 connexions à la fois par adresse. Derrière
+  un reverse proxy, déclarez-le dans `web.trusted_proxies` : cette limite ne
+  s'applique alors pas à lui.
 - Sauvegardes : un jeton d'API ne peut ni régler, ni lancer, ni restaurer
   une sauvegarde, ni régler la réception ou les services en ligne. Modifier
   une tâche sans redonner sa clé S3 ou le code de l'autre RustNVR ne garde
@@ -364,6 +368,9 @@ précautions) sont sur la page de chaque
   recopiée (merci à wangfu91).
 
 ### Corrections
+- **Vidéo d'un événement reçue 5 minutes trop tard** : quand l'événement
+  se terminait juste entre deux fichiers d'enregistrement, la vidéo (webhooks,
+  Home Assistant) attendait un fichier qui ne venait pas.
 - **Caméra qui ne se connectait plus depuis la 2026.12.03** (Yi avec
   yi-hack, signalé par bastgau) : une caméra qui annonce un niveau H.264 trop
   bas pour la taille de son image est de nouveau acceptée.

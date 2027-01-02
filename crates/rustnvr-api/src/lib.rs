@@ -38,6 +38,7 @@ mod replay;
 mod restore;
 mod routes;
 mod self_update;
+mod serve;
 mod sounds;
 mod speech;
 mod state;
@@ -117,19 +118,9 @@ impl ApiServer {
             .store(tls.is_some(), std::sync::atomic::Ordering::Relaxed);
         let app = router(state.clone(), &static_dir);
         let shutdown = state.shutdown.clone();
-        let task = tokio::spawn(async move {
-            match tls {
-                Some(config) => tls::serve(listener, app, config, shutdown).await,
-                None => {
-                    axum::serve(
-                        listener,
-                        app.into_make_service_with_connect_info::<SocketAddr>(),
-                    )
-                    .with_graceful_shutdown(shutdown.cancelled_owned())
-                    .await
-                }
-            }
-        });
+        let proxies = state.trusted_proxies.get().cloned().unwrap_or_default();
+        let limits = serve::Limits::new(serve::raise_open_files(), proxies);
+        let task = tokio::spawn(serve::serve(listener, app, tls, limits, shutdown));
         Ok(Self {
             local_addr,
             state,

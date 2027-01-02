@@ -278,7 +278,8 @@ static_dir = "web/dist"
 # Behind a reverse proxy (Nginx Proxy Manager, Traefik, Caddy…): its address
 # or network. Failed logins then lock out the client the proxy names
 # (X-Forwarded-For), not everyone behind the proxy. Only list machines you
-# control: that header is believed from them.
+# control: that header is believed from them. They also have no limit of their
+# own on connections (256 per address otherwise).
 # trusted_proxies = ["192.168.1.5", "172.18.0.0/16"]
 # Language of RustNVR itself (a translation file of the interface: fr, en,
 # da…): names of the Home Assistant entities, and the language of browsers
