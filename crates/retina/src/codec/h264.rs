@@ -19,7 +19,7 @@ use crate::codec::{AllPixelDimensions, DepacketizeError};
 use crate::inputs::Input as _;
 use crate::{
     Timestamp,
-    codec::h26x::TolerantBitReader,
+    codec::h26x::{Syntax, TolerantBitReader},
     rtp::{ReceivedPacket, ReceivedPacketBuilder},
 };
 
@@ -833,25 +833,25 @@ impl Depacketizer {
                 let seen_extra_trailing_data =
                     old_ip.map(|o| o.seen_extra_trailing_data).unwrap_or(false);
                 // TODO: could map this to a RtpPacketError more accurately.
-                self.parameters = Some(InternalParameters::parse_sps_and_pps(
+                let new = InternalParameters::parse_sps_and_pps(
                     sps_nal,
                     pps_nal,
                     seen_extra_trailing_data,
                     self.frame_format.h26x_framing,
-                )?);
-                true
+                )?;
+                InternalParameters::update(&mut self.parameters, new)
             }
             (Some(_), None, Some(old_ip)) | (None, Some(_), Some(old_ip)) => {
                 let sps_nal = new_sps.as_deref().unwrap_or(&old_ip.sps_nal);
                 let pps_nal = new_pps.as_deref().unwrap_or(&old_ip.pps_nal);
                 // TODO: as above, could map this to a RtpPacketError more accurately.
-                self.parameters = Some(InternalParameters::parse_sps_and_pps(
+                let new = InternalParameters::parse_sps_and_pps(
                     sps_nal,
                     pps_nal,
                     old_ip.seen_extra_trailing_data,
                     self.frame_format.h26x_framing,
-                )?);
-                true
+                )?;
+                InternalParameters::update(&mut self.parameters, new)
             }
             _ => false,
         };
@@ -1043,9 +1043,31 @@ struct InternalParameters {
     pps_nal: Bytes,
 
     seen_extra_trailing_data: bool,
+
+    /// What was read of the SPS.
+    sps_syntax: Syntax,
 }
 
 impl InternalParameters {
+    /// RustNVR patch: true if the decoder is configured alike: nothing but the
+    /// stray bytes after the end of a parameter set differs (see `Syntax`).
+    fn same_syntax(&self, other: &Self) -> bool {
+        self.sps_syntax == other.sps_syntax && self.pps_nal == other.pps_nal
+    }
+
+    /// RustNVR patch: replaces `current` by `new`, unless only stray trailing
+    /// bytes changed. Returns true if it was replaced.
+    fn update(current: &mut Option<Self>, new: Self) -> bool {
+        if let Some(old) = current.as_mut()
+            && old.same_syntax(&new)
+        {
+            old.seen_extra_trailing_data |= new.seen_extra_trailing_data;
+            return false;
+        }
+        *current = Some(new);
+        true
+    }
+
     /// Parses metadata from the `format-specific-params` of a SDP `fmtp` media attribute.
     fn parse_format_specific_params(format_specific_params: &str) -> Result<Self, String> {
         let mut sprop_parameter_sets = None;
@@ -1131,11 +1153,31 @@ impl InternalParameters {
 
         let mut sps_has_extra_trailing_data = false;
         let sps_hex = crate::hex::LimitedHex::new(sps_nal, 256);
-        let sps = h264_reader::nal::sps::SeqParameterSet::from_bits(TolerantBitReader {
-            inner: h264_reader::rbsp::BitReader::new(&*sps_rbsp),
-            has_extra_trailing_data: &mut sps_has_extra_trailing_data,
-        })
+        let mut sps_bits = 0;
+        let mut parse = |rbsp: &[u8]| {
+            sps_bits = 0;
+            SeqParameterSet::from_bits(TolerantBitReader {
+                inner: h264_reader::rbsp::BitReader::new(rbsp),
+                has_extra_trailing_data: &mut sps_has_extra_trailing_data,
+                bits_read: &mut sps_bits,
+            })
+        };
+        let sps = match parse(&sps_rbsp) {
+            // RustNVR patch: a level too low for the picture size (a Yi camera
+            // with yi-hack: level 3.2 for 1920x1088). Decoders play it: read
+            // the SPS as level 6.2; the parameters keep the camera's level.
+            Err(SpsError::FieldValueTooLarge {
+                name: "pic_size_in_map_units",
+                ..
+            }) => {
+                let mut raised = sps_rbsp.to_vec();
+                raised[2] = 62;
+                parse(&raised)
+            }
+            r => r,
+        }
         .map_err(|e| format!("Bad SPS {sps_hex}: {e:?}"))?;
+        let sps_syntax = Syntax::new(&sps_rbsp, sps_bits);
         debug!("SPS {sps_hex}: {:#?}", sps);
         if sps_has_extra_trailing_data && !seen_extra_trailing_data {
             log::warn!(
@@ -1251,6 +1293,7 @@ impl InternalParameters {
             sps_nal,
             pps_nal,
             seen_extra_trailing_data,
+            sps_syntax,
         })
     }
 
@@ -1717,7 +1760,6 @@ mod tests {
         )
         .expect("a new access unit is accepted after the oversized one is dropped");
     }
-
 
     /*
      * This test requires
@@ -2542,6 +2584,64 @@ mod tests {
         assert!(d.parameters().is_some());
     }
 
+    /// A level too low for the picture size does not refuse the stream.
+    #[test]
+    fn sps_with_understated_level() {
+        init_logging();
+        let p = super::InternalParameters::parse_format_specific_params(
+            "packetization-mode=1;profile-level-id=4D0020;sprop-parameter-sets=Z00AIJZUA8ARLyzcBAQFAAADAfQAAE4ghA==,aO48gA==",
+        )
+        .unwrap();
+        assert_eq!(p.generic_parameters.coded_pixel_dimensions(), (1920, 1088));
+        assert_eq!(p.generic_parameters.pixel_dimensions(), (1920, 1080));
+        assert_eq!(p.generic_parameters.rfc6381_codec(), "avc1.4D0020");
+        // A picture beyond every level is still refused.
+        let mut huge = p.sps_nal.to_vec();
+        huge.truncate(5);
+        huge.extend_from_slice(b"\x00\x00\x03\x00\x01\x00\x00\x03\x00\x01\x80");
+        super::InternalParameters::parse_sps_and_pps(
+            &huge,
+            &p.pps_nal,
+            false,
+            crate::codec::h26x::Framing::FourByteLength,
+        )
+        .unwrap_err();
+    }
+
+    /// Stray bytes after the SPS that change are not new parameters.
+    #[test]
+    fn sps_trailing_bytes_change() {
+        init_logging();
+        let parse = |sps: &[u8], pps: &[u8]| {
+            super::InternalParameters::parse_sps_and_pps(
+                sps,
+                pps,
+                true,
+                crate::codec::h26x::Framing::FourByteLength,
+            )
+            .unwrap()
+        };
+        const SPS: &[u8] =
+            b"\x67\x64\x00\x33\xac\x15\x14\xa0\xa0\x3d\xa1\x00\x00\x04\xf6\x00\x00\x63\x38\x04";
+        const PPS: &[u8] = b"\x68\xee\x3c\xb0";
+        let with = |tail: &[u8]| [SPS, tail].concat();
+        let mut current = Some(parse(&with(b"\x04"), PPS));
+        let first = current.as_ref().unwrap().sps_nal.clone();
+        for tail in [&b"\x0a"[..], b"", b"\x08\x01", b"\x04"] {
+            let new = parse(&with(tail), PPS);
+            assert!(!super::InternalParameters::update(&mut current, new));
+            assert_eq!(current.as_ref().unwrap().sps_nal, first);
+        }
+        // A real change (time_scale) counts.
+        let mut other = SPS.to_vec();
+        other[17] = 0x62;
+        let new = parse(&other, PPS);
+        assert!(super::InternalParameters::update(&mut current, new));
+        // So does the PPS.
+        let new = parse(&other, b"\x68\xee\x38\xb0");
+        assert!(super::InternalParameters::update(&mut current, new));
+    }
+
     #[test]
     fn sps_with_extra_trailing_bytes() {
         init_logging();
@@ -2900,8 +3000,13 @@ mod tests {
             }
             .build(data)
             .unwrap();
-            push_via_buf(d, crate::rtp::PacketMeta::from_received(&pkt), pkt.payload(), buf)
-                .unwrap();
+            push_via_buf(
+                d,
+                crate::rtp::PacketMeta::from_received(&pkt),
+                pkt.payload(),
+                buf,
+            )
+            .unwrap();
         };
         let new = || {
             super::Depacketizer::new(90_000, Some("packetization-mode=1;profile-level-id=640033"))
@@ -2923,17 +3028,38 @@ mod tests {
                     continue;
                 }
                 let fu_a = |flags: u8, part: &[u8]| {
-                    let mut p = vec![(nals[0] & 0b1110_0000) | 28, (nals[0] & 0b0001_1111) | flags];
+                    let mut p = vec![
+                        (nals[0] & 0b1110_0000) | 28,
+                        (nals[0] & 0b0001_1111) | flags,
+                    ];
                     p.extend_from_slice(part);
                     p
                 };
                 let mut buf = MarkBuf::new(65536);
                 let mut d = new();
-                push(&mut d, &mut buf, 0, false, fu_a(0b1000_0000, &nals[1..first]));
+                push(
+                    &mut d,
+                    &mut buf,
+                    0,
+                    false,
+                    fu_a(0b1000_0000, &nals[1..first]),
+                );
                 if middle > 0 {
-                    push(&mut d, &mut buf, 1, false, fu_a(0, &nals[first..first + middle]));
+                    push(
+                        &mut d,
+                        &mut buf,
+                        1,
+                        false,
+                        fu_a(0, &nals[first..first + middle]),
+                    );
                 }
-                push(&mut d, &mut buf, 2, true, fu_a(0b0100_0000, &nals[first + middle..]));
+                push(
+                    &mut d,
+                    &mut buf,
+                    2,
+                    true,
+                    fu_a(0b0100_0000, &nals[first + middle..]),
+                );
                 let Some(Ok(CodecItem::VideoFrame(frame))) = d.pull() else {
                     panic!("FU-A first={first} middle={middle}: no frame");
                 };

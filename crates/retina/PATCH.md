@@ -29,6 +29,16 @@ OR Apache-2.0), from crates.io, used by the root `Cargo.toml` through
   unit reports the loss. A source behind a bridge on port 8554 sent header
   `0x0600` every few seconds and the camera stayed offline (issue #39, 13/12);
   FFmpeg skips such a NAL too. Test `invalid_nal_header_dropped_as_loss`.
+- `src/codec/h264.rs`: an SPS whose level is too low for its picture size
+  (a Yi camera with yi-hack: level 3.2 for 1920x1088) is read as level 6.2
+  instead of failing (h264-reader checks MaxFS since 0.9.0); the parameters
+  keep the camera's level. Test `sps_with_understated_level`.
+- `src/codec/h26x.rs` (`Syntax`), `src/codec/h264.rs`, `src/codec/h265.rs`
+  (`InternalParameters::update`): parameter sets that differ only by stray
+  bytes after their end are not new parameters, the first ones are kept. A
+  Reolink Duo 2 and an RLC-840A change those bytes, and each change ended the
+  segment, the live view and the RTSP clients (issue #68). Nothing is cut
+  from what the camera sends. Tests `sps_trailing_bytes_change`.
 - `src/client/parse.rs`, `src/client/mod.rs`, `src/client/teardown.rs`:
   log lines and error messages never show the path of an RTSP address
   (stream name, sometimes a token), only `scheme://host:port` (`origin`),

@@ -64,6 +64,27 @@ enum AlertKind {
     Stale,
     /// Files read back were damaged or missing.
     Verify,
+    /// Finished recordings wait too long to be sent.
+    Late,
+}
+
+/// A finished recording waiting this long puts the job in alert.
+const LATE_ALERT_MS: i64 = 30 * 60_000;
+
+/// Why finished recordings waiting since `since_ms` put a job in alert at
+/// `now_ms` (`why`: the last error).
+fn late_alert(since_ms: Option<i64>, now_ms: i64, why: Option<&str>) -> Option<String> {
+    let since = since_ms?;
+    (now_ms - since > LATE_ALERT_MS).then(|| {
+        let why = why.map(|e| format!(" ({e})")).unwrap_or_else(|| {
+            " (la connexion ne suit pas l'enregistrement, ou la destination ne répond pas)"
+                .to_owned()
+        });
+        format!(
+            "des vidéos attendent d'être sauvegardées depuis plus de {} min{why}",
+            LATE_ALERT_MS / 60_000
+        )
+    })
 }
 
 /// Settings and running jobs.
@@ -978,16 +999,22 @@ fn alert_of(r: &Running, job: Option<&BackupJob>) -> Option<(AlertKind, String)>
         Some(t) => now - t > window_ms,
         None => r.started.elapsed() > Duration::from_millis(u64::try_from(window_ms).unwrap_or(0)),
     };
-    stale.then(|| {
+    if stale {
         let why = status
             .last_error
             .map(|e| format!(" ({e})"))
             .unwrap_or_default();
-        (
+        return Some((
             AlertKind::Stale,
             format!("aucune sauvegarde réussie depuis {hours} h{why}"),
-        )
-    })
+        ));
+    }
+    late_alert(
+        status.videos_late_since_ms,
+        now,
+        status.last_error.as_deref(),
+    )
+    .map(|m| (AlertKind::Late, m))
 }
 
 /// Publishes the alerts that changed.
@@ -1044,7 +1071,7 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
                     Ok(NvrEvent::SegmentFinished(info)) => {
                         let running = shared.backup_jobs.running.lock().unwrap_or_else(|e| e.into_inner());
                         for h in running.values().filter_map(|r| r.handle.as_ref()) {
-                            h.offer_segment(info.camera.as_str(), info.path.clone());
+                            h.offer_segment(info.camera.as_str(), info.path.clone(), info.bytes);
                         }
                     }
                     Ok(NvrEvent::SegmentsDeleted { destination, paths }) => {
@@ -1521,6 +1548,7 @@ fn status_dto(s: JobStatus) -> rustnvr_api::BackupJobStatus {
         pending_files: s.pending_files,
         pending_bytes: s.pending_bytes,
         oldest_pending_ms: s.oldest_pending_ms,
+        videos_late_since_ms: s.videos_late_since_ms,
         sent_files: s.sent_files,
         sent_bytes: s.sent_bytes,
         rate_bps: s.rate_bps,
@@ -1566,6 +1594,7 @@ pub(super) fn activity(
                 running: status.running,
                 pending_files: status.pending_files,
                 pending_bytes: status.pending_bytes,
+                videos_late_since_ms: status.videos_late_since_ms,
                 current: snap.current.map(|c| rustnvr_api::BackupActivityCurrent {
                     item: item_dto(c.item),
                     done_bytes: c.done_bytes,
@@ -1736,6 +1765,18 @@ mod tests {
             &folder("nas"),
             &rustnvr("https://a", "rnvr1.x.y")
         ));
+    }
+
+    #[test]
+    fn late_recordings_alert_after_half_an_hour() {
+        let now = 1_800_000_000_000;
+        assert_eq!(late_alert(None, now, None), None);
+        assert_eq!(late_alert(Some(now - 29 * 60_000), now, None), None);
+        let a = late_alert(Some(now - 31 * 60_000), now, None).expect("alert");
+        assert!(a.contains("30 min"), "{a}");
+        let a =
+            late_alert(Some(now - 31 * 60_000), now, Some("rclone injoignable")).expect("alert");
+        assert!(a.contains("rclone injoignable"), "{a}");
     }
 
     #[test]

@@ -189,8 +189,8 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   indisponibles sur le serveur sont affichées comme « non disponibles ». Une
   [démo en ligne](https://guiyomee.github.io/RustNVR/) montre l'interface avec
   des données fictives.
-- Interface en portugais du Brésil (`pt-br.json`, joanatas #63, relu par
-  thiagoalcav ; contrôle des clés et construction, ⚠ pas relue par nous).
+- Interface en portugais du Brésil (`pt-br.json`, joanatas #63 et #70, le
+  premier envoi relu par thiagoalcav ; contrôle des clés et construction, ⚠ pas relue par nous).
 - Interface en français, en anglais et en danois (`da.json`, Bent /
   SirBlondieDK, issue #38) ; autres langues par fichiers de
   traduction par clés, livrés (`web/src/locales/`) ou posés à côté de la

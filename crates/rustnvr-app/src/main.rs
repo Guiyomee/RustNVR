@@ -4,11 +4,11 @@ use anyhow::Context as _;
 use clap::{Parser, Subcommand};
 use rustnvr_app::Nvr;
 use rustnvr_app::logging::{self, LogFormat};
-use rustnvr_core::config::{Config, RtspTransport};
+use rustnvr_core::config::{Config, LISTEN_ENV, RtspTransport};
 use rustnvr_core::events::event_bus;
 use rustnvr_core::{CameraId, RtspTarget, Secret};
 use rustnvr_stream::{SessionOptions, probe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -202,7 +202,7 @@ async fn run(command: Command) -> anyhow::Result<ExitCode> {
             })
         }
         Command::Health { config } => {
-            let c = Config::load(&config)?;
+            let c = load_for_health(&config)?;
             anyhow::ensure!(
                 c.web.enabled,
                 "the web server is disabled (web.enabled = false)"
@@ -482,6 +482,16 @@ fn refuse_foreign_owner(data_dir: &std::path::Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Configuration for the health check. Docker runs it beside RustNVR, without
+/// the variables its start script exported (`password_env` in the Home
+/// Assistant app): a missing one, useless here, does not fail the check.
+fn load_for_health(path: &Path) -> Result<Config, rustnvr_core::config::ConfigError> {
+    Config::load_with_env(path, |name| {
+        let missing = || (name != LISTEN_ENV).then(|| "not-set-for-health".to_owned());
+        std::env::var(name).ok().or_else(missing)
+    })
+}
+
 /// Health check address of the server of `web`: its port on this machine
 /// (the loopback address when it listens on every address), over HTTPS when
 /// it serves TLS.
@@ -534,8 +544,32 @@ fn shutdown_signal() -> anyhow::Result<impl std::future::Future<Output = ()>> {
 
 #[cfg(test)]
 mod tests {
-    use super::health_url;
+    use super::{health_url, load_for_health};
     use rustnvr_core::config::WebConfig;
+
+    /// The health check of the Home Assistant app does not see the variables
+    /// its start script exported.
+    #[test]
+    fn health_check_without_the_password_variables() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[storage]\nrecordings_dir = \"/tmp/rec\"\n[web]\nlisten = \"0.0.0.0:8080\"\nusername = \"admin\"\npassword_env = \"RUSTNVR_TEST_NOT_SET_WEB\"\n",
+        )
+        .expect("config");
+        std::fs::write(
+            dir.path().join("mqtt.ui.toml"),
+            "[mqtt]\nenabled = true\nhost = \"broker\"\nusername = \"u\"\npassword_env = \"RUSTNVR_TEST_NOT_SET_MQTT\"\n",
+        )
+        .expect("mqtt");
+        assert!(rustnvr_core::config::Config::load(&path).is_err());
+        let c = load_for_health(&path).expect("loads");
+        assert_eq!(
+            health_url(&c.web).expect("url"),
+            "http://127.0.0.1:8080/api/v1/health"
+        );
+    }
 
     #[test]
     fn health_check_address() {

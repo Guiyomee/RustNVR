@@ -91,9 +91,8 @@ précautions) sont sur la page de chaque
   celle par défaut, et celle des téléphones. Un proxy qui ajoute
   `X-Frame-Options: DENY` empêche ce mode (merci à cmathias27).
 - **Interface en portugais du Brésil** (Paramètres → Interface → Langue), avec
-  les noms des entités Home Assistant et les notifications ; les textes les
-  plus récents restent en anglais en attendant leur traduction (merci à
-  joanatas, #63, et à thiagoalcav pour sa relecture).
+  les noms des entités Home Assistant et les notifications (merci à
+  joanatas, #63 et #70, et à thiagoalcav pour sa relecture).
 - **Centre de contrôle** : la vue d'ensemble, le mur d'écrans et la lecture
   sont réunis dans une seule entrée du menu, avec deux onglets « Direct » et
   « Lecture ». Toutes les caméras sont en direct (flux secondaires, rien
@@ -365,6 +364,32 @@ précautions) sont sur la page de chaque
   recopiée (merci à wangfu91).
 
 ### Corrections
+- **Caméra qui ne se connectait plus depuis la 2026.12.03** (Yi avec
+  yi-hack, signalé par bastgau) : une caméra qui annonce un niveau H.264 trop
+  bas pour la taille de son image est de nouveau acceptée.
+- **Reolink Duo 2 et RLC-840A : direct, enregistrement et rediffusion RTSP
+  coupés toutes les quelques secondes** (#68, signalé par davidh0480). Ces
+  caméras ajoutent après leurs paramètres vidéo des octets sans signification,
+  qui changent sans cesse ; RustNVR n'y voit plus un changement de format.
+- **App Home Assistant redémarrée en boucle par le chien de garde** (#68) : le
+  contrôle de santé échouait, faute de voir les mots de passe donnés au
+  démarrage de l'app. Il n'en a plus besoin.
+- **Sauvegarde en continu : les vidéos ne partaient plus** pendant qu'une
+  passe envoyait autre chose, par exemple les miniatures après un
+  rattrapage vers Google Drive. Les segments attendaient la fin de la
+  passe, et au-delà de 256 en attente ils n'étaient repris qu'à la passe
+  complète du lendemain, sans rien dire. Chaque sauvegarde en continu a
+  maintenant son envoi « direct » : un segment terminé part aussitôt, quoi
+  que fasse la passe (même débit maximal, jamais deux envois du même
+  fichier). Une file d'attente pleine est signalée dans Activité et rattrapée
+  une minute après la passe en cours.
+- **« En attente » dit la vérité** : le nombre compte aussi les vidéos qui
+  attendent d'être envoyées en continu, plus seulement le rattrapage d'une
+  passe complète. La carte de la sauvegarde montre le **retard des vidéos**
+  (« Vidéos à jour » ou « Vidéos en retard de 12 min ») ; au-delà de 30 min,
+  la sauvegarde passe en alerte (cloche, MQTT, webhooks) : la connexion ne
+  suit pas l'enregistrement, ou la destination ne répond pas (merci à
+  cmathias27, #69).
 - **Caméra motorisée et véhicules garés** (signalé par gogui63) : une caméra
   qui tourne (suivi d'une cible, patrouille) puis revient à sa position
   habituelle oubliait la voiture garée et la recomptait comme un nouvel

@@ -18,7 +18,7 @@ use bytes::Bytes;
 use log::{debug, log_enabled, trace};
 
 use crate::buf::{BufRange, Mark, MarkBuf, PacketRef};
-use crate::codec::h26x::TolerantBitReader;
+use crate::codec::h26x::{Syntax, TolerantBitReader};
 use crate::codec::{CodecItem, DepacketizeError, FmtpParser};
 use crate::inputs::Input as _;
 
@@ -694,14 +694,14 @@ impl Depacketizer {
                 .unwrap_or_else(|| &old_ip.unwrap().pps_nal);
             let seen_extra_trailing_data =
                 old_ip.map(|o| o.seen_extra_trailing_data).unwrap_or(false);
-            self.parameters = Some(InternalParameters::parse_vps_sps_pps(
+            let new = InternalParameters::parse_vps_sps_pps(
                 vps_nal,
                 sps_nal,
                 pps_nal,
                 seen_extra_trailing_data,
                 self.frame_format.h26x_framing,
-            )?);
-            true
+            )?;
+            InternalParameters::update(&mut self.parameters, new)
         } else {
             false
         };
@@ -871,9 +871,31 @@ struct InternalParameters {
     pps_nal: Bytes,
 
     seen_extra_trailing_data: bool,
+
+    /// What was read of the SPS and the PPS.
+    syntax: [Syntax; 2],
 }
 
 impl InternalParameters {
+    /// RustNVR patch: true if the decoder is configured alike: nothing but the
+    /// stray bytes after the end of a parameter set differs (see `Syntax`).
+    fn same_syntax(&self, other: &Self) -> bool {
+        self.syntax == other.syntax && self.vps_nal == other.vps_nal
+    }
+
+    /// RustNVR patch: replaces `current` by `new`, unless only stray trailing
+    /// bytes changed. Returns true if it was replaced.
+    fn update(current: &mut Option<Self>, new: Self) -> bool {
+        if let Some(old) = current.as_mut()
+            && old.same_syntax(&new)
+        {
+            old.seen_extra_trailing_data |= new.seen_extra_trailing_data;
+            return false;
+        }
+        *current = Some(new);
+        true
+    }
+
     /// Parses metadata from the `format-specific-params` of a SDP `fmtp` media attribute.
     fn parse_format_specific_params(format_specific_params: &str) -> Result<Self, String> {
         let mut sps_nal = None;
@@ -937,9 +959,11 @@ impl InternalParameters {
             return Err("SPS NAL is not SPS".into());
         }
         let mut sps_has_extra_trailing_data = false;
+        let (mut sps_bits_read, mut pps_bits_read) = (0, 0);
         let sps_bits = TolerantBitReader {
             inner: sps_bits,
             has_extra_trailing_data: &mut sps_has_extra_trailing_data,
+            bits_read: &mut sps_bits_read,
         };
         let sps = nal::Sps::from_bits(sps_bits)
             .map_err(|e| format!("{e}\nwhile parsing SPS: {sps_hex}"))?;
@@ -960,6 +984,7 @@ impl InternalParameters {
         let pps_bits = TolerantBitReader {
             inner: pps_bits,
             has_extra_trailing_data: &mut pps_has_extra_trailing_data,
+            bits_read: &mut pps_bits_read,
         };
         let pps = nal::Pps::from_bits(pps_bits)
             .map_err(|e| format!("{e}\nwhile parsing PPS: {pps_hex}"))?;
@@ -969,6 +994,14 @@ impl InternalParameters {
             );
             seen_extra_trailing_data = true;
         }
+
+        // `decode_nal` skips one byte of the two of the header.
+        let rbsp = |nal: &[u8], bits| {
+            h264_reader::rbsp::decode_nal(&nal[1..])
+                .map(|rbsp| Syntax::new(&rbsp, bits))
+                .map_err(|e| format!("bad NAL: {e}"))
+        };
+        let syntax = [rbsp(sps_nal, sps_bits_read)?, rbsp(pps_nal, pps_bits_read)?];
 
         let rfc6381_codec = sps.rfc6381_codec();
 
@@ -1041,6 +1074,7 @@ impl InternalParameters {
             sps_nal: sps_nal_b,
             pps_nal: pps_nal_b,
             seen_extra_trailing_data,
+            syntax,
         })
     }
 }
@@ -1340,6 +1374,66 @@ mod tests {
               \x00\x00\x00\x1d\x28\x01fu start, fu middle, fu end"
         );
         assert!(!d.seen_inconsistent_fu_nal_hdr);
+    }
+
+    /// Stray bytes after the SPS that change with each key frame (Reolink
+    /// Duo 2 and RLC-840A, issue #68) are not new parameters.
+    #[test]
+    fn sps_trailing_bytes_change() {
+        init_logging();
+        use base64::Engine as _;
+        let b64 = |s| {
+            base64::engine::general_purpose::STANDARD
+                .decode(s)
+                .unwrap()
+        };
+        let vps = b64("QAEMAf//AWAAAAMAsAAAAwAAAwBarAwAAAMABAAAAwAyqA==");
+        let sps = b64("QgEBAWAAAAMAsAAAAwAAAwBaoAWCAeFja5JFL83BQYFBAAADAAEAAAMADKE=");
+        let pps = b64("RAHA8saNA7NA");
+        let sprop = "profile-id=1;sprop-sps=QgEBAWAAAAMAsAAAAwAAAwBaoAWCAeFja5JFL83BQYFBAAADAAEAAAMADKE=;sprop-pps=RAHA8saNA7NA;sprop-vps=QAEMAf//AWAAAAMAsAAAAwAAAwBarAwAAAMABAAAAwAyqA==";
+        let mut buf = MarkBuf::new(65536);
+        let mut d = super::Depacketizer::new(90_000, Some(sprop)).unwrap();
+        let mut key_frame = |sps: &[u8], n: u16| {
+            let nals = [&vps[..], sps, &pps[..], b"\x26\x01idr"];
+            for (i, nal) in nals.iter().enumerate() {
+                let pkt = ReceivedPacketBuilder {
+                    ctx: PacketContext::dummy(),
+                    stream_id: 0,
+                    timestamp: crate::Timestamp {
+                        timestamp: i64::from(n) * 90_000,
+                        clock_rate: NonZeroU32::new(90_000).unwrap(),
+                        start: 0,
+                    },
+                    ssrc: 0,
+                    sequence_number: n * 4 + i as u16,
+                    loss: 0,
+                    mark: i == 3,
+                    payload_type: 0,
+                }
+                .build(nal.iter().copied())
+                .unwrap();
+                push_via_buf(
+                    &mut d,
+                    crate::rtp::PacketMeta::from_received(&pkt),
+                    pkt.payload(),
+                    &mut buf,
+                )
+                .unwrap();
+            }
+            match d.pull() {
+                Some(Ok(CodecItem::VideoFrame(f))) => f.has_new_parameters(),
+                o => panic!("unexpected {o:?}"),
+            }
+        };
+        assert!(!key_frame(&sps, 0));
+        for (n, tail) in [&b"\x08"[..], b"\x0a", b"\x08", b""].iter().enumerate() {
+            assert!(!key_frame(&[&sps[..], tail].concat(), 1 + n as u16), "{tail:?}");
+        }
+        // A real change: general_level_idc.
+        let mut other = sps.clone();
+        let level = sps.iter().position(|b| *b == 0x5a).unwrap();
+        other[level] = 0x5d;
+        assert!(key_frame(&other, 5));
     }
 
     /// Tests that inline VPS/SPS/PPS NALs are stripped when `strip_inline_parameters` is true,

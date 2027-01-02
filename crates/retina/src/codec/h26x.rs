@@ -45,18 +45,54 @@ pub enum Framing {
 pub(super) struct TolerantBitReader<'a, R> {
     pub(super) inner: R,
     pub(super) has_extra_trailing_data: &'a mut bool,
+    /// RustNVR patch: counts the bits of syntax read, see [`Syntax`].
+    pub(super) bits_read: &'a mut u64,
+}
+
+/// RustNVR patch: what the parser read of a parameter set: its RBSP up to the
+/// trailing bits. Some Reolink cameras end their SPS with stray bytes that
+/// change from one key frame to the next; two parameter sets with the same
+/// `Syntax` configure the decoder alike.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Syntax {
+    bits: u64,
+    bytes: Vec<u8>,
+}
+
+impl Syntax {
+    /// The first `bits` bits of `rbsp` (without NAL header).
+    pub(super) fn new(rbsp: &[u8], bits: u64) -> Self {
+        let len = usize::try_from(bits.div_ceil(8)).unwrap_or(usize::MAX);
+        let mut bytes = rbsp[..len.min(rbsp.len())].to_vec();
+        if bits % 8 != 0
+            && let Some(last) = bytes.last_mut()
+        {
+            *last &= 0xff << (8 - bits % 8);
+        }
+        Self { bits, bytes }
+    }
 }
 
 impl<R: h264_reader::rbsp::BitRead> h264_reader::rbsp::BitRead for TolerantBitReader<'_, R> {
     fn read_ue(&mut self, name: &'static str) -> Result<u32, h264_reader::rbsp::BitReaderError> {
-        self.inner.read_ue(name)
+        let v = self.inner.read_ue(name)?;
+        *self.bits_read += ue_bits(u64::from(v));
+        Ok(v)
     }
 
     fn read_se(&mut self, name: &'static str) -> Result<i32, h264_reader::rbsp::BitReaderError> {
-        self.inner.read_se(name)
+        let v = self.inner.read_se(name)?;
+        let magnitude = u64::from(v.unsigned_abs());
+        *self.bits_read += ue_bits(if v > 0 {
+            2 * magnitude - 1
+        } else {
+            2 * magnitude
+        });
+        Ok(v)
     }
 
     fn read_bit(&mut self, name: &'static str) -> Result<bool, h264_reader::rbsp::BitReaderError> {
+        *self.bits_read += 1;
         self.inner.read_bit(name)
     }
 
@@ -65,6 +101,7 @@ impl<R: h264_reader::rbsp::BitRead> h264_reader::rbsp::BitRead for TolerantBitRe
         bit_count: u32,
         name: &'static str,
     ) -> Result<(), h264_reader::rbsp::BitReaderError> {
+        *self.bits_read += u64::from(bit_count);
         self.inner.skip(bit_count, name)
     }
 
@@ -72,6 +109,7 @@ impl<R: h264_reader::rbsp::BitRead> h264_reader::rbsp::BitRead for TolerantBitRe
         &mut self,
         name: &'static str,
     ) -> Result<I, h264_reader::rbsp::BitReaderError> {
+        *self.bits_read += u64::from(BITS);
         self.inner.read::<BITS, I>(name)
     }
 
@@ -80,6 +118,7 @@ impl<R: h264_reader::rbsp::BitRead> h264_reader::rbsp::BitRead for TolerantBitRe
         bit_count: u32,
         name: &'static str,
     ) -> Result<I, h264_reader::rbsp::BitReaderError> {
+        *self.bits_read += u64::from(bit_count);
         self.inner.read_var(bit_count, name)
     }
 
@@ -87,6 +126,7 @@ impl<R: h264_reader::rbsp::BitRead> h264_reader::rbsp::BitRead for TolerantBitRe
         &mut self,
         name: &'static str,
     ) -> Result<V, h264_reader::rbsp::BitReaderError> {
+        *self.bits_read += 8 * std::mem::size_of::<V>() as u64;
         self.inner.read_to(name)
     }
 
@@ -115,6 +155,11 @@ impl<R: h264_reader::rbsp::BitRead> h264_reader::rbsp::BitRead for TolerantBitRe
     fn finish_sei_payload(self) -> Result<(), h264_reader::rbsp::BitReaderError> {
         self.inner.finish_sei_payload()
     }
+}
+
+/// Length in bits of the Exp-Golomb code of `v`.
+fn ue_bits(v: u64) -> u64 {
+    2 * u64::from((v + 1).ilog2()) + 1
 }
 
 /// [`std::io::BufRead`] over a NAL's pieces within a [`MarkBuf`], without copying.

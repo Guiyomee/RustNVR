@@ -1,7 +1,7 @@
 // Pure logic of the backup page (node --test, TypeScript stripped by Node).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { agoParts, contentParts, firstBlockedStep, globalState, jobState, sentence, type JobLike } from '../src/lib/backup.ts'
+import { LATE_SHOWN_MS, agoParts, contentParts, firstBlockedStep, globalState, jobState, sentence, videoDelay, type JobLike } from '../src/lib/backup.ts'
 
 const status = { running: false, last_success_ms: 1000, last_error: null, deletes_blocked: null, verify_problem: null }
 const job = (over: Partial<JobLike> = {}, s: Partial<NonNullable<JobLike['status']>> = {}): JobLike => ({
@@ -60,4 +60,24 @@ test('a list said as a sentence', () => {
 test('the first step of the assistant that is not complete', () => {
   assert.equal(firstBlockedStep({ what: null, where: null, when: null, keep: null, summary: null }), null)
   assert.equal(firstBlockedStep({ what: null, where: 'choose', when: null, keep: null, summary: 'name' }), 'where')
+})
+
+test('the delay of the recordings', () => {
+  const now = 1_800_000_000_000
+  const job = (since: number | null | undefined, extra: Partial<JobLike & { mode: string }> = {}) => ({
+    enabled: true,
+    alert: null,
+    contents: { config: false, database: false, videos: true, images: false },
+    mode: 'instant',
+    status: { running: false, last_success_ms: now, last_error: null, deletes_blocked: null, videos_late_since_ms: since },
+    ...extra,
+  })
+  assert.equal(videoDelay(job(null), now), 0)
+  // Being sent: not a delay yet.
+  assert.equal(videoDelay(job(now - 60_000), now), 0)
+  assert.equal(videoDelay(job(now - LATE_SHOWN_MS - 1000), now), LATE_SHOWN_MS + 1000)
+  // Does not apply.
+  assert.equal(videoDelay(job(undefined), now), null)
+  assert.equal(videoDelay(job(null, { mode: 'scheduled' }), now), null)
+  assert.equal(videoDelay(job(null, { enabled: false }), now), null)
 })

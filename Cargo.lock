@@ -3858,7 +3858,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-ai"
-version = "2027.1.1-rc.2"
+version = "2027.1.1-rc.3"
 dependencies = [
  "anthropic",
  "base64 0.23.1",
@@ -3884,7 +3884,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-api"
-version = "2027.1.1-rc.2"
+version = "2027.1.1-rc.3"
 dependencies = [
  "argon2",
  "axum",
@@ -3927,7 +3927,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-app"
-version = "2027.1.1-rc.2"
+version = "2027.1.1-rc.3"
 dependencies = [
  "anyhow",
  "argon2",
@@ -3966,7 +3966,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-backup"
-version = "2027.1.1-rc.2"
+version = "2027.1.1-rc.3"
 dependencies = [
  "argon2",
  "axum",
@@ -3991,7 +3991,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-core"
-version = "2027.1.1-rc.2"
+version = "2027.1.1-rc.3"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -4007,7 +4007,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-discovery"
-version = "2027.1.1-rc.2"
+version = "2027.1.1-rc.3"
 dependencies = [
  "base64 0.23.1",
  "futures",
@@ -4025,7 +4025,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-motion"
-version = "2027.1.1-rc.2"
+version = "2027.1.1-rc.3"
 dependencies = [
  "bytes",
  "rustnvr-core",
@@ -4039,7 +4039,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-mqtt"
-version = "2027.1.1-rc.2"
+version = "2027.1.1-rc.3"
 dependencies = [
  "jiff",
  "rumqttc",
@@ -4054,7 +4054,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-recorder"
-version = "2027.1.1-rc.2"
+version = "2027.1.1-rc.3"
 dependencies = [
  "bytes",
  "jiff",
@@ -4067,7 +4067,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-remote"
-version = "2027.1.1-rc.2"
+version = "2027.1.1-rc.3"
 dependencies = [
  "object_store",
  "russh",
@@ -4081,7 +4081,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-restream"
-version = "2027.1.1-rc.2"
+version = "2027.1.1-rc.3"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -4098,7 +4098,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-storage"
-version = "2027.1.1-rc.2"
+version = "2027.1.1-rc.3"
 dependencies = [
  "rustnvr-core",
  "serde_json",
@@ -4111,7 +4111,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-stream"
-version = "2027.1.1-rc.2"
+version = "2027.1.1-rc.3"
 dependencies = [
  "aes",
  "base64 0.23.1",
@@ -4133,7 +4133,7 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-testkit"
-version = "2027.1.1-rc.2"
+version = "2027.1.1-rc.3"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -4144,14 +4144,14 @@ dependencies = [
 
 [[package]]
 name = "rustnvr-tflite"
-version = "2027.1.1-rc.2"
+version = "2027.1.1-rc.3"
 dependencies = [
  "libloading",
 ]
 
 [[package]]
 name = "rustnvr-webrtc"
-version = "2027.1.1-rc.2"
+version = "2027.1.1-rc.3"
 dependencies = [
  "bytes",
  "rustnvr-core",

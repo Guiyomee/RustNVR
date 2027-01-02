@@ -502,6 +502,8 @@
   "backupJobs.originRule": "Nom : lettres minuscules, chiffres, _ et - seulement",
   "backupJobs.passphraseHelp": "La même phrase chiffre les sauvegardes de la configuration et protège la clé des sauvegardes. Sans elle ni la feuille de secours, rien ne peut être restauré.",
   "backupJobs.pending": "En attente : {files} fichiers, {size}",
+  "backupJobs.videosLate": "Vidéos en retard de {duration}",
+  "backupJobs.videosUpToDate": "Vidéos à jour",
   "backupJobs.prefix": "Dossier dans le seau (facultatif)",
   "backupJobs.rate": "Débit : {rate}/s",
   "backupJobs.rcloneAbsent": "rclone n'est pas installé sur le serveur : les services en ligne ne sont pas disponibles.",
