@@ -140,6 +140,12 @@ impl LiveMuxer {
         Push::Fragment(self.fragment(&held, duration))
     }
 
+    /// Where the held frame (the last one pushed) starts on the timeline of
+    /// the fragments, in seconds.
+    pub fn held_start_seconds(&self) -> f64 {
+        self.decode_time as f64 / f64::from(self.params.clock_rate.max(1))
+    }
+
     /// Fragment of the held frame, when no frame follows (end of input). Its
     /// duration is assumed equal to the previous one.
     pub fn finish(&mut self) -> Option<Bytes> {

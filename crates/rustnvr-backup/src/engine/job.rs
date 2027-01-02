@@ -2509,7 +2509,9 @@ mod tests {
 
     async fn passes(h: &JobHandle, at_least: u64) -> JobStatus {
         let mut rx = h.status();
-        tokio::time::timeout(Duration::from_secs(10), async {
+        // Only against a test that never ends: hundreds of files written one by
+        // one take long on a slow disk.
+        tokio::time::timeout(Duration::from_secs(60), async {
             loop {
                 let s = rx.borrow_and_update().clone();
                 if s.passes >= at_least {

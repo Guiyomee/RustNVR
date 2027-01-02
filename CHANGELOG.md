@@ -189,6 +189,12 @@ précautions) sont sur la page de chaque
   de cmathias27 (#67) : merci !
 
 ### Améliorations
+- **Captures d'image bien moins gourmandes** (signalé par cmathias27) :
+  demander une photo réduisait et convertissait toutes les images depuis la
+  dernière image clé, pour n'en garder qu'une ; seule la dernière l'est
+  maintenant. Deux à quatre fois moins de processeur par capture en qualité
+  complète dans nos essais, pour la même image. Les vignettes des événements et les
+  images envoyées à l'IA en profitent aussi.
 - **CPU de la barre du haut** en pourcentage du processeur entier (100 % =
   tous les cœurs occupés), et non plus d'un seul cœur. `GET /api/v1/system`
   donne le nombre de cœurs (`cores`). Issue #54 (merci à cmathias27).

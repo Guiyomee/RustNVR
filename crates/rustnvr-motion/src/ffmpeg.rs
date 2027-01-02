@@ -108,10 +108,6 @@ pub fn mask_filters(masks: &[[f32; 4]]) -> String {
         .join(",")
 }
 
-fn snapshot_args(max_width: u32, masks: &[[f32; 4]]) -> Vec<String> {
-    picture_args(base_args(), max_width, masks, None)
-}
-
 /// Smallest side of a zoomed picture, in pixels of the stream: about what
 /// the AI models take in (416 or 640), so that a zoom never makes a picture
 /// smaller than the model.
@@ -161,12 +157,12 @@ pub async fn zoomed_jpeg(
     max_width: u32,
     masks: &[[f32; 4]],
 ) -> Result<Option<(Bytes, [f32; 4])>, String> {
-    let (input, width, height) = tap_input(source)?;
-    let Some(region) = zoom_region(area, width, height) else {
+    let input = tap_input(source)?;
+    let Some(region) = zoom_region(area, input.width, input.height) else {
         return Ok(None);
     };
-    let args = picture_args(base_args(), max_width, masks, Some(region));
-    Ok(Some((jpeg_from(ffmpeg, &args, input).await?, region)))
+    let jpeg = last_picture(ffmpeg, &input, max_width, masks, Some(region)).await?;
+    Ok(Some((jpeg, region)))
 }
 
 /// Arguments reading one JPEG (a photo given by the camera) on stdin and
@@ -188,16 +184,20 @@ fn photo_args(max_width: u32, masks: &[[f32; 4]]) -> Vec<String> {
     ];
     picture_args(
         input.iter().map(|s| (*s).to_owned()).collect(),
+        None,
         max_width,
         masks,
         None,
     )
 }
 
-/// `input` arguments followed by the masks, the `crop` (fractions), the
-/// size and the JPEG output.
+/// `input` arguments followed by the start of the pictures kept (`from`, in
+/// seconds; `None`: all of them), the masks, the `crop` (fractions), the size
+/// and the JPEG output. The others are dropped first: decoded only, neither
+/// reduced nor encoded.
 fn picture_args(
     mut a: Vec<String>,
+    from: Option<f64>,
     max_width: u32,
     masks: &[[f32; 4]],
     crop: Option<[f32; 4]>,
@@ -215,9 +215,10 @@ fn picture_args(
             y2 - y1
         )
     });
+    let keep = from.map_or_else(String::new, |t| format!("select='gte(t,{t:.3})',"));
     a.extend([
         "-vf".to_owned(),
-        format!("{hide}{crop}scale='min({max_width},iw)':-2:out_range=full,format=yuvj420p"),
+        format!("{keep}{hide}{crop}scale='min({max_width},iw)':-2:out_range=full,format=yuvj420p"),
         "-f".to_owned(),
         "image2pipe".to_owned(),
         "-c:v".to_owned(),
@@ -370,13 +371,52 @@ pub async fn snapshot_jpeg(
     max_width: u32,
     masks: &[[f32; 4]],
 ) -> Result<Bytes, String> {
-    let (input, _, _) = tap_input(source)?;
-    jpeg_from(ffmpeg, &snapshot_args(max_width, masks), input).await
+    last_picture(ffmpeg, &tap_input(source)?, max_width, masks, None).await
 }
 
-/// The frames kept by `source` since its last key frame as an fMP4 input
-/// for FFmpeg, with the picture width and height.
-fn tap_input(source: &LiveTap) -> Result<(Vec<u8>, u32, u32), String> {
+/// The frames of a live stream since its last key frame.
+struct TapInput {
+    /// As an fMP4 input for FFmpeg.
+    mp4: Bytes,
+    /// Size of the picture.
+    width: u32,
+    height: u32,
+    /// When the last frame starts, in seconds.
+    last: f64,
+}
+
+/// The pictures of this last moment are encoded, and the last one is used:
+/// a damaged last frame still leaves the one before.
+const LAST_MOMENT_SECONDS: f64 = 0.1;
+
+/// The last picture of `input` as a JPEG.
+///
+/// Every frame has to be decoded to get it, but reducing and encoding them
+/// all took most of the processor time, for pictures nobody used.
+async fn last_picture(
+    ffmpeg: &str,
+    input: &TapInput,
+    max_width: u32,
+    masks: &[[f32; 4]],
+    crop: Option<[f32; 4]>,
+) -> Result<Bytes, String> {
+    let args = |from| picture_args(base_args(), from, max_width, masks, crop);
+    let from = (input.last - LAST_MOMENT_SECONDS).max(0.0);
+    match run_jpeg(ffmpeg, &args(Some(from)), input.mp4.clone()).await {
+        // The last frames cannot be decoded: the last one that can.
+        Err(NoJpeg::Nothing(detail)) => {
+            tracing::debug!(
+                detail,
+                "no picture at the end of the stream, all are looked at"
+            );
+            jpeg_from(ffmpeg, &args(None), input.mp4.clone()).await
+        }
+        other => other.map_err(NoJpeg::message),
+    }
+}
+
+/// The frames kept by `source` since its last key frame.
+fn tap_input(source: &LiveTap) -> Result<TapInput, String> {
     let (frames, rx) = source.subscribe();
     drop(rx);
     let Some(first) = frames.first() else {
@@ -392,10 +432,16 @@ fn tap_input(source: &LiveTap) -> Result<(Vec<u8>, u32, u32), String> {
             Push::Reset(reason) => return Err(format!("flux instable ({reason})")),
         }
     }
+    let last = muxer.held_start_seconds();
     if let Some(b) = muxer.finish() {
         input.extend_from_slice(&b);
     }
-    Ok((input, width, height))
+    Ok(TapInput {
+        mp4: input.into(),
+        width,
+        height,
+        last,
+    })
 }
 
 /// The first key frame kept by `source`, as an fMP4 input for FFmpeg (one
@@ -476,7 +522,7 @@ pub async fn photo_jpeg(
     max_width: u32,
     masks: &[[f32; 4]],
 ) -> Result<Bytes, String> {
-    jpeg_from(ffmpeg, &photo_args(max_width, masks), jpeg.to_vec()).await
+    jpeg_from(ffmpeg, &photo_args(max_width, masks), jpeg).await
 }
 
 /// `jpeg` with the boxes `[x1, y1, x2, y2]` (fractions of the picture)
@@ -485,7 +531,7 @@ pub async fn boxed_jpeg(ffmpeg: &str, jpeg: Bytes, boxes: &[[f32; 4]]) -> Result
     if boxes.is_empty() {
         return Ok(jpeg);
     }
-    jpeg_from(ffmpeg, &boxed_args(boxes), jpeg.to_vec()).await
+    jpeg_from(ffmpeg, &boxed_args(boxes), jpeg).await
 }
 
 /// FFmpeg arguments drawing `boxes` on a JPEG read from standard input.
@@ -529,14 +575,35 @@ fn boxed_args(boxes: &[[f32; 4]]) -> Vec<String> {
     .to_vec()
 }
 
+/// Why there is no JPEG.
+enum NoJpeg {
+    /// FFmpeg ran and wrote no picture.
+    Nothing(String),
+    /// It could not run, or took too long.
+    Failed(String),
+}
+
+impl NoJpeg {
+    fn message(self) -> String {
+        match self {
+            Self::Nothing(m) | Self::Failed(m) => m,
+        }
+    }
+}
+
 /// Runs FFmpeg with `args` on `input` and returns the last JPEG it wrote.
-async fn jpeg_from(ffmpeg: &str, args: &[String], input: Vec<u8>) -> Result<Bytes, String> {
+async fn jpeg_from(ffmpeg: &str, args: &[String], input: Bytes) -> Result<Bytes, String> {
+    run_jpeg(ffmpeg, args, input).await.map_err(NoJpeg::message)
+}
+
+/// [`jpeg_from`], telling why there is no picture.
+async fn run_jpeg(ffmpeg: &str, args: &[String], input: Bytes) -> Result<Bytes, NoJpeg> {
     let _permit = SNAPSHOTS
         .acquire()
         .await
-        .map_err(|_| "captures indisponibles".to_owned())?;
+        .map_err(|_| NoJpeg::Failed("captures indisponibles".to_owned()))?;
     let run = async {
-        let mut p = Ffmpeg::spawn(ffmpeg, args)?;
+        let mut p = Ffmpeg::spawn(ffmpeg, args).map_err(NoJpeg::Failed)?;
         let mut stdin = p.stdin;
         // Write while reading, so that neither pipe can fill up and block.
         let writer = tokio::spawn(async move {
@@ -548,11 +615,15 @@ async fn jpeg_from(ffmpeg: &str, args: &[String], input: Vec<u8>) -> Result<Byte
             .take(MAX_SNAPSHOT_OUTPUT as u64 + 1)
             .read_to_end(&mut output)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| NoJpeg::Failed(e.to_string()))?;
         let _ = writer.await;
-        let status = p.child.wait().await.map_err(|e| e.to_string())?;
+        let status = p
+            .child
+            .wait()
+            .await
+            .map_err(|e| NoJpeg::Failed(e.to_string()))?;
         if output.len() > MAX_SNAPSHOT_OUTPUT {
-            return Err("capture trop volumineuse".to_owned());
+            return Err(NoJpeg::Failed("capture trop volumineuse".to_owned()));
         }
         match last_jpeg(&output) {
             Some(jpeg) => Ok(Bytes::copy_from_slice(jpeg)),
@@ -562,15 +633,15 @@ async fn jpeg_from(ffmpeg: &str, args: &[String], input: Vec<u8>) -> Result<Byte
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
-                Err(format!(
+                Err(NoJpeg::Nothing(format!(
                     "FFmpeg n'a pas produit d'image ({status}) {detail}"
-                ))
+                )))
             }
         }
     };
     tokio::time::timeout(SNAPSHOT_TIMEOUT, run)
         .await
-        .map_err(|_| "capture trop longue (délai dépassé)".to_owned())?
+        .map_err(|_| NoJpeg::Failed("capture trop longue (délai dépassé)".to_owned()))?
 }
 
 /// The last complete JPEG of concatenated JPEGs. Entropy-coded data escapes
@@ -695,6 +766,7 @@ mod tests {
     fn zoom_crops_after_masks_and_before_scaling() {
         let args = picture_args(
             base_args(),
+            None,
             640,
             &[[0.0, 0.0, 0.1, 0.1]],
             Some([0.25, 0.5, 0.5, 1.0]),
@@ -710,7 +782,7 @@ mod tests {
     #[test]
     fn masks_are_filled_before_scaling() {
         assert_eq!(mask_filters(&[]), "");
-        let args = snapshot_args(640, &[[0.5, 0.0, 1.0, 0.25]]);
+        let args = picture_args(base_args(), None, 640, &[[0.5, 0.0, 1.0, 0.25]], None);
         let vf = &args[args.iter().position(|a| a == "-vf").expect("-vf") + 1];
         assert!(
             vf.starts_with(
@@ -788,6 +860,57 @@ mod tests {
         assert_eq!(jpeg_size(&small), Some((1920, 1080)));
         assert!(
             photo_jpeg("ffmpeg", Bytes::from_static(b"not a jpeg"), 1920, &[])
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn the_pictures_not_kept_are_dropped_first() {
+        let args = picture_args(base_args(), Some(3.86), 640, &[[0.0, 0.0, 0.1, 0.1]], None);
+        let vf = &args[args.iter().position(|a| a == "-vf").expect("-vf") + 1];
+        assert!(vf.starts_with("select='gte(t,3.860)',drawbox="), "{vf}");
+    }
+
+    /// Four seconds of a moving picture: the last picture is the same as when
+    /// all were encoded, and (nearly) alone to be.
+    #[tokio::test]
+    async fn only_the_last_picture_is_encoded() {
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"])
+            .arg("testsrc2=s=640x360:r=25:d=4")
+            .args(["-c:v", "mpeg4", "-g", "100", "-movflags"])
+            .args(["frag_keyframe+empty_moov", "-f", "mp4", "pipe:1"])
+            .output();
+        let Some(made) = made.ok().filter(|o| o.status.success()) else {
+            eprintln!("ffmpeg missing: test skipped");
+            return;
+        };
+        let mut input = TapInput {
+            mp4: made.stdout.into(),
+            width: 640,
+            height: 360,
+            last: 99.0 / 25.0,
+        };
+        let masks = [[0.0, 0.0, 0.5, 0.5]];
+        let all = picture_args(base_args(), None, 320, &masks, None);
+        let all = jpeg_from("ffmpeg", &all, input.mp4.clone())
+            .await
+            .expect("all");
+        let last = last_picture("ffmpeg", &input, 320, &masks, None)
+            .await
+            .expect("last");
+        assert_eq!(last, all);
+        // Nothing decoded at the expected end: what there is.
+        input.last = 60.0;
+        let fallback = last_picture("ffmpeg", &input, 320, &masks, None)
+            .await
+            .expect("fallback");
+        assert_eq!(fallback, all);
+        // Nothing to decode at all.
+        input.mp4 = Bytes::from_static(b"not a video");
+        assert!(
+            last_picture("ffmpeg", &input, 320, &masks, None)
                 .await
                 .is_err()
         );
